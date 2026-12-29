@@ -33,6 +33,7 @@ public:
     AiConfig aiConfig() const;
 
     void setSaveDebounceMs(int ms);
+    void setSearchDebounceMs(int ms);
     void flushPendingSaves();
     QStringList syncVaultFromDisk(bool checkExternalBanner = true);
     bool undoLastAiAction();
@@ -69,6 +70,7 @@ private slots:
     void onReloadExternalRequested(const QString& relPath);
     void onAiSendRequested(const QString& prompt, bool includeLinkedNotes);
     void onAiActionApplyRequested(const miniobsidian::AiFileAction& action);
+    void executePendingSearch();
 
 private:
     struct UndoSnapshot {
@@ -92,6 +94,10 @@ private:
     AiConfig m_aiConfig;
     QTimer m_saveDebounceTimer;
     int m_saveDebounceMs = 500;
+    QTimer m_searchDebounceTimer;
+    int m_searchDebounceMs = 180;
+    QString m_pendingSearchQuery;
+    QString m_pendingSearchTag;
 
     QString m_activeRelPath;
     QHash<QString, qint64> m_loadedMtimeMs;

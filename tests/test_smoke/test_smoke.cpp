@@ -5,17 +5,46 @@
 #include "ui/MainWindow.h"
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QEvent>
+#include <QFile>
 #include <QFileInfo>
 #include <QHash>
 #include <QSignalSpy>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QTemporaryDir>
 #include <QTest>
+#include <QUrl>
 #include <memory>
 
 namespace {
+
+bool copyDirRecursive(const QString& srcDirPath, const QString& dstDirPath)
+{
+    QDir srcDir(srcDirPath);
+    if (!srcDir.exists()) {
+        return false;
+    }
+    QDir dstDir(dstDirPath);
+    if (!dstDir.exists() && !QDir().mkpath(dstDirPath)) {
+        return false;
+    }
+    for (const QFileInfo& info : srcDir.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot)) {
+        const QString dstPath = dstDir.filePath(info.fileName());
+        if (info.isDir()) {
+            if (!copyDirRecursive(info.absoluteFilePath(), dstPath)) {
+                return false;
+            }
+        } else {
+            if (!QFile::copy(info.absoluteFilePath(), dstPath)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
 
 class InMemoryVaultRepo final : public miniobsidian::INoteRepository {
 public:
@@ -420,6 +449,73 @@ private slots:
         emit window.noteSelected(QString());
         QVERIFY(controller.activeRelPath().isEmpty());
         QCOMPARE(errorSpy.count(), errCountBeforeClear);
+    }
+
+    void testFullFourModuleIntegrationWithSampleVault()
+    {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString vaultPath = tempDir.filePath(QStringLiteral("sample_vault"));
+        QVERIFY2(copyDirRecursive(QStringLiteral(SAMPLE_VAULT_DIR), vaultPath),
+                 "Failed to copy SAMPLE_VAULT_DIR");
+
+        auto repoPtr = std::make_unique<miniobsidian::SqliteNoteRepository>();
+        auto* rawRepo = repoPtr.get();
+        auto enginePtr = std::make_unique<miniobsidian::DefaultKnowledgeEngine>();
+        auto* rawEngine = enginePtr.get();
+
+        miniobsidian::MainWindow window;
+        miniobsidian::AppController controller(std::move(repoPtr), std::move(enginePtr), &window);
+        controller.setSaveDebounceMs(20);
+        controller.setSearchDebounceMs(20);
+
+        QSignalSpy errorSpy(&controller, &miniobsidian::AppController::errorOccurred);
+
+        // 1. Open copied sample_vault -> real SQLite + Core parsing
+        emit window.openVaultRequested(vaultPath);
+        QVERIFY(rawRepo->isOpen());
+        QVERIFY(QFileInfo::exists(vaultPath + QStringLiteral("/.miniobsidian/index.db")));
+        QVERIFY2(rawRepo->listAllNotes().size() >= 19,
+                 qPrintable(QString::number(rawRepo->listAllNotes().size())));
+
+        // 2. Select 欢迎使用.md -> verify outgoing links & preview wikilinks
+        emit window.noteSelected(QStringLiteral("欢迎使用.md"));
+        QCOMPARE(controller.activeRelPath(), QStringLiteral("欢迎使用.md"));
+        const auto welcomeDoc = rawRepo->readNote(QStringLiteral("欢迎使用.md"));
+        QVERIFY(welcomeDoc.has_value());
+        const QString preview = rawEngine->toPreviewMarkdown(
+            welcomeDoc->content,
+            [rawRepo](const QString& t) {
+                return rawRepo->resolveLinkTarget(t, QStringLiteral("欢迎使用.md"));
+            });
+        QVERIFY(preview.contains(QStringLiteral("wikilink://")));
+        QVERIFY(preview.contains(QStringLiteral("?dangling=1")));
+
+        // 3. Follow existing wikilinks (title + nested path)
+        emit window.wikilinkClicked(QStringLiteral("知识图谱说明"));
+        QCOMPARE(controller.activeRelPath(), QStringLiteral("知识图谱说明.md"));
+
+        emit window.wikilinkClicked(QStringLiteral("课程/算法/二分查找"));
+        QCOMPARE(controller.activeRelPath(), QStringLiteral("课程/算法/二分查找.md"));
+
+        // 4. Follow dangling wikilink -> auto-create file + upgrade backlink automatically
+        emit window.noteSelected(QStringLiteral("欢迎使用.md"));
+        emit window.wikilinkClicked(QStringLiteral("待创建的节点"));
+        QCOMPARE(controller.activeRelPath(), QStringLiteral("待创建的节点.md"));
+        QVERIFY(QFileInfo::exists(vaultPath + QStringLiteral("/待创建的节点.md")));
+        QVERIFY(!rawRepo->getBacklinks(QStringLiteral("待创建的节点.md")).isEmpty());
+
+        // 5. Real search: 3-char FTS5, 2-char LIKE, and empty-query tag filter
+        emit window.searchRequested(QStringLiteral("图谱"), QString());
+        QTest::qWait(60);
+        emit window.searchRequested(QStringLiteral("图谱算"), QString());
+        QTest::qWait(60);
+        const auto tagStats = rawRepo->listTagStats();
+        QVERIFY(!tagStats.isEmpty());
+        emit window.searchRequested(QString(), tagStats.first().tagName);
+        QVERIFY(!rawRepo->getNotesByTag(tagStats.first().tagName).isEmpty());
+
+        QCOMPARE(errorSpy.count(), 0);
     }
 };
 

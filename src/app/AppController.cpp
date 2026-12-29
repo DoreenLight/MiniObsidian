@@ -46,6 +46,11 @@ AppController::AppController(std::unique_ptr<INoteRepository> repo,
     connect(&m_saveDebounceTimer, &QTimer::timeout,
             this, &AppController::flushPendingSaves);
 
+    m_searchDebounceTimer.setSingleShot(true);
+    m_searchDebounceTimer.setInterval(m_searchDebounceMs);
+    connect(&m_searchDebounceTimer, &QTimer::timeout,
+            this, &AppController::executePendingSearch);
+
     connectWindowSignals();
     connectAiBackendSignals();
 }
@@ -150,6 +155,12 @@ void AppController::setSaveDebounceMs(int ms)
 {
     m_saveDebounceMs = qMax(0, ms);
     m_saveDebounceTimer.setInterval(m_saveDebounceMs);
+}
+
+void AppController::setSearchDebounceMs(int ms)
+{
+    m_searchDebounceMs = qMax(0, ms);
+    m_searchDebounceTimer.setInterval(m_searchDebounceMs);
 }
 
 QString AppController::activeRelPath() const
@@ -511,11 +522,50 @@ void AppController::onWikilinkClicked(const QString& targetTitle)
 
 void AppController::onSearchRequested(const QString& query, const QString& tagFilter)
 {
+    m_pendingSearchQuery = query;
+    m_pendingSearchTag = tagFilter;
+
     if (!m_repo || !m_repo->isOpen() || !m_window) {
         return;
     }
 
-    const QVector<SearchHit> hits = m_repo->searchNotes(query, tagFilter);
+    const QString q = query.trimmed();
+    const QString tag = tagFilter.trimmed();
+    if (q.isEmpty() || m_searchDebounceMs <= 0) {
+        executePendingSearch();
+        return;
+    }
+
+    m_searchDebounceTimer.start(m_searchDebounceMs);
+}
+
+void AppController::executePendingSearch()
+{
+    m_searchDebounceTimer.stop();
+    if (!m_repo || !m_repo->isOpen() || !m_window) {
+        return;
+    }
+
+    const QString q = m_pendingSearchQuery.trimmed();
+    const QString tag = m_pendingSearchTag.trimmed();
+
+    if (q.isEmpty() && tag.isEmpty()) {
+        m_window->setSearchHits({});
+        return;
+    }
+
+    if (q.isEmpty() && !tag.isEmpty()) {
+        const QVector<NoteMeta> taggedNotes = m_repo->getNotesByTag(tag);
+        QVector<SearchHit> hits;
+        hits.reserve(taggedNotes.size());
+        for (const NoteMeta& meta : taggedNotes) {
+            hits.push_back(SearchHit{meta.relPath, meta.title, meta.summary, meta.tags, 1.0});
+        }
+        m_window->setSearchHits(hits);
+        return;
+    }
+
+    const QVector<SearchHit> hits = m_repo->searchNotes(q, tag);
     m_window->setSearchHits(hits);
 }
 

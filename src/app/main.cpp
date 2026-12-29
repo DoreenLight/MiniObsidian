@@ -10,6 +10,7 @@
 int main(int argc, char* argv[])
 {
     QApplication app(argc, argv);
+    miniobsidian::registerContractMetaTypes();
     app.setApplicationName(QStringLiteral("MiniObsidian"));
     app.setOrganizationName(QStringLiteral("MiniObsidianTeam"));
 

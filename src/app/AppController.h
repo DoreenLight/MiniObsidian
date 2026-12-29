@@ -9,8 +9,10 @@
 #include <QSet>
 #include <QString>
 #include <QStringList>
+#include <QThreadPool>
 #include <QTimer>
 #include <QVector>
+#include <atomic>
 #include <memory>
 
 namespace miniobsidian {
@@ -26,7 +28,7 @@ public:
                   std::unique_ptr<IKnowledgeEngine> engine,
                   MainWindow* window,
                   QObject* parent = nullptr);
-    ~AppController() override = default;
+    ~AppController() override;
 
     void setAiBackend(std::unique_ptr<IAiBackend> backend);
     void setAiConfig(const AiConfig& config, bool persist = false);
@@ -35,6 +37,12 @@ public:
 
     void setSaveDebounceMs(int ms);
     void setSearchDebounceMs(int ms);
+    void setGraphDebounceMs(int ms);
+    void setGraphFilterOptions(const GraphFilterOptions& options);
+    GraphFilterOptions graphFilterOptions() const;
+    void requestGraphRefresh(bool immediate = true);
+    bool isGraphDirty() const;
+
     void flushPendingSaves();
     QStringList syncVaultFromDisk(bool checkExternalBanner = true);
     bool undoLastAiAction();
@@ -56,6 +64,28 @@ signals:
     void externalAutoReloaded(const QString& relPath);
     void aiActionsReady(const QVector<miniobsidian::AiFileAction>& actions);
     void errorOccurred(const QString& message);
+    void graphLayoutReady(const miniobsidian::GraphData& graph);
+    void livePreviewReady(const QString& relPath, const QString& previewMarkdown);
+    void hoverPreviewReady(const miniobsidian::HoverPreviewData& data);
+    void unlinkedMentionsReady(const QString& relPath,
+                               const QVector<miniobsidian::UnlinkedMention>& mentions);
+    void noteHeadingsReady(const QString& targetTitle, const QStringList& headings);
+    void noteLineNavigationRequested(const QString& relPath,
+                                     int lineNumber,
+                                     const QString& highlightTerm);
+    void searchHitsReady(const QVector<miniobsidian::SearchHit>& hits);
+
+public slots:
+    void onNoteLineSelected(const QString& relPath,
+                            int lineNumber,
+                            const QString& highlightTerm = {});
+    void onWikilinkClickedWithAnchor(const QString& targetTitle, const QString& anchor);
+    void onHoverPreviewRequested(const QString& targetTitle, const QString& fromRelPath);
+    void onLivePreviewRequested(const QString& relPath, const QString& rawContent);
+    void onGraphOptionsChanged(const miniobsidian::GraphFilterOptions& options);
+    void onLinkUnlinkedMentionRequested(const miniobsidian::UnlinkedMention& mention,
+                                        const QString& targetTitle);
+    void onNoteHeadingsRequested(const QString& targetTitle);
 
 private slots:
     void onOpenVaultRequested(const QString& vaultRootPath);
@@ -75,6 +105,7 @@ private slots:
     void onAiActionApplyRequested(const miniobsidian::AiFileAction& action);
     void onRenameTagRequested(const QString& oldTag, const QString& newTag);
     void executePendingSearch();
+    void dispatchAsyncGraphRecompute();
 
 private:
     struct UndoSnapshot {
@@ -84,15 +115,22 @@ private:
     };
 
     void connectWindowSignals();
+    void connectOptionalWindowSignals();
     void connectAiBackendSignals(IAiBackend* backend);
     IAiBackend* activeAiBackend() const;
     bool saveNoteImmediate(const QString& relPath, const QString& content);
     void openAndRenderNote(const QString& relPath);
-    void refreshVaultViews();
+    void refreshVaultViews(bool structureChanged = true, bool immediateGraph = false);
     void refreshActiveBacklinks(const QString& relPath);
+    void scheduleAsyncGraphRecompute(int delayMs);
+    void onAsyncGraphLayoutFinished(quint64 generation, const GraphData& graph);
+    int findHeadingLine(const QString& relPath,
+                        const QString& anchor,
+                        const QString& fallbackContent = {}) const;
+    QStringList collectHeadingTexts(const QString& relPath) const;
 
     std::unique_ptr<INoteRepository> m_repo;
-    std::unique_ptr<IKnowledgeEngine> m_engine;
+    std::shared_ptr<IKnowledgeEngine> m_engine;
     std::unique_ptr<IAiBackend> m_httpBackend;
     std::unique_ptr<IAiBackend> m_cliBackend;
     std::unique_ptr<IAiBackend> m_customBackend;
@@ -105,6 +143,13 @@ private:
     int m_searchDebounceMs = 180;
     QString m_pendingSearchQuery;
     QString m_pendingSearchTag;
+
+    QThreadPool m_graphPool;
+    std::shared_ptr<std::atomic<quint64>> m_graphGeneration;
+    QTimer m_graphDebounceTimer;
+    int m_graphDebounceMs = 600;
+    GraphFilterOptions m_graphOptions;
+    bool m_graphDirty = false;
 
     QString m_activeRelPath;
     QHash<QString, qint64> m_loadedMtimeMs;

@@ -1,5 +1,8 @@
 #include "data/SqliteNoteRepository.h"
 
+#include "MarkdownRewrite.h"
+
+#include <QRegularExpression>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -27,6 +30,7 @@ QString checkedPath(const QString& root, const QString& rel, bool templ = false)
     QString path = root;
     for (const auto& part : rel.split('/')) {
         if (part.isEmpty() || part.endsWith('.') || part.endsWith(' ')
+            || !part.compare(".git", Qt::CaseInsensitive)
             || !part.compare(".miniobsidian", Qt::CaseInsensitive)
             || (!templ && !part.compare("_templates", Qt::CaseInsensitive)))
             return {};
@@ -59,18 +63,21 @@ QSqlQuery query(const QSqlDatabase& db, const QString& sql, const QVariantList& 
 template<class Operation>
 bool transaction(QSqlDatabase db, QString* error, Operation op)
 {
-    if (!db.transaction())
-        return fail(error, db.lastError().text());
+    // SQLite savepoints nest, so a vault rewrite can reuse the single-note transactions.
+    QSqlQuery control(db);
+    if (!control.exec("SAVEPOINT note_write"))
+        return fail(error, control.lastError().text());
     auto exec = [&](const QString& sql, const QVariantList& args = {}) {
         auto q = query(db, sql, args);
         return q.isActive() || fail(error, q.lastError().text());
     };
     if (op(exec)) {
-        if (db.commit())
+        if (control.exec("RELEASE note_write"))
             return true;
-        fail(error, db.lastError().text());
+        fail(error, control.lastError().text());
     }
-    db.rollback();
+    control.exec("ROLLBACK TO note_write");
+    control.exec("RELEASE note_write");
     return false;
 }
 
@@ -119,6 +126,86 @@ QString linkKey(QString title)
         title.chop(3);
     return title;
 }
+
+// Keep the pre-edit bytes until the SQLite batch commits. Never restore over an external edit.
+struct FileEdit {
+    QString path;
+    QByteArray before;
+    QByteArray after;
+};
+
+bool replaceFile(const FileEdit& edit, QString* error)
+{
+    QFile file(edit.path);
+    if (!file.open(QIODevice::ReadOnly) || file.readAll() != edit.before
+        || file.error() != QFileDevice::NoError)
+        return fail(error, "File changed during rewrite: " + edit.path);
+    file.close();
+    QSaveFile output(edit.path);
+    if (!output.open(QIODevice::WriteOnly) || output.write(edit.after) != edit.after.size()
+        || !output.commit())
+        return fail(error, output.errorString());
+    return true;
+}
+
+class RewriteBatch {
+public:
+    RewriteBatch(SqliteNoteRepository& repo, const QSqlDatabase& db) : repo(repo), db(db) {}
+
+    // Cached links and tags describe the last indexed text, not unsynced external changes.
+    std::optional<NoteDocument> read(const QString& path, QString* error) const
+    {
+        auto doc = repo.readNote(path, error);
+        if (!doc)
+            return std::nullopt;
+        auto q = query(db, "SELECT body FROM notes_fts JOIN notes n ON n.id=notes_fts.rowid "
+                           "WHERE n.path=?", {path});
+        if (!q.next() || q.value(0).toString() != doc->content) {
+            fail(error, "Sync external changes before renaming: " + path);
+            return std::nullopt;
+        }
+        return doc;
+    }
+
+    bool apply(NoteDocument doc, const QString& content, ParsedNote parsed, QString* error)
+    {
+        const auto path = doc.meta.relPath;
+        const auto full = checkedPath(repo.vaultRootPath(), path);
+        QFile file(full);
+        if (full.isEmpty() || !file.open(QIODevice::ReadOnly))
+            return fail(error, "Cannot open " + path);
+        const auto bytes = file.readAll();
+        file.close();
+        const QByteArray bom = bytes.startsWith("\xef\xbb\xbf") ? QByteArray("\xef\xbb\xbf") : QByteArray();
+        if (bytes != bom + doc.content.toUtf8())
+            return fail(error, "Invalid UTF-8 or concurrent edit: " + path);
+        FileEdit edit{full, bytes, bom + content.toUtf8()};
+        if (!replaceFile(edit, error))
+            return false;
+        edits.append(edit);
+        doc.content = content;
+        doc.meta.mtimeMs = repo.getDiskMtimeMs(path);
+        parsed.summary = rewrite::summary(content);
+        return repo.upsertNoteIndex(doc, parsed, error);
+    }
+
+    void restore(QString* error)
+    {
+        for (const auto& edit : edits) {
+            QString reason;
+            if (!replaceFile({edit.path, edit.after, edit.before}, &reason)) {
+                if (error)
+                    *error += "\nRollback failed: " + reason;
+                qWarning() << reason;
+            }
+        }
+    }
+
+private:
+    SqliteNoteRepository& repo;
+    const QSqlDatabase& db;
+    QVector<FileEdit> edits;
+};
 } // namespace
 
 SqliteNoteRepository::~SqliteNoteRepository()
@@ -201,6 +288,7 @@ QVector<VaultFileEntry> SqliteNoteRepository::scanDiskChanges() const
                                                  | QDir::NoDotAndDotDot | QDir::NoSymLinks)) {
             const auto name = info.fileName();
             if (info.isJunction() || !name.compare("_templates", Qt::CaseInsensitive)
+                || !name.compare(".git", Qt::CaseInsensitive)
                 || !name.compare(".miniobsidian", Qt::CaseInsensitive))
                 continue;
             const auto path = prefix + name;
@@ -313,8 +401,14 @@ QHash<QString, int> SqliteNoteRepository::folderNoteCounts() const
     QHash<QString, int> counts;
     if (isOpen()) {
         auto q = query(m_db, "SELECT path FROM notes");
-        while (q.next())
-            ++counts[folder(q.value(0).toString())];
+        while (q.next()) {
+            auto dir = folder(q.value(0).toString());
+            while (!dir.isEmpty()) {
+                ++counts[dir];
+                dir = folder(dir);
+            }
+            ++counts[QStringLiteral("")];
+        }
     }
     return counts;
 }
@@ -395,11 +489,65 @@ bool SqliteNoteRepository::renameNote(const QString& oldPath, const QString& pat
 {
     const auto src = checkedPath(m_vaultRootPath, oldPath);
     const auto dst = checkedPath(m_vaultRootPath, path);
-    if (src.isEmpty() || !QFileInfo(src).isFile() || dst.isEmpty() || QFileInfo::exists(dst)
-        || !QDir().mkpath(QFileInfo(dst).absolutePath()) || !QFile::rename(src, dst))
+    if (src.isEmpty() || !QFileInfo(src).isFile() || dst.isEmpty() || QFileInfo::exists(dst))
         return fail(error, "Cannot rename note to " + path);
-    const auto doc = readNote(path, error);
-    return doc && updateIndex(oldPath, &*doc, &parsed, error);
+
+    // Capture the old resolution before moving. Identical titles in other folders are unrelated.
+    QHash<QString, QHash<QString, QString>> replacements;
+    QHash<QString, QVector<NoteLink>> outgoing;
+    const auto title = QFileInfo(path).completeBaseName();
+    const auto explicitTarget = path.chopped(3);
+    for (const auto& link : getBacklinks(oldPath)) {
+        const auto source = link.sourcePath;
+        if (source == oldPath)
+            continue;
+        const auto conflict = resolveLinkTarget(title, source);
+        const bool ambiguous = !conflict.isEmpty() && conflict != oldPath
+            && folder(path) != folder(source);
+        if (ambiguous && folder(path).isEmpty() && folder(conflict) == folder(source))
+            return fail(error, "A local note shadows the new root title in " + source);
+        const bool moved = QFileInfo(oldPath).completeBaseName() == title;
+        const auto target = ambiguous || (moved && link.targetTitle.contains('/'))
+            ? explicitTarget : title;
+        replacements[source].insert(link.targetTitle, target);
+        if (!outgoing.contains(source))
+            outgoing.insert(source, getOutgoingLinks(source));
+    }
+
+    RewriteBatch batch(*this, m_db);
+    bool movedFile = false;
+    const bool ok = transaction(m_db, error, [&](auto) {
+        if (!QDir().mkpath(QFileInfo(dst).absolutePath()) || !QFile::rename(src, dst))
+            return fail(error, "Cannot rename note to " + path);
+        movedFile = true;
+        const auto renamed = readNote(path, error);
+        if (!renamed || !updateIndex(oldPath, &*renamed, &parsed, error))
+            return false;
+        for (auto it = replacements.cbegin(); it != replacements.cend(); ++it) {
+            const auto doc = batch.read(it.key(), error);
+            if (!doc)
+                return false;
+            const auto content = rewrite::links(doc->content, it.value());
+            if (content == doc->content)
+                continue;
+            ParsedNote source;
+            source.tags = doc->meta.tags;
+            source.outgoingLinks = outgoing.value(it.key());
+            for (auto& link : source.outgoingLinks) {
+                if (link.targetPath == oldPath)
+                    link.targetTitle = it.value().value(link.targetTitle, link.targetTitle);
+            }
+            if (!batch.apply(*doc, content, source, error))
+                return false;
+        }
+        return true;
+    });
+    if (!ok) {
+        batch.restore(error);
+        if (movedFile && !QFile::rename(dst, src))
+            return fail(error, "Could not restore renamed file: " + path);
+    }
+    return ok;
 }
 
 bool SqliteNoteRepository::deleteNote(const QString& path, QString* error)
@@ -442,10 +590,48 @@ QVector<NoteMeta> SqliteNoteRepository::getNotesByTag(const QString& tag) const
                     : QVector<NoteMeta>{};
 }
 
-int SqliteNoteRepository::renameTagAcrossVault(const QString&, const QString&, QString* error)
+int SqliteNoteRepository::renameTagAcrossVault(const QString& oldTag, const QString& newTag,
+                                               QString* error)
 {
-    fail(error, "Bulk tag editing requires Markdown re-parsing and is outside M1");
-    return 0;
+    auto normalize = [](QString name) {
+        name = name.trimmed();
+        return name.startsWith('#') ? name.mid(1) : name;
+    };
+    const auto from = normalize(oldTag);
+    const auto to = normalize(newTag);
+    static const QRegularExpression valid(R"(\A[\p{L}\p{N}_/-]+\z)");
+    if (!isOpen() || !valid.match(from).hasMatch() || !valid.match(to).hasMatch()) {
+        fail(error, "Invalid tag or closed vault");
+        return 0;
+    }
+    if (from == to)
+        return 0;
+    RewriteBatch batch(*this, m_db);
+    int changed = 0;
+    const bool ok = transaction(m_db, error, [&](auto) {
+        for (const auto& meta : getNotesByTag(from)) {
+            const auto doc = batch.read(meta.relPath, error);
+            if (!doc)
+                return false;
+            const auto content = rewrite::tags(doc->content, from, to);
+            if (content == doc->content)
+                continue;
+            ParsedNote parsed;
+            parsed.tags = meta.tags;
+            parsed.tags.replace(meta.tags.indexOf(from), to);
+            parsed.tags.removeDuplicates();
+            parsed.outgoingLinks = getOutgoingLinks(meta.relPath);
+            if (!batch.apply(*doc, content, parsed, error))
+                return false;
+            ++changed;
+        }
+        return true;
+    });
+    if (!ok) {
+        batch.restore(error);
+        return 0;
+    }
+    return changed;
 }
 
 QStringList SqliteNoteRepository::listTemplates() const
@@ -474,8 +660,13 @@ QVector<SearchHit> SqliteNoteRepository::searchNotes(const QString& input, const
 {
     QVector<SearchHit> hits;
     const auto term = input.trimmed();
-    if (!isOpen() || term.isEmpty())
+    if (!isOpen() || (term.isEmpty() && tag.isEmpty()))
         return hits;
+    if (term.isEmpty()) {
+        for (const auto& note : getNotesByTag(tag))
+            hits.append(SearchHit{note.relPath, note.title, note.summary, note.tags, 1.0});
+        return hits;
+    }
     const bool fts = term.toUcs4().size() >= 3;
     QString sql = "SELECT n.path,n.title,body,";
     sql += fts ? "-rank" : "1.0";

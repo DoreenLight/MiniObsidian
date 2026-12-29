@@ -192,6 +192,155 @@ private slots:
         QCOMPARE(repo.readNote("a.md")->content, "原始正文");
     }
 
+    void ancestorsGitAndTagOnly()
+    {
+        write(".git/HEAD.md", "ignore");
+        write("课程/.git/notes/a.md", "ignore");
+        ParsedNote p;
+        p.tags = {"算法", "课程"};
+        p.summary = "有序数组";
+        QVERIFY(repo.createNote("课程/算法/二分查找.md", "有序数组", p));
+        QVERIFY(repo.createNote("课程/数学.md", "", {}));
+        QVERIFY(repo.createNote("首页.md", "", {}));
+        QVERIFY(repo.scanDiskChanges().isEmpty());
+        const auto counts = repo.folderNoteCounts();
+        QCOMPARE(counts.value("课程/算法"), 1);
+        QCOMPARE(counts.value("课程"), 2);
+        QCOMPARE(counts.value(""), 3);
+        const auto hits = repo.searchNotes("  ", "算法");
+        QCOMPARE(hits.size(), 1);
+        QCOMPARE(hits.first().relPath, "课程/算法/二分查找.md");
+        QCOMPARE(hits.first().title, "二分查找");
+        QCOMPARE(hits.first().snippet, p.summary);
+        QCOMPARE(hits.first().tags, p.tags);
+        QVERIFY(repo.searchNotes("", "算").isEmpty());
+        QVERIFY(repo.searchNotes("").isEmpty());
+    }
+
+    void renameReferences()
+    {
+        const QString a = "甲/旧标题.md";
+        const QString b = "乙/旧标题.md";
+        QVERIFY(repo.createNote(a, "内容", {}));
+        QVERIFY(repo.createNote(b, "同名", {}));
+        ParsedNote source;
+        source.tags = {"保留"};
+        source.outgoingLinks = {{"", "旧标题", "", ""}, {"", "旧标题", "", "别名"},
+                                {"", "甲/旧标题", "", "路径"}, {"", "乙/旧标题", "", ""}};
+        const QString protectedText = "\r\n`[[旧标题]]` ``[[旧标题]]``\r\n"
+                                      "```cpp\r\n[[旧标题]]\r\n```\r\n"
+                                      "~~~~\r\n[[甲/旧标题]]\r\n~~~~\r\n";
+        const QString header = "---\r\ntitle: '[[旧标题]]'\r\n---\r\n";
+        const QString body = "[[旧标题]] [[旧标题|别名]] [[甲/旧标题#段|路径]] [[乙/旧标题]]";
+        const QString expected = "[[新标题]] [[新标题|别名]] [[新标题#段|路径]] [[乙/旧标题]]";
+        QVERIFY(repo.createNote("甲/引用.md", header + body + protectedText, source));
+        ParsedNote other;
+        other.outgoingLinks = {{"", "旧标题", "", ""}, {"", "甲/旧标题", "", ""}};
+        QVERIFY(repo.createNote("乙/引用.md", "[[旧标题]] [[甲/旧标题]]", other));
+        const QString dst = "丙/新标题.md";
+        QVERIFY(repo.renameNote(a, dst, {}));
+        const auto doc = repo.readNote("甲/引用.md");
+        QVERIFY(doc);
+        QCOMPARE(doc->content, header + expected + protectedText);
+        QCOMPARE(doc->meta.tags, source.tags);
+        QCOMPARE(repo.readNote("乙/引用.md")->content, "[[旧标题]] [[新标题]]");
+        QCOMPARE(repo.getBacklinks(dst).size(), 4);
+        QCOMPARE(repo.getBacklinks(b).size(), 2);
+        QCOMPARE(repo.getOutgoingLinks("甲/引用.md").value(1).alias, "别名");
+        QCOMPARE(repo.getOutgoingLinks("甲/引用.md").value(1).targetTitle, "新标题");
+        QCOMPARE(repo.searchNotes("[[新标题").size(), 2);
+        QVERIFY(repo.scanDiskChanges().isEmpty());
+    }
+
+    void renameToAmbiguousTitle()
+    {
+        QVERIFY(repo.createNote("旧.md", "", {}));
+        QVERIFY(repo.createNote("本地/新.md", "", {}));
+        ParsedNote parsed;
+        parsed.outgoingLinks = {{"", "旧", "", "跳转"}};
+        QVERIFY(repo.createNote("本地/入口.md", "[[旧|跳转]]", parsed));
+        QVERIFY(repo.renameNote("旧.md", "远端/新.md", {}));
+        QCOMPARE(repo.readNote("本地/入口.md")->content, "[[远端/新|跳转]]");
+        QCOMPARE(repo.getBacklinks("远端/新.md").size(), 1);
+    }
+
+    void renameTags()
+    {
+        ParsedNote p;
+        p.tags = {"旧标签", "其他"};
+        p.outgoingLinks = {{"", "目标", "", ""}};
+        const QString code = "`#旧标签`\n```md\n#旧标签\n```\n~~~\n#旧标签\n~~~\n";
+        const QString suffix = " #旧标签子 #旧标签/子 ##旧标签 abc#旧标签\n"
+                               "# 旧标签\n[[目标]]\n" + code;
+        const QString yaml = "---\ntags: [旧标签, '其他'] # 旧标签\ntitle: 旧标签\n---\n";
+        QVERIFY(repo.createNote("a.md", yaml + "#旧标签" + suffix, p));
+        p.tags << "新标签";
+        p.outgoingLinks.clear();
+        QVERIFY(repo.createNote("b.md", "---\r\ntags:\r\n  - \"旧标签\"\r\n  - 新标签\r\n"
+                                       "other:\r\n  - 旧标签\r\n---\r\n正文", p));
+        QVERIFY(repo.createNote("c.md", code, {}));
+        QCOMPARE(repo.renameTagAcrossVault("#旧标签", "#新标签"), 2);
+        QCOMPARE(repo.readNote("a.md")->content,
+                 "---\ntags: [新标签, '其他'] # 旧标签\ntitle: 旧标签\n---\n#新标签" + suffix);
+        QCOMPARE(repo.readNote("b.md")->content, "---\r\ntags:\r\n  - \"新标签\"\r\n  - 新标签\r\n"
+                                                "other:\r\n  - 旧标签\r\n---\r\n正文");
+        QCOMPARE(repo.readNote("c.md")->content, code);
+        QVERIFY(repo.getNotesByTag("旧标签").isEmpty());
+        QCOMPARE(repo.searchNotes("", "新标签").size(), 2);
+        QCOMPARE(repo.searchNotes("#新标签").size(), 1);
+        QCOMPARE(repo.getOutgoingLinks("a.md").size(), 1);
+        QVERIFY(repo.scanDiskChanges().isEmpty());
+        QCOMPARE(repo.renameTagAcrossVault("新标签", "新标签"), 0);
+        QCOMPARE(repo.renameTagAcrossVault("新标签", "#"), 0);
+    }
+
+    void batchFailureRestoresDiskAndIndex()
+    {
+        ParsedNote p;
+        p.tags = {"原始"};
+        p.outgoingLinks = {{"", "旧", "", ""}};
+        QVERIFY(repo.createNote("旧.md", "target", {}));
+        for (QString path : {"a.md", "b.md"})
+            QVERIFY(repo.createNote(path, "[[旧]] #原始", p));
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "batch-test");
+            db.setDatabaseName(vault->filePath(".miniobsidian/index.db"));
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec("CREATE TRIGGER reject_second BEFORE INSERT ON tags "
+                           "WHEN NEW.path='b.md' BEGIN SELECT RAISE(ABORT,'test failure'); END"));
+        }
+        QSqlDatabase::removeDatabase("batch-test");
+        QString error;
+        QCOMPARE(repo.renameTagAcrossVault("原始", "更新", &error), 0);
+        QVERIFY(!error.isEmpty());
+        QCOMPARE(repo.getNotesByTag("原始").size(), 2);
+        QVERIFY(!repo.renameNote("旧.md", "新.md", {}, &error));
+        QVERIFY(repo.readNote("旧.md"));
+        QVERIFY(!repo.readNote("新.md"));
+        QCOMPARE(repo.getBacklinks("旧.md").size(), 2);
+        for (QString path : {"a.md", "b.md"})
+            QCOMPARE(repo.readNote(path)->content, "[[旧]] #原始");
+    }
+
+    void externalEditRequiresSync()
+    {
+        ParsedNote p;
+        p.tags = {"old"};
+        p.outgoingLinks = {{"", "target", "", ""}};
+        QVERIFY(repo.createNote("target.md", "", {}));
+        QVERIFY(repo.createNote("source.md", "[[target]] #old", p));
+        const QByteArray changed = "[[target]] #old #external";
+        write("source.md", changed);
+        QString error;
+        QCOMPARE(repo.renameTagAcrossVault("old", "next", &error), 0);
+        QVERIFY(error.contains("source.md"));
+        QVERIFY(!repo.renameNote("target.md", "moved.md", {}, &error));
+        QVERIFY(repo.readNote("target.md"));
+        QCOMPARE(repo.readNote("source.md")->content.toUtf8(), changed);
+        QCOMPARE(repo.getBacklinks("target.md").size(), 1);
+    }
+
     void invalidPaths()
     {
         for (QString path : {"../escape.md", "a/../b.md", "C:/bad.md", "/bad.md",

@@ -1,6 +1,8 @@
 add_library(miniobsidian_data STATIC
     SqliteNoteRepository.h
     SqliteNoteRepository.cpp
+    MarkdownRewrite.h
+    MarkdownRewrite.cpp
 )
 
 target_include_directories(miniobsidian_data PUBLIC

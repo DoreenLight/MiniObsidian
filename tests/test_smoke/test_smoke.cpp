@@ -20,7 +20,9 @@
 #include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
 #include <QUrl>
+#include <atomic>
 #include <memory>
 
 namespace {
@@ -279,11 +281,178 @@ public:
         return hits;
     }
 
+    QVector<miniobsidian::SearchHit> searchNotesAdvanced(
+        const miniobsidian::SearchQuerySpec& spec) const override
+    {
+        QVector<miniobsidian::SearchHit> hits;
+        for (const auto& doc : m_indexed) {
+            bool matched = true;
+            for (const QString& term : spec.includeTerms) {
+                if (!doc.content.contains(term, Qt::CaseInsensitive)
+                    && !doc.meta.title.contains(term, Qt::CaseInsensitive)) {
+                    matched = false;
+                    break;
+                }
+            }
+            if (!matched) {
+                continue;
+            }
+            miniobsidian::SearchHit hit;
+            hit.relPath = doc.meta.relPath;
+            hit.title = doc.meta.title;
+            hit.snippet = doc.meta.summary;
+            hit.tags = doc.meta.tags;
+            hit.score = 10.0;
+            hit.totalMatches = 1;
+            const QStringList lines = doc.content.split(QLatin1Char('\n'));
+            for (int i = 0; i < lines.size(); ++i) {
+                if (!spec.includeTerms.isEmpty()
+                    && lines.at(i).contains(spec.includeTerms.first(), Qt::CaseInsensitive)) {
+                    hit.matches.push_back(miniobsidian::SearchMatchLine{
+                        i, 0, static_cast<int>(spec.includeTerms.first().size()), lines.at(i)});
+                    break;
+                }
+            }
+            hits.push_back(hit);
+        }
+        return hits;
+    }
+
+    QVector<miniobsidian::UnlinkedMention> findUnlinkedMentions(const QString& relPath,
+                                                                int maxResults = 50) const override
+    {
+        Q_UNUSED(maxResults);
+        QVector<miniobsidian::UnlinkedMention> out;
+        if (!m_indexed.contains(relPath)) {
+            return out;
+        }
+        const QString title = m_indexed.value(relPath).meta.title;
+        for (auto it = m_indexed.cbegin(); it != m_indexed.cend(); ++it) {
+            if (it.key() == relPath) {
+                continue;
+            }
+            const QStringList lines = it.value().content.split(QLatin1Char('\n'));
+            for (int i = 0; i < lines.size(); ++i) {
+                const int idx = lines.at(i).indexOf(title);
+                if (idx >= 0 && !lines.at(i).contains(QStringLiteral("[[") + title)) {
+                    out.push_back(miniobsidian::UnlinkedMention{
+                        it.key(),
+                        it.value().meta.title,
+                        i,
+                        idx,
+                        static_cast<int>(title.size()),
+                        title,
+                        lines.at(i)});
+                }
+            }
+        }
+        return out;
+    }
+
 private:
     QString m_root;
     bool m_open = false;
     QHash<QString, DiskEntry> m_diskNotes;
     QHash<QString, miniobsidian::NoteDocument> m_indexed;
+};
+
+class V2MockEngine final : public miniobsidian::IKnowledgeEngine {
+public:
+    mutable std::atomic<Qt::HANDLE> lastLayoutThreadId{nullptr};
+    mutable std::atomic<int> lastRequestedHops{0};
+
+    miniobsidian::ParsedNote parseNote(const QString& relPath,
+                                       const QString& rawMarkdown) const override
+    {
+        return m_inner.parseNote(relPath, rawMarkdown);
+    }
+
+    QString toPreviewMarkdown(
+        const QString& rawMarkdown,
+        const std::function<QString(const QString&)>& resolveTarget) const override
+    {
+        return m_inner.toPreviewMarkdown(rawMarkdown, resolveTarget);
+    }
+
+    miniobsidian::RefactorResult refactorSelection(const QString& sourceContent,
+                                                   int selStart,
+                                                   int selLength,
+                                                   const QString& newTitle) const override
+    {
+        return m_inner.refactorSelection(sourceContent, selStart, selLength, newTitle);
+    }
+
+    QString renderTemplate(
+        const QString& templateContent,
+        const QString& title,
+        const QDateTime& now = QDateTime::currentDateTime()) const override
+    {
+        return m_inner.renderTemplate(templateContent, title, now);
+    }
+
+    miniobsidian::GraphData computeGraphLayout(
+        const QVector<miniobsidian::NoteMeta>& notes,
+        const QVector<miniobsidian::NoteLink>& links,
+        const QString& centerRelPath = {},
+        int maxHops = 0,
+        const QSizeF& canvasSize = QSizeF(1000.0, 700.0)) const override
+    {
+        return m_inner.computeGraphLayout(notes, links, centerRelPath, maxHops, canvasSize);
+    }
+
+    QString buildApiSystemPrompt(const miniobsidian::AiRequest& request) const override
+    {
+        return m_inner.buildApiSystemPrompt(request);
+    }
+
+    QVector<miniobsidian::AiFileAction> parseAiFileActions(
+        const QString& aiResponseText) const override
+    {
+        return m_inner.parseAiFileActions(aiResponseText);
+    }
+
+    miniobsidian::SearchQuerySpec parseSearchQuery(const QString& rawQuery,
+                                                   const QString& extraTagFilter = {}) const override
+    {
+        miniobsidian::SearchQuerySpec spec;
+        spec.rawQuery = rawQuery.trimmed();
+        spec.includeTerms = spec.rawQuery.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        if (!extraTagFilter.trimmed().isEmpty()) {
+            spec.tagFilters.push_back(extraTagFilter.trimmed());
+        }
+        return spec;
+    }
+
+    miniobsidian::GraphData computeGraphLayoutEx(
+        const QVector<miniobsidian::NoteMeta>& notes,
+        const QVector<miniobsidian::NoteLink>& links,
+        const miniobsidian::GraphFilterOptions& options) const override
+    {
+        lastLayoutThreadId.store(QThread::currentThreadId(), std::memory_order_release);
+        lastRequestedHops.store(options.maxHops, std::memory_order_release);
+        return m_inner.computeGraphLayout(notes, links, options.centerRelPath, options.maxHops);
+    }
+
+    QString linkMentionInMarkdown(const QString& rawMarkdown,
+                                  const miniobsidian::UnlinkedMention& mention,
+                                  const QString& targetTitle) const override
+    {
+        QStringList lines = rawMarkdown.split(QLatin1Char('\n'));
+        if (mention.lineNumber >= 0 && mention.lineNumber < lines.size()) {
+            QString line = lines.at(mention.lineNumber);
+            if (mention.matchStart >= 0 && mention.matchStart + mention.matchLength <= line.size()) {
+                line.replace(mention.matchStart,
+                             mention.matchLength,
+                             QStringLiteral("[[%1]]").arg(targetTitle));
+                lines[mention.lineNumber] = line;
+                return lines.join(QLatin1Char('\n'));
+            }
+        }
+        return rawMarkdown;
+    }
+
+private:
+    miniobsidian::DefaultKnowledgeEngine m_inner;
 };
 
 } // namespace
@@ -782,6 +951,241 @@ private slots:
         QCOMPARE(controller.activeRelPath(), QStringLiteral("预览对照新版.md"));
         QVERIFY(rawRepo->readNote(QStringLiteral("预览对照新版.md")).has_value());
         QVERIFY(!rawRepo->readNote(QStringLiteral("预览对照.md")).has_value());
+
+        QCOMPARE(errorSpy.count(), 0);
+    }
+
+    void testAppControllerV2Flows()
+    {
+        auto repoPtr = std::make_unique<InMemoryVaultRepo>();
+        auto* rawRepo = repoPtr.get();
+        rawRepo->seedDiskNote(
+            QStringLiteral("源笔记.md"),
+            QStringLiteral("# 源笔记\n\n## 本地小节\n这里提到了 目标笔记 但还没加双链。\n"),
+            1000);
+        rawRepo->seedDiskNote(
+            QStringLiteral("目标笔记.md"),
+            QStringLiteral("---\ntags: [图谱, 检索]\n---\n# 目标笔记\n\n## 引言\n背景介绍。\n\n## 核心小节\n详细推导。\n"),
+            1000);
+
+        auto enginePtr = std::make_unique<V2MockEngine>();
+        auto* rawEngine = enginePtr.get();
+
+        miniobsidian::MainWindow window;
+        miniobsidian::AppController controller(std::move(repoPtr), std::move(enginePtr), &window);
+        controller.setSaveDebounceMs(20);
+        controller.setSearchDebounceMs(0);
+        controller.setGraphDebounceMs(20);
+
+        QSignalSpy openedSpy(&controller, &miniobsidian::AppController::noteOpened);
+        QSignalSpy savedSpy(&controller, &miniobsidian::AppController::noteSaved);
+        QSignalSpy graphSpy(&controller, &miniobsidian::AppController::graphLayoutReady);
+        QSignalSpy livePreviewSpy(&controller, &miniobsidian::AppController::livePreviewReady);
+        QSignalSpy hoverSpy(&controller, &miniobsidian::AppController::hoverPreviewReady);
+        QSignalSpy headingsSpy(&controller, &miniobsidian::AppController::noteHeadingsReady);
+        QSignalSpy lineNavSpy(&controller, &miniobsidian::AppController::noteLineNavigationRequested);
+        QSignalSpy searchSpy(&controller, &miniobsidian::AppController::searchHitsReady);
+        QSignalSpy errorSpy(&controller, &miniobsidian::AppController::errorOccurred);
+
+        // 1. Open vault -> async graph runs off the main thread
+        emit window.openVaultRequested(QStringLiteral("D:/fake_v2_vault"));
+        QTRY_COMPARE_WITH_TIMEOUT(graphSpy.count(), 1, 2000);
+        QVERIFY(rawEngine->lastLayoutThreadId.load(std::memory_order_acquire) != nullptr);
+        QVERIFY(rawEngine->lastLayoutThreadId.load(std::memory_order_acquire) != QThread::currentThreadId());
+        QVERIFY(!controller.isGraphDirty());
+
+        // 2. Rapid graph option updates -> latest options win asynchronously
+        miniobsidian::GraphFilterOptions opts1;
+        opts1.centerRelPath = QStringLiteral("源笔记.md");
+        opts1.maxHops = 1;
+        miniobsidian::GraphFilterOptions opts2;
+        opts2.centerRelPath = QStringLiteral("源笔记.md");
+        opts2.maxHops = 3;
+        controller.onGraphOptionsChanged(opts1);
+        controller.onGraphOptionsChanged(opts2);
+        QTRY_VERIFY_WITH_TIMEOUT(rawEngine->lastRequestedHops.load(std::memory_order_acquire) == 3, 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(graphSpy.count() >= 2, 2000);
+
+        // 3. Non-disruptive save: openedSpy must NOT increment on debounced save
+        emit window.noteSelected(QStringLiteral("源笔记.md"));
+        QCOMPARE(openedSpy.count(), 1);
+        emit window.noteSaveRequested(
+            QStringLiteral("源笔记.md"),
+            QStringLiteral("# 源笔记\n\n## 本地小节\n这里提到了 目标笔记 与 [[目标笔记]]。\n"));
+        QTRY_COMPARE_WITH_TIMEOUT(savedSpy.count(), 1, 2000);
+        QCOMPARE(openedSpy.count(), 1);
+        QCOMPARE(livePreviewSpy.count(), 1);
+        QVERIFY(livePreviewSpy.takeFirst().at(1).toString().contains(QStringLiteral("wikilink://")));
+
+        // 4. Cross-note and same-note #anchor navigation
+        controller.onWikilinkClickedWithAnchor(QStringLiteral("目标笔记"), QStringLiteral("核心小节"));
+        QCOMPARE(controller.activeRelPath(), QStringLiteral("目标笔记.md"));
+        QCOMPARE(lineNavSpy.count(), 1);
+        QCOMPARE(lineNavSpy.at(0).at(0).toString(), QStringLiteral("目标笔记.md"));
+        QCOMPARE(lineNavSpy.at(0).at(1).toInt(), 8);
+
+        emit window.noteSelected(QStringLiteral("源笔记.md"));
+        controller.onWikilinkClickedWithAnchor(QString(), QStringLiteral("本地小节"));
+        QCOMPARE(controller.activeRelPath(), QStringLiteral("源笔记.md"));
+        QCOMPARE(lineNavSpy.count(), 2);
+        QCOMPARE(lineNavSpy.at(1).at(0).toString(), QStringLiteral("源笔记.md"));
+        QCOMPARE(lineNavSpy.at(1).at(1).toInt(), 2);
+
+        // 5. Hover preview (existing & dangling) + headings lookup
+        controller.onHoverPreviewRequested(QStringLiteral("目标笔记"), QStringLiteral("源笔记.md"));
+        QCOMPARE(hoverSpy.count(), 1);
+        const auto existingHover =
+            hoverSpy.at(0).at(0).value<miniobsidian::HoverPreviewData>();
+        QVERIFY(existingHover.exists);
+        QCOMPARE(existingHover.relPath, QStringLiteral("目标笔记.md"));
+        QVERIFY(existingHover.previewMarkdown.contains(QStringLiteral("核心小节")));
+
+        controller.onHoverPreviewRequested(QStringLiteral("不存在的笔记"), QStringLiteral("源笔记.md"));
+        QCOMPARE(hoverSpy.count(), 2);
+        const auto danglingHover =
+            hoverSpy.at(1).at(0).value<miniobsidian::HoverPreviewData>();
+        QVERIFY(!danglingHover.exists);
+
+        controller.onNoteHeadingsRequested(QStringLiteral("目标笔记"));
+        QCOMPARE(headingsSpy.count(), 1);
+        const QStringList headings = headingsSpy.at(0).at(1).toStringList();
+        QVERIFY(headings.contains(QStringLiteral("引言")));
+        QVERIFY(headings.contains(QStringLiteral("核心小节")));
+
+        // 6. Unlinked mention -> safe conversion to [[目标笔记]]
+        rawRepo->saveNote(
+            QStringLiteral("源笔记.md"),
+            QStringLiteral("# 源笔记\n\n## 本地小节\n这里提到了 目标笔记 但还没加双链。\n"),
+            rawEngine->parseNote(
+                QStringLiteral("源笔记.md"),
+                QStringLiteral("# 源笔记\n\n## 本地小节\n这里提到了 目标笔记 但还没加双链。\n")));
+        const auto mentions = rawRepo->findUnlinkedMentions(QStringLiteral("目标笔记.md"));
+        QVERIFY(!mentions.isEmpty());
+        controller.onLinkUnlinkedMentionRequested(mentions.first(), QStringLiteral("目标笔记"));
+        QVERIFY(rawRepo->readNote(QStringLiteral("源笔记.md"))->content.contains(QStringLiteral("[[目标笔记]]")));
+
+        // 7. Advanced multi-term search + line navigation
+        emit window.searchRequested(QStringLiteral("目标笔记 详细推导"), QString());
+        QCOMPARE(searchSpy.count(), 1);
+        const auto hits =
+            searchSpy.at(0).at(0).value<QVector<miniobsidian::SearchHit>>();
+        QCOMPARE(hits.size(), 1);
+        QCOMPARE(hits.first().relPath, QStringLiteral("目标笔记.md"));
+
+        controller.onNoteLineSelected(QStringLiteral("目标笔记.md"), 9, QStringLiteral("详细推导"));
+        QCOMPARE(controller.activeRelPath(), QStringLiteral("目标笔记.md"));
+        QCOMPARE(lineNavSpy.last().at(1).toInt(), 9);
+        QCOMPARE(lineNavSpy.last().at(2).toString(), QStringLiteral("详细推导"));
+
+        QCOMPARE(errorSpy.count(), 0);
+    }
+
+    void testFullFourModuleV2IntegrationWithSampleVault()
+    {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString vaultPath = tempDir.filePath(QStringLiteral("sample_vault"));
+        QVERIFY2(copyDirRecursive(QStringLiteral(SAMPLE_VAULT_DIR), vaultPath),
+                 "Failed to copy SAMPLE_VAULT_DIR");
+
+        auto repoPtr = std::make_unique<miniobsidian::SqliteNoteRepository>();
+        auto* rawRepo = repoPtr.get();
+        auto enginePtr = std::make_unique<miniobsidian::DefaultKnowledgeEngine>();
+
+        miniobsidian::MainWindow window;
+        miniobsidian::AppController controller(std::move(repoPtr), std::move(enginePtr), &window);
+        controller.setSaveDebounceMs(20);
+        controller.setGraphDebounceMs(20);
+
+        QSignalSpy graphSpy(&controller, &miniobsidian::AppController::graphLayoutReady);
+        QSignalSpy lineNavSpy(&controller, &miniobsidian::AppController::noteLineNavigationRequested);
+        QSignalSpy hoverSpy(&controller, &miniobsidian::AppController::hoverPreviewReady);
+        QSignalSpy mentionsSpy(&controller, &miniobsidian::AppController::unlinkedMentionsReady);
+        QSignalSpy searchSpy(&controller, &miniobsidian::AppController::searchHitsReady);
+        QSignalSpy errorSpy(&controller, &miniobsidian::AppController::errorOccurred);
+
+        // 1. Open vault -> async graph completes with >= 21 sample notes
+        emit window.openVaultRequested(vaultPath);
+        QTRY_COMPARE_WITH_TIMEOUT(graphSpy.count(), 1, 3000);
+        const auto initialGraph = graphSpy.takeFirst().at(0).value<miniobsidian::GraphData>();
+        QVERIFY2(initialGraph.nodes.size() >= 21,
+                 qPrintable(QString::number(initialGraph.nodes.size())));
+
+        // 2. Real YAML alias + #anchor resolution via MainWindow signal
+        emit window.wikilinkClickedWithAnchor(QStringLiteral("倒排表"), QStringLiteral("从词查文档"));
+        QCOMPARE(controller.activeRelPath(), QStringLiteral("检索实验/倒排索引.md"));
+        QCOMPARE(lineNavSpy.count(), 1);
+        QCOMPARE(lineNavSpy.at(0).at(0).toString(), QStringLiteral("检索实验/倒排索引.md"));
+        QCOMPARE(lineNavSpy.at(0).at(1).toInt(), 6);
+
+        emit window.wikilinkClickedWithAnchor(QStringLiteral("搜索对照实验"), QStringLiteral("比较结果"));
+        QCOMPARE(controller.activeRelPath(), QStringLiteral("检索实验/搜索对照实验.md"));
+        QCOMPARE(lineNavSpy.count(), 2);
+        QCOMPARE(lineNavSpy.at(1).at(0).toString(), QStringLiteral("检索实验/搜索对照实验.md"));
+        QCOMPARE(lineNavSpy.at(1).at(1).toInt(), 11);
+
+        // 3. Multi-word + operator search & 2-char Chinese search via Core + Data
+        emit window.searchRequested(QStringLiteral("标题 tag:检索 path:检索实验/"), QString());
+        QCOMPARE(searchSpy.count(), 1);
+        const auto opHits = searchSpy.takeFirst().at(0).value<QVector<miniobsidian::SearchHit>>();
+        QVERIFY(!opHits.isEmpty());
+        QCOMPARE(opHits.first().relPath, QStringLiteral("检索实验/倒排索引.md"));
+        QVERIFY(!opHits.first().matches.isEmpty());
+
+        emit window.searchRequested(QStringLiteral("检索"), QString());
+        QCOMPARE(searchSpy.count(), 1);
+        const auto shortHits = searchSpy.takeFirst().at(0).value<QVector<miniobsidian::SearchHit>>();
+        QVERIFY(!shortHits.isEmpty());
+
+        // 4. Unlinked mentions -> convert prose mention while preserving ~~~text code block
+        mentionsSpy.clear();
+        emit window.noteSelected(QStringLiteral("检索实验/倒排索引.md"));
+        QCOMPARE(mentionsSpy.count(), 1);
+        const auto mentions =
+            mentionsSpy.takeFirst().at(1).value<QVector<miniobsidian::UnlinkedMention>>();
+        bool foundTargetMention = false;
+        miniobsidian::UnlinkedMention chosen;
+        for (const auto& m : mentions) {
+            QVERIFY2(m.sourcePath != QStringLiteral("检索实验/搜索对照实验.md") || m.lineNumber < 20,
+                     "Code block mention in 搜索对照实验.md must be ignored");
+            if (m.sourcePath == QStringLiteral("检索实验/搜索对照实验.md")
+                && m.matchedTerm == QStringLiteral("反向索引")) {
+                foundTargetMention = true;
+                chosen = m;
+                break;
+            }
+        }
+        QVERIFY(foundTargetMention);
+
+        emit window.linkUnlinkedMentionRequested(chosen, QStringLiteral("倒排索引"));
+        const auto updatedDoc = rawRepo->readNote(QStringLiteral("检索实验/搜索对照实验.md"));
+        QVERIFY(updatedDoc.has_value());
+        QVERIFY(updatedDoc->content.contains(QStringLiteral("[[倒排索引|反向索引]]")));
+        QVERIFY(updatedDoc->content.contains(QStringLiteral("倒排表 = 词 -> 文档列表")));
+
+        // 5. Real hover preview via MainWindow signal (alias -> preprocessed markdown)
+        emit window.hoverPreviewRequested(QStringLiteral("倒排表"), QStringLiteral("检索实验/搜索对照实验.md"));
+        QCOMPARE(hoverSpy.count(), 1);
+        const auto hover = hoverSpy.takeFirst().at(0).value<miniobsidian::HoverPreviewData>();
+        QVERIFY(hover.exists);
+        QCOMPARE(hover.relPath, QStringLiteral("检索实验/倒排索引.md"));
+        QVERIFY(hover.previewMarkdown.contains(QStringLiteral("wikilink://")));
+
+        // 6. Local 2-hop graph centered at 检索实验/倒排索引.md -> center pinned at (0, 0)
+        miniobsidian::GraphFilterOptions localOpts;
+        localOpts.centerRelPath = QStringLiteral("检索实验/倒排索引.md");
+        localOpts.maxHops = 2;
+        emit window.graphOptionsChanged(localOpts);
+        QTRY_COMPARE_WITH_TIMEOUT(graphSpy.count(), 1, 3000);
+        const auto localGraph = graphSpy.takeFirst().at(0).value<miniobsidian::GraphData>();
+        bool foundCenterAtOrigin = false;
+        for (const auto& node : localGraph.nodes) {
+            if (node.relPath == QStringLiteral("检索实验/倒排索引.md")) {
+                foundCenterAtOrigin = qFuzzyIsNull(node.x) && qFuzzyIsNull(node.y);
+                break;
+            }
+        }
+        QVERIFY(foundCenterAtOrigin);
 
         QCOMPARE(errorSpy.count(), 0);
     }

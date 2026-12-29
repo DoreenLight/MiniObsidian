@@ -2,10 +2,12 @@
 
 #include "contracts/INoteRepository.h"
 
+#include <QSqlDatabase>
+
 namespace miniobsidian {
 
 // Owned by 焦怡煖 (Data/Test module).
-// M0 stub: implement full SQLite + FTS5 trigram + filesystem CRUD in M1.
+
 class SqliteNoteRepository final : public INoteRepository {
 public:
     SqliteNoteRepository() = default;
@@ -61,7 +63,10 @@ public:
 
 private:
     QString m_vaultRootPath;
-    bool m_open = false;
+    Q_DISABLE_COPY(SqliteNoteRepository)
+    QSqlDatabase m_db;
+    bool updateIndex(const QString& oldPath, const NoteDocument* doc,
+                     const ParsedNote* parsed, QString* error);
 };
 
 } // namespace miniobsidian

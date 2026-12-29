@@ -15,7 +15,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <numeric>
+#include <vector>
 
 namespace miniobsidian {
 namespace {
@@ -764,11 +766,24 @@ struct BhCell {
 
 class BarnesHutTree {
 public:
-    BarnesHutTree(const double* xs, const double* ys, int count, double padding)
-        : m_xs(xs), m_ys(ys)
+    explicit BarnesHutTree(int reserveCapacity = 0)
     {
+        if (reserveCapacity > 0) {
+            m_cells.reserve(static_cast<std::size_t>(reserveCapacity));
+        }
+    }
+
+    void build(const double* xs, const double* ys, int count, double padding)
+    {
+        m_xs = xs;
+        m_ys = ys;
+        m_cells.clear();
         if (count <= 0) {
             return;
+        }
+        const std::size_t minCap = static_cast<std::size_t>(std::max(16, count * 4));
+        if (m_cells.capacity() < minCap) {
+            m_cells.reserve(minCap);
         }
         double extent = std::max(1.0, padding);
         for (int i = 0; i < count; ++i) {
@@ -782,8 +797,8 @@ public:
 
     void forceOn(int body, double strength, double& fx, double& fy) const
     {
-        if (!m_cells.isEmpty()) {
-            accumulate(0, body, strength, fx, fy);
+        if (!m_cells.empty()) {
+            accumulate(m_cells.data(), 0, body, strength, fx, fy);
         }
     }
 
@@ -811,7 +826,7 @@ private:
 
     void addMass(int idx, double x, double y)
     {
-        BhCell& c = m_cells[idx];
+        BhCell& c = m_cells[static_cast<std::size_t>(idx)];
         const double newMass = c.mass + 1.0;
         c.comX = (c.comX * c.mass + x) / newMass;
         c.comY = (c.comY * c.mass + y) / newMass;
@@ -820,44 +835,50 @@ private:
 
     void placeBody(int idx, int body, int depth)
     {
+        const std::size_t uidx = static_cast<std::size_t>(idx);
         addMass(idx, m_xs[body], m_ys[body]);
-        if (!m_cells[idx].split && m_cells[idx].body == -1) {
-            m_cells[idx].body = body;
+        if (!m_cells[uidx].split && m_cells[uidx].body == -1) {
+            m_cells[uidx].body = body;
             return;
         }
         if (depth >= kBhMaxDepth) {
             return;
         }
-        if (!m_cells[idx].split) {
-            const int old = m_cells[idx].body;
-            const double cx = m_cells[idx].cx;
-            const double cy = m_cells[idx].cy;
+        if (!m_cells[uidx].split) {
+            const int old = m_cells[uidx].body;
+            const double cx = m_cells[uidx].cx;
+            const double cy = m_cells[uidx].cy;
             const int q = quadrant(cx, cy, m_xs[old], m_ys[old]);
             double ccx = 0.0, ccy = 0.0, chalf = 0.0;
-            childBounds(m_cells[idx], q, ccx, ccy, chalf);
-            m_cells[idx].body = -1;
-            m_cells[idx].split = true;
-            const int newIdx = m_cells.size();
+            childBounds(m_cells[uidx], q, ccx, ccy, chalf);
+            m_cells[uidx].body = -1;
+            m_cells[uidx].split = true;
+            const int newIdx = static_cast<int>(m_cells.size());
             m_cells.push_back(makeCell(ccx, ccy, chalf));
-            m_cells[idx].child[q] = newIdx;
+            m_cells[uidx].child[q] = newIdx;
             placeBody(newIdx, old, depth + 1);
         }
-        const double cx = m_cells[idx].cx;
-        const double cy = m_cells[idx].cy;
+        const double cx = m_cells[uidx].cx;
+        const double cy = m_cells[uidx].cy;
         const int q = quadrant(cx, cy, m_xs[body], m_ys[body]);
-        if (m_cells[idx].child[q] == -1) {
+        if (m_cells[uidx].child[q] == -1) {
             double ccx = 0.0, ccy = 0.0, chalf = 0.0;
-            childBounds(m_cells[idx], q, ccx, ccy, chalf);
-            const int newIdx = m_cells.size();
+            childBounds(m_cells[uidx], q, ccx, ccy, chalf);
+            const int newIdx = static_cast<int>(m_cells.size());
             m_cells.push_back(makeCell(ccx, ccy, chalf));
-            m_cells[idx].child[q] = newIdx;
+            m_cells[uidx].child[q] = newIdx;
         }
-        placeBody(m_cells[idx].child[q], body, depth + 1);
+        placeBody(m_cells[uidx].child[q], body, depth + 1);
     }
 
-    void accumulate(int idx, int body, double strength, double& fx, double& fy) const
+    void accumulate(const BhCell* cells,
+                    int idx,
+                    int body,
+                    double strength,
+                    double& fx,
+                    double& fy) const
     {
-        const BhCell& c = m_cells[idx];
+        const BhCell& c = cells[idx];
         if (c.mass <= 0.0) {
             return;
         }
@@ -877,14 +898,14 @@ private:
         }
         for (int q = 0; q < 4; ++q) {
             if (c.child[q] != -1) {
-                accumulate(c.child[q], body, strength, fx, fy);
+                accumulate(cells, c.child[q], body, strength, fx, fy);
             }
         }
     }
 
     const double* m_xs = nullptr;
     const double* m_ys = nullptr;
-    QVector<BhCell> m_cells;
+    std::vector<BhCell> m_cells;
 };
 
 } // namespace
@@ -1690,6 +1711,7 @@ GraphData DefaultKnowledgeEngine::computeGraphLayoutEx(const QVector<NoteMeta>& 
     // exact pairwise repulsion otherwise.
     const bool useBh = count > 60;
     const int iterations = useBh ? 30 : 180;
+    BarnesHutTree tree(useBh ? count * 4 : 0);
     QVector<double> vx(count, 0.0);
     QVector<double> vy(count, 0.0);
     double* pvx = vx.data();
@@ -1702,7 +1724,7 @@ GraphData DefaultKnowledgeEngine::computeGraphLayoutEx(const QVector<NoteMeta>& 
         std::fill(pvx, pvx + count, 0.0);
         std::fill(pvy, pvy + count, 0.0);
         if (useBh) {
-            BarnesHutTree tree(px, py, count, idealLen);
+            tree.build(px, py, count, idealLen);
             for (int i = 0; i < count; ++i) {
                 double fx = 0.0;
                 double fy = 0.0;
@@ -1760,39 +1782,53 @@ GraphData DefaultKnowledgeEngine::computeGraphLayoutEx(const QVector<NoteMeta>& 
         }
     }
 
-    // Spatial-hash bucket collision relaxation (O(N) average, no overlap).
-    const auto cellKey = [](int gx, int gy) -> qint64 {
-        return (static_cast<qint64>(gx) << 32) | (static_cast<qint64>(gy) & 0xFFFFFFFFLL);
+    // Pre-allocated flat linked-list spatial hash grid (zero per-pass heap allocations).
+    int tableSize = 16;
+    while (tableSize < count * 4) {
+        tableSize <<= 1;
+    }
+    const uint32_t mask = static_cast<uint32_t>(tableSize - 1);
+    auto bucketSlot = [mask](int gx, int gy) -> uint32_t {
+        return ((static_cast<uint32_t>(gx) * 73856093u)
+                ^ (static_cast<uint32_t>(gy) * 19349663u)) & mask;
     };
+    std::vector<int> head(static_cast<std::size_t>(tableSize), -1);
+    std::vector<int> next(static_cast<std::size_t>(count), -1);
+    std::vector<int> cellX(static_cast<std::size_t>(count));
+    std::vector<int> cellY(static_cast<std::size_t>(count));
+    const double invMinDist = 1.0 / minDist;
+    const double minDistSq = minDist * minDist;
+
     const int maxPasses = useBh ? 120 : 80;
     for (int pass = 0; pass < maxPasses; ++pass) {
-        QHash<qint64, QVector<int>> buckets;
-        buckets.reserve(count * 2);
+        std::fill(head.begin(), head.end(), -1);
         for (int i = 0; i < count; ++i) {
-            const int gx = static_cast<int>(std::floor(px[i] / minDist));
-            const int gy = static_cast<int>(std::floor(py[i] / minDist));
-            buckets[cellKey(gx, gy)].push_back(i);
+            const int gx = static_cast<int>(std::floor(px[i] * invMinDist));
+            const int gy = static_cast<int>(std::floor(py[i] * invMinDist));
+            cellX[static_cast<std::size_t>(i)] = gx;
+            cellY[static_cast<std::size_t>(i)] = gy;
+            const uint32_t slot = bucketSlot(gx, gy);
+            next[static_cast<std::size_t>(i)] = head[slot];
+            head[slot] = i;
         }
         double maxMove = 0.0;
         for (int i = 0; i < count; ++i) {
-            const int gx = static_cast<int>(std::floor(px[i] / minDist));
-            const int gy = static_cast<int>(std::floor(py[i] / minDist));
+            const int gx = cellX[static_cast<std::size_t>(i)];
+            const int gy = cellY[static_cast<std::size_t>(i)];
             for (int ox = -1; ox <= 1; ++ox) {
                 for (int oy = -1; oy <= 1; ++oy) {
-                    const auto it = buckets.constFind(cellKey(gx + ox, gy + oy));
-                    if (it == buckets.constEnd()) {
-                        continue;
-                    }
-                    for (int j : it.value()) {
+                    const uint32_t slot = bucketSlot(gx + ox, gy + oy);
+                    for (int j = head[slot]; j != -1; j = next[static_cast<std::size_t>(j)]) {
                         if (j <= i) {
                             continue;
                         }
                         double dx = px[i] - px[j];
                         double dy = py[i] - py[j];
-                        double d = std::sqrt(dx * dx + dy * dy);
-                        if (d >= minDist) {
+                        double d2 = dx * dx + dy * dy;
+                        if (d2 >= minDistSq) {
                             continue;
                         }
+                        double d = std::sqrt(d2);
                         if (d < 1e-4) {
                             const double angle =
                                 2.0 * M_PI * double(i * count + j) / double(count * count + 1);

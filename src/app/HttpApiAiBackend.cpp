@@ -1,0 +1,283 @@
+#include "app/HttpApiAiBackend.h"
+
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+
+namespace miniobsidian {
+
+HttpApiAiBackend::HttpApiAiBackend(const IKnowledgeEngine* engine, QObject* parent)
+    : IAiBackend(parent)
+    , m_engine(engine)
+{
+}
+
+HttpApiAiBackend::~HttpApiAiBackend()
+{
+    cancel();
+}
+
+AiBackendType HttpApiAiBackend::backendType() const
+{
+    return AiBackendType::HttpApi;
+}
+
+QUrl HttpApiAiBackend::buildEndpointUrl(const QString& baseUrl)
+{
+    QString trimmed = baseUrl.trimmed();
+    while (trimmed.endsWith(QLatin1Char('/'))) {
+        trimmed.chop(1);
+    }
+    if (trimmed.isEmpty()) {
+        return {};
+    }
+    if (!trimmed.endsWith(QStringLiteral("/chat/completions"), Qt::CaseInsensitive)) {
+        trimmed.append(QStringLiteral("/chat/completions"));
+    }
+    return QUrl(trimmed);
+}
+
+QString HttpApiAiBackend::parseSseLine(const QByteArray& rawLine, bool* isDone)
+{
+    if (isDone) {
+        *isDone = false;
+    }
+    const QByteArray line = rawLine.trimmed();
+    if (!line.startsWith("data:")) {
+        return {};
+    }
+    const QByteArray payload = line.mid(5).trimmed();
+    if (payload.isEmpty()) {
+        return {};
+    }
+    if (payload == "[DONE]") {
+        if (isDone) {
+            *isDone = true;
+        }
+        return {};
+    }
+
+    QJsonParseError err{};
+    const QJsonDocument doc = QJsonDocument::fromJson(payload, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        return {};
+    }
+
+    const QJsonArray choices = doc.object().value(QStringLiteral("choices")).toArray();
+    if (choices.isEmpty()) {
+        return {};
+    }
+
+    const QJsonObject firstChoice = choices.first().toObject();
+    const QJsonObject delta = firstChoice.value(QStringLiteral("delta")).toObject();
+    const QString content = delta.value(QStringLiteral("content")).toString();
+    if (!content.isEmpty()) {
+        return content;
+    }
+    return firstChoice.value(QStringLiteral("text")).toString();
+}
+
+QString HttpApiAiBackend::parseNonStreamResponse(const QByteArray& body)
+{
+    QJsonParseError err{};
+    const QJsonDocument doc = QJsonDocument::fromJson(body.trimmed(), &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        return {};
+    }
+
+    const QJsonArray choices = doc.object().value(QStringLiteral("choices")).toArray();
+    if (choices.isEmpty()) {
+        return {};
+    }
+
+    const QJsonObject firstChoice = choices.first().toObject();
+    const QJsonObject message = firstChoice.value(QStringLiteral("message")).toObject();
+    const QString content = message.value(QStringLiteral("content")).toString();
+    if (!content.isEmpty()) {
+        return content;
+    }
+    return firstChoice.value(QStringLiteral("text")).toString();
+}
+
+void HttpApiAiBackend::sendRequest(const AiRequest& request, const AiConfig& config)
+{
+    if (m_reply) {
+        m_cancelled = true;
+        m_reply->abort();
+        m_reply->deleteLater();
+        m_reply = nullptr;
+    }
+
+    m_cancelled = false;
+    m_seenDone = false;
+    m_sseBuffer.clear();
+    m_accumulatedText.clear();
+
+    const QUrl endpoint = buildEndpointUrl(config.apiBaseUrl);
+    if (!endpoint.isValid() || endpoint.isEmpty()) {
+        emit errorOccurred(QStringLiteral("请先配置有效的 API Base URL"));
+        return;
+    }
+
+    const QString model = config.apiModel.trimmed();
+    if (model.isEmpty()) {
+        emit errorOccurred(QStringLiteral("请先配置模型名称"));
+        return;
+    }
+
+    QJsonArray messages;
+    const QString systemPrompt = m_engine
+        ? m_engine->buildApiSystemPrompt(request)
+        : QStringLiteral("你是 MiniObsidian 本地知识库 AI 协作者。");
+    if (!systemPrompt.trimmed().isEmpty()) {
+        QJsonObject sysObj;
+        sysObj.insert(QStringLiteral("role"), QStringLiteral("system"));
+        sysObj.insert(QStringLiteral("content"), systemPrompt);
+        messages.append(sysObj);
+    }
+
+    for (const AiMessage& hist : request.history) {
+        if (hist.role.isEmpty() || hist.content.isEmpty()) {
+            continue;
+        }
+        QJsonObject msgObj;
+        msgObj.insert(QStringLiteral("role"), hist.role);
+        msgObj.insert(QStringLiteral("content"), hist.content);
+        messages.append(msgObj);
+    }
+
+    QJsonObject userObj;
+    userObj.insert(QStringLiteral("role"), QStringLiteral("user"));
+    userObj.insert(QStringLiteral("content"), request.userPrompt);
+    messages.append(userObj);
+
+    QJsonObject body;
+    body.insert(QStringLiteral("model"), model);
+    body.insert(QStringLiteral("stream"), true);
+    body.insert(QStringLiteral("messages"), messages);
+
+    QNetworkRequest netReq(endpoint);
+    netReq.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    netReq.setRawHeader("Accept", "text/event-stream");
+    if (!config.apiKey.trimmed().isEmpty()) {
+        netReq.setRawHeader("Authorization",
+                            QStringLiteral("Bearer %1").arg(config.apiKey.trimmed()).toUtf8());
+    }
+
+    emit statusChanged(QStringLiteral("正在连接 AI 接口…"));
+    m_reply = m_nam.post(netReq, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(m_reply, &QNetworkReply::readyRead, this, &HttpApiAiBackend::onReadyRead);
+    connect(m_reply, &QNetworkReply::finished, this, &HttpApiAiBackend::onReplyFinished);
+}
+
+void HttpApiAiBackend::cancel()
+{
+    if (!m_reply) {
+        return;
+    }
+    m_cancelled = true;
+    m_reply->abort();
+    emit statusChanged(QStringLiteral("已停止"));
+}
+
+void HttpApiAiBackend::onReadyRead()
+{
+    if (!m_reply || m_cancelled) {
+        return;
+    }
+    m_sseBuffer.append(m_reply->readAll());
+    consumeSseBuffer(false);
+}
+
+void HttpApiAiBackend::consumeSseBuffer(bool flushRemainder)
+{
+    while (true) {
+        const qsizetype nl = m_sseBuffer.indexOf('\n');
+        if (nl < 0) {
+            break;
+        }
+        const QByteArray line = m_sseBuffer.left(nl);
+        m_sseBuffer.remove(0, nl + 1);
+
+        bool done = false;
+        const QString delta = parseSseLine(line, &done);
+        if (done) {
+            m_seenDone = true;
+        }
+        if (!delta.isEmpty()) {
+            m_accumulatedText.append(delta);
+            emit chunkReceived(delta);
+        }
+    }
+
+    if (flushRemainder && !m_sseBuffer.trimmed().isEmpty()) {
+        bool done = false;
+        const QString delta = parseSseLine(m_sseBuffer, &done);
+        if (done) {
+            m_seenDone = true;
+        }
+        if (!delta.isEmpty()) {
+            m_accumulatedText.append(delta);
+            emit chunkReceived(delta);
+            m_sseBuffer.clear();
+        }
+    }
+}
+
+void HttpApiAiBackend::onReplyFinished()
+{
+    QNetworkReply* reply = m_reply.data();
+    m_reply = nullptr;
+    if (!reply) {
+        return;
+    }
+
+    const QByteArray trailing = reply->readAll();
+    if (!trailing.isEmpty()) {
+        m_sseBuffer.append(trailing);
+    }
+
+    if (m_cancelled) {
+        reply->deleteLater();
+        return;
+    }
+
+    const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    if (reply->error() != QNetworkReply::NoError || (httpStatus >= 400)) {
+        QString errMsg = reply->errorString();
+        const QJsonDocument errDoc = QJsonDocument::fromJson(m_sseBuffer.trimmed());
+        if (errDoc.isObject()) {
+            const QString apiMsg = errDoc.object()
+                                       .value(QStringLiteral("error"))
+                                       .toObject()
+                                       .value(QStringLiteral("message"))
+                                       .toString();
+            if (!apiMsg.isEmpty()) {
+                errMsg = apiMsg;
+            }
+        }
+        reply->deleteLater();
+        emit statusChanged(QStringLiteral("请求失败"));
+        emit errorOccurred(errMsg);
+        return;
+    }
+
+    consumeSseBuffer(true);
+
+    // Fallback when server ignores stream=true and returns a single JSON object.
+    if (m_accumulatedText.isEmpty() && !m_sseBuffer.trimmed().isEmpty()) {
+        const QString nonStream = parseNonStreamResponse(m_sseBuffer);
+        if (!nonStream.isEmpty()) {
+            m_accumulatedText = nonStream;
+            emit chunkReceived(nonStream);
+        }
+    }
+
+    reply->deleteLater();
+    emit statusChanged(QStringLiteral("完成"));
+    emit finished(m_accumulatedText);
+}
+
+} // namespace miniobsidian

@@ -341,6 +341,49 @@ private slots:
         QCOMPARE(repo.getBacklinks("target.md").size(), 1);
     }
 
+    void renamePreservesMarkdownBytes_data()
+    {
+        QTest::addColumn<QByteArray>("newline");
+        QTest::addColumn<QByteArray>("prefix");
+        QTest::newRow("LF") << QByteArray("\n") << QByteArray();
+        QTest::newRow("CRLF-BOM") << QByteArray("\r\n") << QByteArray::fromHex("efbbbf");
+    }
+
+    void renamePreservesMarkdownBytes()
+    {
+        QFETCH(QByteArray, newline);
+        QFETCH(QByteArray, prefix);
+        const QString source = "课程/入口.md";
+        const QString target = "课程/复习清单.md";
+        const QString renamed = "课程/复习计划.md";
+        const auto original = QStringLiteral("---\ntags: [日记]\n---\n## 今日目标\n"
+                                             "- [ ] [[复习清单|任务]]\n## 回顾\n"
+                                             "`[[复习清单]]`\n#日记");
+        auto bytes = [&](QString text) {
+            return prefix + text.replace("\n", QString::fromLatin1(newline)).toUtf8();
+        };
+        write(source, bytes(original));
+        QVERIFY(repo.createNote(target, "任务", {}));
+        ParsedNote p;
+        p.tags = {"日记"};
+        p.outgoingLinks = {{"", "复习清单", "", "任务"}};
+        auto doc = repo.readNote(source);
+        QVERIFY(doc);
+        QVERIFY(repo.upsertNoteIndex(*doc, p));
+        QVERIFY(repo.renameNote(target, renamed, {}));
+
+        QFile file(vault->filePath(source));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        auto expected = original;
+        expected.replace("[[复习清单|任务]]", "[[复习计划|任务]]");
+        QCOMPARE(file.readAll(), bytes(expected));
+        QCOMPARE(repo.getBacklinks(renamed).size(), 1);
+        QCOMPARE(repo.getBacklinks(renamed).first().alias, "任务");
+        QCOMPARE(repo.searchNotes("复习计划", "日记").size(), 1);
+        QVERIFY(repo.searchNotes("复习清单|任务").isEmpty());
+        QVERIFY(repo.scanDiskChanges().isEmpty());
+    }
+
     void invalidPaths()
     {
         for (QString path : {"../escape.md", "a/../b.md", "C:/bad.md", "/bad.md",

@@ -967,8 +967,28 @@ void NoteTab::buildTopBar()
     bar->setObjectName(QStringLiteral("EditorToolbar"));
     bar->setFixedHeight(32);
     auto* layout = new QHBoxLayout(bar);
-    layout->setContentsMargins(14, 2, 10, 2);
-    layout->setSpacing(6);
+    layout->setContentsMargins(10, 2, 10, 2);
+    layout->setSpacing(4);
+
+    m_backButton = new QToolButton(bar);
+    m_backButton->setObjectName(QStringLiteral("ModeToggle"));
+    m_backButton->setIcon(makeIcon(UiIcon::ArrowLeft));
+    m_backButton->setIconSize(QSize(14, 14));
+    m_backButton->setFixedSize(22, 22);
+    m_backButton->setToolTip(QStringLiteral("后退 (Alt+Left)"));
+    m_backButton->setCursor(Qt::PointingHandCursor);
+    connect(m_backButton, &QToolButton::clicked, this, &NoteTab::navigateBackRequested);
+    layout->addWidget(m_backButton);
+
+    m_forwardButton = new QToolButton(bar);
+    m_forwardButton->setObjectName(QStringLiteral("ModeToggle"));
+    m_forwardButton->setIcon(makeIcon(UiIcon::ArrowRight));
+    m_forwardButton->setIconSize(QSize(14, 14));
+    m_forwardButton->setFixedSize(22, 22);
+    m_forwardButton->setToolTip(QStringLiteral("前进 (Alt+Right)"));
+    m_forwardButton->setCursor(Qt::PointingHandCursor);
+    connect(m_forwardButton, &QToolButton::clicked, this, &NoteTab::navigateForwardRequested);
+    layout->addWidget(m_forwardButton);
 
     m_breadcrumb = new QLabel(bar);
     m_breadcrumb->setObjectName(QStringLiteral("Breadcrumb"));
@@ -1045,18 +1065,17 @@ void NoteTab::buildTopBar()
     m_splitButton->setCheckable(true);
     m_splitButton->setIcon(makeIcon(UiIcon::Split));
     m_splitButton->setIconSize(QSize(15, 15));
-    m_splitButton->setText(QStringLiteral("分栏"));
-    m_splitButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_splitButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
     m_splitButton->setToolTip(QStringLiteral("编辑与预览分栏对照"));
-    m_splitButton->setFixedHeight(24);
+    m_splitButton->setFixedSize(24, 24);
     m_splitButton->setCursor(Qt::PointingHandCursor);
     layout->addWidget(m_splitButton);
 
     m_modeButton = new QToolButton(bar);
     m_modeButton->setObjectName(QStringLiteral("ModeToggle"));
     m_modeButton->setIconSize(QSize(15, 15));
-    m_modeButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    m_modeButton->setFixedHeight(24);
+    m_modeButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    m_modeButton->setFixedSize(24, 24);
     m_modeButton->setCursor(Qt::PointingHandCursor);
     layout->addWidget(m_modeButton);
 }
@@ -2477,6 +2496,12 @@ void NoteTab::setTheme(const ThemeColors& colors)
     }
 
     const QColor iconColor = colors.dark ? QColor(0xac, 0xac, 0xb2) : QColor(0x4b, 0x4b, 0x52);
+    if (m_backButton) {
+        m_backButton->setIcon(makeIcon(UiIcon::ArrowLeft, iconColor));
+    }
+    if (m_forwardButton) {
+        m_forwardButton->setIcon(makeIcon(UiIcon::ArrowRight, iconColor));
+    }
     if (m_splitButton) {
         m_splitButton->setIcon(makeIcon(UiIcon::Split, iconColor));
     }
@@ -2606,8 +2631,6 @@ void NoteTab::applyMode()
     const QColor iconColor = m_colors.dark ? QColor(0xac, 0xac, 0xb2) : QColor(0x4b, 0x4b, 0x52);
     const bool isEditing = (m_mode == Mode::Edit || m_mode == Mode::Source);
     m_modeButton->setIcon(makeIcon(isEditing ? UiIcon::Book : UiIcon::Pencil, iconColor));
-    m_modeButton->setText(isEditing ? QStringLiteral("阅读")
-                                    : QStringLiteral("实时编辑"));
     m_modeButton->setToolTip(isEditing ? QStringLiteral("切换到沉浸阅读视图（Ctrl+E）")
                                        : QStringLiteral("切换到实时预览编辑（Ctrl+E，或双击正文编辑）"));
     updatePreviewMargins();

@@ -102,6 +102,7 @@ public:
     QString title() const { return m_title; }
     QString content() const;
     int backlinkCount() const { return m_backlinkCount; }
+    int propertyCount() const { return m_currentProperties.size(); }
 
     void updateContent(const NoteDocument& doc, const QString& previewMarkdown);
     void updateBacklinkCount(int count);
@@ -155,6 +156,8 @@ signals:
                         const QString& anchor);
     void sendSelectionToAiRequested(const QString& relPath, const QString& selectedText);
     void zoomChanged(double scale);
+    void navigateBackRequested();
+    void navigateForwardRequested();
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -224,6 +227,8 @@ private:
 
     QWidget* m_banner = nullptr;
     QWidget* m_topBar = nullptr;
+    QToolButton* m_backButton = nullptr;
+    QToolButton* m_forwardButton = nullptr;
     QLabel* m_breadcrumb = nullptr;
     QToolButton* m_badgeButton = nullptr;
     QToolButton* m_moreButton = nullptr;

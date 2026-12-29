@@ -6,6 +6,7 @@
 #include "ui/Icons.h"
 #include "ui/MarkdownRenderer.h"
 #include "ui/NoteTab.h"
+#include "ui/OutlinePanel.h"
 #include "ui/ThemeManager.h"
 #include "ui/WorkspaceArea.h"
 #ifdef MINIOBSIDIAN_HAS_WEBENGINE
@@ -163,14 +164,48 @@ QMainWindow, QWidget {
 }
 QLabel { background: transparent; }
 #RibbonBar { background-color: @ribbon@; border-right: 1px solid @border@; }
-#RibbonButton, #IconButton { background: transparent; border: none; border-radius: 6px; }
-#RibbonButton:hover, #IconButton:hover { background-color: @hover@; }
-#RibbonButton:checked { background-color: @hover@; }
+#RibbonButton, #IconButton, #LeftTabBtn, #RightTabBtn, #TabCornerBtn {
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+}
+#RibbonButton:hover, #IconButton:hover, #LeftTabBtn:hover, #RightTabBtn:hover, #TabCornerBtn:hover {
+    background-color: @hover@;
+}
+#RibbonButton:checked, #LeftTabBtn:checked, #RightTabBtn:checked {
+    background-color: @selected@;
+}
 #SidePanel { background-color: @panel@; border-right: 1px solid @border@; }
-#RightPanel { background-color: @panel@; border-left: 1px solid @border@; }
+#RightPanel, #RightTopPane, #RightBottomPane { background-color: @panel@; }
+#RightPanel { border-left: 1px solid @border@; }
+#LeftTabBar, #RightTopBar, #RightBottomBar {
+    background-color: @panel@;
+    border-bottom: 1px solid @border@;
+}
+#VaultFooter {
+    background-color: @panel@;
+    border-top: 1px solid @border@;
+}
+QToolButton#VaultButton {
+    background: transparent;
+    border: none;
+    border-radius: 5px;
+    color: @title@;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 8px;
+    text-align: left;
+}
+QToolButton#VaultButton:hover { background-color: @hover@; }
 #VaultTitle { color: @title@; font-size: 12px; font-weight: 600; }
 #SectionLabel { color: @muted@; font-size: 11px; letter-spacing: 1px; }
 #EmptyHint { color: @muted@; font-size: 13px; }
+#CalendarPlaceholder {
+    background-color: @surface@;
+    border: 1px solid @border@;
+    border-radius: 8px;
+}
+#CalendarPlaceholderTitle { color: @title@; font-size: 14px; font-weight: 600; }
 QTreeWidget, QListWidget { background: transparent; border: none; outline: 0; }
 QTreeWidget::item, QListWidget::item { padding: 3px 4px; border-radius: 4px; color: @text@; }
 QTreeWidget::item:hover, QListWidget::item:hover { background-color: @hover@; }
@@ -186,17 +221,48 @@ QLineEdit#SearchInput, QLineEdit#QuickSwitcherInput {
     color: @text@;
     selection-background-color: @selection@;
 }
-QLineEdit#SearchInput:focus, QLineEdit#QuickSwitcherInput:focus { border-color: @link@; }
-QTabWidget::pane { border: none; }
+QLineEdit#OutlineSearchInput {
+    background-color: @editor@;
+    border: 1px solid @border@;
+    border-radius: 6px;
+    padding: 3px 9px;
+    color: @text@;
+    font-size: 12px;
+    selection-background-color: @selection@;
+}
+QLineEdit#SearchInput:focus, QLineEdit#QuickSwitcherInput:focus, QLineEdit#OutlineSearchInput:focus {
+    border-color: @link@;
+}
+#WorkspaceArea, QTabWidget#CenterTabs, QTabWidget#SecondaryTabs {
+    background-color: @panel@;
+}
+QTabWidget::pane {
+    border: none;
+    background-color: @editor@;
+}
+QTabWidget::tab-bar {
+    left: 6px;
+}
 QTabBar::tab {
     background: transparent;
     color: @muted@;
-    padding: 6px 12px;
-    border: none;
-    border-bottom: 1px solid transparent;
+    padding: 5px 10px;
+    margin-top: 4px;
+    margin-right: 2px;
+    border: 1px solid transparent;
+    border-bottom: none;
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
 }
-QTabBar::tab:hover { color: @text@; }
-QTabBar::tab:selected { color: @title@; border-bottom: 1px solid @accent@; }
+QTabBar::tab:hover {
+    color: @text@;
+    background-color: @hover@;
+}
+QTabBar::tab:selected {
+    background-color: @editor@;
+    color: @title@;
+    border-color: @border@;
+}
 QPlainTextEdit#NoteEditor {
     background-color: @editor@;
     border: none;
@@ -251,7 +317,23 @@ QToolButton#BacklinkBadge:hover { background-color: @selection@; }
     padding: 2px 8px;
 }
 #ExternalBanner QToolButton:hover { background-color: @bannerBorder@; color: @title@; }
-#AiStatus, #StatusLabel { color: @muted@; font-size: 11px; }
+#AiStatus, #StatusLabel, #StatusPropsLabel, #StatusSyncLabel {
+    color: @muted@;
+    font-size: 11px;
+    padding: 0 4px;
+}
+QToolButton#StatusBacklinksButton {
+    background: transparent;
+    border: none;
+    border-radius: 4px;
+    color: @muted@;
+    font-size: 11px;
+    padding: 1px 6px;
+}
+QToolButton#StatusBacklinksButton:hover {
+    background-color: @hover@;
+    color: @text@;
+}
 #AiTopBar { background: transparent; }
 QComboBox#AiModeCombo {
     background-color: @surface@;
@@ -556,11 +638,11 @@ QMenu { background-color: @menuBg@; border: 1px solid @border@; padding: 4px; }
 QMenu::item { padding: 5px 18px; color: @text@; }
 QMenu::item:selected { background-color: @hover@; }
 QMenu::separator { height: 1px; background-color: @border@; margin: 4px 8px; }
-QScrollBar:vertical { background: transparent; width: 10px; margin: 0; }
-QScrollBar::handle:vertical { background: @scroll@; min-height: 24px; border-radius: 4px; }
+QScrollBar:vertical { background: transparent; width: 7px; margin: 0; }
+QScrollBar::handle:vertical { background: @scroll@; min-height: 24px; border-radius: 3px; }
 QScrollBar::handle:vertical:hover { background: @muted@; }
-QScrollBar:horizontal { background: transparent; height: 10px; margin: 0; }
-QScrollBar::handle:horizontal { background: @scroll@; min-width: 24px; border-radius: 4px; }
+QScrollBar:horizontal { background: transparent; height: 7px; margin: 0; }
+QScrollBar::handle:horizontal { background: @scroll@; min-width: 24px; border-radius: 3px; }
 QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 )";
@@ -741,6 +823,35 @@ int countCharacters(const QString& text)
     return count;
 }
 
+int countWords(const QString& text)
+{
+    int words = 0;
+    bool inAsciiWord = false;
+    for (const QChar ch : text) {
+        const ushort code = ch.unicode();
+        const bool isCjk = (code >= 0x4E00 && code <= 0x9FFF)
+            || (code >= 0x3400 && code <= 0x4DBF)
+            || (code >= 0x3040 && code <= 0x30FF)
+            || (code >= 0xAC00 && code <= 0xD7AF);
+        if (isCjk) {
+            if (inAsciiWord) {
+                ++words;
+                inAsciiWord = false;
+            }
+            ++words;
+        } else if (ch.isLetterOrNumber() || ch == QLatin1Char('_')) {
+            inAsciiWord = true;
+        } else if (inAsciiWord) {
+            ++words;
+            inAsciiWord = false;
+        }
+    }
+    if (inAsciiWord) {
+        ++words;
+    }
+    return words;
+}
+
 } // namespace
 
 QString stripActionBlocksForDisplay(const QString& markdown, bool* hasActionBlock = nullptr)
@@ -885,7 +996,7 @@ void MainWindow::setupUi()
     m_mainSplitter->setStretchFactor(0, 0);
     m_mainSplitter->setStretchFactor(1, 1);
     m_mainSplitter->setStretchFactor(2, 0);
-    m_mainSplitter->setSizes({240, 900, 260});
+    m_mainSplitter->setSizes({235, 845, 320});
 
     rootLayout->addWidget(m_mainSplitter, 1);
     setCentralWidget(root);
@@ -893,9 +1004,31 @@ void MainWindow::setupUi()
     auto* barrier = statusBar();
     barrier->setFixedHeight(22);
     barrier->setSizeGripEnabled(false);
+
+    m_statusBacklinksBtn = new QToolButton(barrier);
+    m_statusBacklinksBtn->setObjectName(QStringLiteral("StatusBacklinksButton"));
+    m_statusBacklinksBtn->setCursor(Qt::PointingHandCursor);
+    m_statusBacklinksBtn->setToolTip(QStringLiteral("查看当前笔记的反向链接"));
+    connect(m_statusBacklinksBtn, &QToolButton::clicked, this, [this]() {
+        if (m_rightPanel && !m_rightPanel->isVisible()) {
+            m_rightPanel->setVisible(true);
+        }
+        showRightPage(0);
+    });
+
+    m_statusPropsLabel = new QLabel(barrier);
+    m_statusPropsLabel->setObjectName(QStringLiteral("StatusPropsLabel"));
+
     m_statusLabel = new QLabel(barrier);
     m_statusLabel->setObjectName(QStringLiteral("StatusLabel"));
+
+    m_statusSyncLabel = new QLabel(barrier);
+    m_statusSyncLabel->setObjectName(QStringLiteral("StatusSyncLabel"));
+
+    barrier->addPermanentWidget(m_statusBacklinksBtn);
+    barrier->addPermanentWidget(m_statusPropsLabel);
     barrier->addPermanentWidget(m_statusLabel);
+    barrier->addPermanentWidget(m_statusSyncLabel);
     updateStatusBar();
 
     showLeftPanel(0);
@@ -905,46 +1038,35 @@ QWidget* MainWindow::createRibbon()
 {
     auto* ribbon = new QWidget(this);
     ribbon->setObjectName(QStringLiteral("RibbonBar"));
-    ribbon->setFixedWidth(44);
+    ribbon->setFixedWidth(38);
 
     auto* layout = new QVBoxLayout(ribbon);
-    layout->setContentsMargins(5, 10, 5, 12);
+    layout->setContentsMargins(4, 8, 4, 10);
     layout->setSpacing(4);
 
     auto addButton = [&](UiIcon icon, const QString& tooltip, bool checkable) {
         auto* button = new QToolButton(ribbon);
         button->setObjectName(QStringLiteral("RibbonButton"));
-        button->setIconSize(QSize(19, 19));
+        button->setIconSize(QSize(18, 18));
         button->setToolTip(tooltip);
-        button->setFixedSize(34, 34);
+        button->setFixedSize(30, 30);
         button->setCheckable(checkable);
         m_iconButtons.append({button, static_cast<int>(icon)});
         return button;
     };
 
-    const QVector<QPair<UiIcon, QString>> panels = {
-        {UiIcon::Files, QStringLiteral("文件")},
-        {UiIcon::Search, QStringLiteral("搜索")},
-        {UiIcon::Tag, QStringLiteral("标签")},
-        {UiIcon::Bookmark, QStringLiteral("书签")},
-    };
-    for (int i = 0; i < panels.size(); ++i) {
-        auto* button = addButton(panels[i].first, panels[i].second, true);
-        connect(button, &QToolButton::clicked, this, [this, i](bool checked) {
-            if (!checked) {
-                m_leftSidebar->hide();
-                return;
-            }
-            showLeftPanel(i);
-            if (i == 1) {
-                m_searchEdit->setFocus();
-            }
-        });
-        m_panelButtons.append(button);
-        layout->addWidget(button);
-    }
+    m_ribbonLeftBtn = addButton(UiIcon::SidebarLeft, QStringLiteral("折叠/展开左侧边栏"), true);
+    m_ribbonLeftBtn->setChecked(true);
+    connect(m_ribbonLeftBtn, &QToolButton::clicked, this, [this](bool) {
+        toggleLeftSidebar();
+    });
+    layout->addWidget(m_ribbonLeftBtn);
 
-    auto* graphButton = addButton(UiIcon::Graph, QStringLiteral("图谱"), false);
+    auto* switcherBtn = addButton(UiIcon::Search, QStringLiteral("快速切换笔记 (Ctrl+O)"), false);
+    connect(switcherBtn, &QToolButton::clicked, this, &MainWindow::openQuickSwitcher);
+    layout->addWidget(switcherBtn);
+
+    auto* graphButton = addButton(UiIcon::Graph, QStringLiteral("知识图谱"), false);
     connect(graphButton, &QToolButton::clicked, this, &MainWindow::showGraphTab);
     layout->addWidget(graphButton);
 
@@ -964,25 +1086,30 @@ QWidget* MainWindow::createRibbon()
     connect(dailyButton, &QToolButton::clicked, this, &MainWindow::openDailyNote);
     layout->addWidget(dailyButton);
 
+    auto* cmdBtn = addButton(UiIcon::Command, QStringLiteral("命令面板 (Ctrl+P)"), false);
+    connect(cmdBtn, &QToolButton::clicked, this, &MainWindow::openCommandPalette);
+    layout->addWidget(cmdBtn);
+
     layout->addStretch();
 
-    auto* aiButton = addButton(UiIcon::Sparkle, QStringLiteral("Claudian"), true);
-    aiButton->setChecked(true);
-    connect(aiButton, &QToolButton::toggled, this, [this](bool visible) {
-        m_rightPanel->setVisible(visible);
-        if (visible) {
-            showRightPage(2);
-        }
+    m_ribbonRightBtn = addButton(UiIcon::SidebarRight, QStringLiteral("折叠/展开右侧边栏"), true);
+    m_ribbonRightBtn->setChecked(true);
+    connect(m_ribbonRightBtn, &QToolButton::clicked, this, [this](bool) {
+        toggleRightPanel();
     });
-    layout->addWidget(aiButton);
+    layout->addWidget(m_ribbonRightBtn);
 
     m_themeButton = new QToolButton(ribbon);
     m_themeButton->setObjectName(QStringLiteral("RibbonButton"));
-    m_themeButton->setIconSize(QSize(19, 19));
+    m_themeButton->setIconSize(QSize(18, 18));
     m_themeButton->setToolTip(QStringLiteral("主题与外观（点击选主题，Ctrl+Shift+B 切换明暗）"));
-    m_themeButton->setFixedSize(34, 34);
+    m_themeButton->setFixedSize(30, 30);
     connect(m_themeButton, &QToolButton::clicked, this, &MainWindow::openThemeMenu);
     layout->addWidget(m_themeButton);
+
+    auto* settingsBtn = addButton(UiIcon::Settings, QStringLiteral("设置"), false);
+    connect(settingsBtn, &QToolButton::clicked, this, &MainWindow::openSettingsMenu);
+    layout->addWidget(settingsBtn);
 
     return ribbon;
 }
@@ -994,31 +1121,106 @@ QWidget* MainWindow::createLeftSidebar()
     panel->setMinimumWidth(190);
 
     auto* layout = new QVBoxLayout(panel);
-    layout->setContentsMargins(10, 12, 8, 8);
-    layout->setSpacing(8);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
 
-    auto* header = new QHBoxLayout();
-    header->setSpacing(4);
-    m_vaultLabel = new QLabel(QStringLiteral("未打开知识库"), panel);
-    m_vaultLabel->setObjectName(QStringLiteral("VaultTitle"));
-    auto* openButton = new QToolButton(panel);
-    openButton->setObjectName(QStringLiteral("IconButton"));
-    openButton->setIcon(makeIcon(UiIcon::Folder));
-    openButton->setIconSize(QSize(16, 16));
-    openButton->setToolTip(QStringLiteral("打开知识库"));
-    openButton->setFixedSize(24, 24);
-    header->addWidget(m_vaultLabel, 1);
-    header->addWidget(openButton);
-    layout->addLayout(header);
+    // Top icon tab bar matching Obsidian: Files / Search / Bookmarks / Tags
+    auto* topTabBar = new QWidget(panel);
+    topTabBar->setObjectName(QStringLiteral("LeftTabBar"));
+    topTabBar->setFixedHeight(34);
+    auto* tabLayout = new QHBoxLayout(topTabBar);
+    tabLayout->setContentsMargins(8, 2, 8, 2);
+    tabLayout->setSpacing(4);
 
-    m_leftSidebarStack = new QStackedWidget(panel);
+    m_panelButtons.resize(4);
+    auto makeLeftTab = [&](int stackIdx, UiIcon icon, const QString& tooltip) {
+        auto* btn = new QToolButton(topTabBar);
+        btn->setObjectName(QStringLiteral("LeftTabBtn"));
+        btn->setIconSize(QSize(16, 16));
+        btn->setFixedSize(28, 26);
+        btn->setCheckable(true);
+        btn->setToolTip(tooltip);
+        btn->setCursor(Qt::PointingHandCursor);
+        m_iconButtons.append({btn, static_cast<int>(icon)});
+        m_panelButtons[stackIdx] = btn;
+        connect(btn, &QToolButton::clicked, this, [this, stackIdx]() {
+            showLeftPanel(stackIdx);
+            if (stackIdx == 1 && m_searchEdit) {
+                m_searchEdit->setFocus();
+            }
+        });
+        return btn;
+    };
+
+    auto* filesBtn = makeLeftTab(0, UiIcon::Files, QStringLiteral("文件列表"));
+    auto* searchBtn = makeLeftTab(1, UiIcon::Search, QStringLiteral("全局搜索 (Ctrl+Shift+F)"));
+    auto* bookmarkBtn = makeLeftTab(3, UiIcon::Bookmark, QStringLiteral("书签"));
+    auto* tagBtn = makeLeftTab(2, UiIcon::Tag, QStringLiteral("标签"));
+    tabLayout->addWidget(filesBtn);
+    tabLayout->addWidget(searchBtn);
+    tabLayout->addWidget(bookmarkBtn);
+    tabLayout->addWidget(tagBtn);
+    tabLayout->addStretch(1);
+    layout->addWidget(topTabBar);
+
+    auto* stackWrap = new QWidget(panel);
+    auto* stackLayout = new QVBoxLayout(stackWrap);
+    stackLayout->setContentsMargins(8, 6, 8, 6);
+    stackLayout->setSpacing(6);
+
+    m_leftSidebarStack = new QStackedWidget(stackWrap);
     m_leftSidebarStack->addWidget(createFileTreePage());
     m_leftSidebarStack->addWidget(createSearchPage());
     m_leftSidebarStack->addWidget(createTagsPage());
     m_leftSidebarStack->addWidget(createBookmarksPage());
-    layout->addWidget(m_leftSidebarStack, 1);
+    stackLayout->addWidget(m_leftSidebarStack, 1);
+    layout->addWidget(stackWrap, 1);
 
-    connect(openButton, &QToolButton::clicked, this, &MainWindow::chooseVaultDirectory);
+    // Bottom vault footer matching Obsidian: [Vault ↕] ... [?] [⚙]
+    auto* footer = new QWidget(panel);
+    footer->setObjectName(QStringLiteral("VaultFooter"));
+    footer->setFixedHeight(36);
+    auto* footerLayout = new QHBoxLayout(footer);
+    footerLayout->setContentsMargins(6, 2, 6, 2);
+    footerLayout->setSpacing(2);
+
+    m_vaultButton = new QToolButton(footer);
+    m_vaultButton->setObjectName(QStringLiteral("VaultButton"));
+    m_vaultButton->setText(QStringLiteral("未打开知识库"));
+    m_vaultButton->setIcon(makeIcon(UiIcon::VaultSwitch));
+    m_vaultButton->setIconSize(QSize(13, 13));
+    m_vaultButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_vaultButton->setLayoutDirection(Qt::RightToLeft);
+    m_vaultButton->setToolTip(QStringLiteral("切换或打开知识库目录"));
+    m_vaultButton->setCursor(Qt::PointingHandCursor);
+    m_iconButtons.append({m_vaultButton, static_cast<int>(UiIcon::VaultSwitch)});
+    connect(m_vaultButton, &QToolButton::clicked, this, &MainWindow::chooseVaultDirectory);
+
+    auto* helpBtn = new QToolButton(footer);
+    helpBtn->setObjectName(QStringLiteral("IconButton"));
+    helpBtn->setIcon(makeIcon(UiIcon::Help));
+    helpBtn->setIconSize(QSize(15, 15));
+    helpBtn->setFixedSize(26, 26);
+    helpBtn->setToolTip(QStringLiteral("快捷键与使用帮助"));
+    helpBtn->setCursor(Qt::PointingHandCursor);
+    m_iconButtons.append({helpBtn, static_cast<int>(UiIcon::Help)});
+    connect(helpBtn, &QToolButton::clicked, this, &MainWindow::showHelpDialog);
+
+    auto* footerSettingsBtn = new QToolButton(footer);
+    footerSettingsBtn->setObjectName(QStringLiteral("IconButton"));
+    footerSettingsBtn->setIcon(makeIcon(UiIcon::Settings));
+    footerSettingsBtn->setIconSize(QSize(15, 15));
+    footerSettingsBtn->setFixedSize(26, 26);
+    footerSettingsBtn->setToolTip(QStringLiteral("主题与 AI 设置"));
+    footerSettingsBtn->setCursor(Qt::PointingHandCursor);
+    m_iconButtons.append({footerSettingsBtn, static_cast<int>(UiIcon::Settings)});
+    connect(footerSettingsBtn, &QToolButton::clicked, this, &MainWindow::openSettingsMenu);
+
+    footerLayout->addWidget(m_vaultButton, 1);
+    footerLayout->addWidget(helpBtn);
+    footerLayout->addWidget(footerSettingsBtn);
+    layout->addWidget(footer);
+
     return panel;
 }
 
@@ -1040,6 +1242,7 @@ QWidget* MainWindow::createFileTreePage()
     newNoteButton->setIconSize(QSize(15, 15));
     newNoteButton->setToolTip(QStringLiteral("新建笔记"));
     newNoteButton->setFixedSize(22, 22);
+    m_iconButtons.append({newNoteButton, static_cast<int>(UiIcon::Plus)});
     connect(newNoteButton, &QToolButton::clicked, this, [this]() {
         createNoteInFolder(defaultNewNoteFolder());
     });
@@ -1050,6 +1253,7 @@ QWidget* MainWindow::createFileTreePage()
     newFolderButton->setIconSize(QSize(15, 15));
     newFolderButton->setToolTip(QStringLiteral("新建文件夹"));
     newFolderButton->setFixedSize(22, 22);
+    m_iconButtons.append({newFolderButton, static_cast<int>(UiIcon::Folder)});
     connect(newFolderButton, &QToolButton::clicked, this, [this]() {
         createFolderIn(QString());
     });
@@ -1061,15 +1265,18 @@ QWidget* MainWindow::createFileTreePage()
     templateButton->setToolTip(QStringLiteral("模板新建"));
     templateButton->setFixedSize(22, 22);
     templateButton->setPopupMode(QToolButton::InstantPopup);
+    m_iconButtons.append({templateButton, static_cast<int>(UiIcon::Book)});
     m_templateMenu = new QMenu(templateButton);
     templateButton->setMenu(m_templateMenu);
     rebuildTemplateMenu();
 
     auto* sortButton = new QToolButton(page);
     sortButton->setObjectName(QStringLiteral("IconButton"));
-    sortButton->setText(QStringLiteral("⇅"));
+    sortButton->setIcon(makeIcon(UiIcon::Sort));
+    sortButton->setIconSize(QSize(15, 15));
     sortButton->setToolTip(QStringLiteral("文件排序方式"));
     sortButton->setFixedSize(22, 22);
+    m_iconButtons.append({sortButton, static_cast<int>(UiIcon::Sort)});
     connect(sortButton, &QToolButton::clicked, this, [this]() {
         QMenu menu(this);
         auto* grp = new QActionGroup(&menu);
@@ -1097,9 +1304,11 @@ QWidget* MainWindow::createFileTreePage()
 
     auto* revealButton = new QToolButton(page);
     revealButton->setObjectName(QStringLiteral("IconButton"));
-    revealButton->setText(QStringLiteral("◎"));
+    revealButton->setIcon(makeIcon(UiIcon::Locate));
+    revealButton->setIconSize(QSize(15, 15));
     revealButton->setToolTip(QStringLiteral("在文件树中定位当前笔记"));
     revealButton->setFixedSize(22, 22);
+    m_iconButtons.append({revealButton, static_cast<int>(UiIcon::Locate)});
     connect(revealButton, &QToolButton::clicked, this, &MainWindow::revealActiveNoteInTree);
 
     auto* collapseButton = new QToolButton(page);
@@ -1108,6 +1317,7 @@ QWidget* MainWindow::createFileTreePage()
     collapseButton->setIconSize(QSize(15, 15));
     collapseButton->setToolTip(QStringLiteral("全部折叠"));
     collapseButton->setFixedSize(22, 22);
+    m_iconButtons.append({collapseButton, static_cast<int>(UiIcon::Collapse)});
     connect(collapseButton, &QToolButton::clicked, this, [this]() {
         m_fileTree->collapseAll();
     });
@@ -1237,14 +1447,18 @@ QWidget* MainWindow::createSearchPage()
     m_searchSortCombo->addItem(QStringLiteral("修改时间新→旧"));
     auto* expandAllBtn = new QToolButton(page);
     expandAllBtn->setObjectName(QStringLiteral("IconButton"));
-    expandAllBtn->setText(QStringLiteral("⊞"));
+    expandAllBtn->setIcon(makeIcon(UiIcon::ExpandAll));
+    expandAllBtn->setIconSize(QSize(14, 14));
     expandAllBtn->setFixedSize(22, 22);
     expandAllBtn->setToolTip(QStringLiteral("全部展开"));
+    m_iconButtons.append({expandAllBtn, static_cast<int>(UiIcon::ExpandAll)});
     auto* collapseAllBtn = new QToolButton(page);
     collapseAllBtn->setObjectName(QStringLiteral("IconButton"));
-    collapseAllBtn->setText(QStringLiteral("⊟"));
+    collapseAllBtn->setIcon(makeIcon(UiIcon::CollapseAll));
+    collapseAllBtn->setIconSize(QSize(14, 14));
     collapseAllBtn->setFixedSize(22, 22);
     collapseAllBtn->setToolTip(QStringLiteral("全部折叠"));
+    m_iconButtons.append({collapseAllBtn, static_cast<int>(UiIcon::CollapseAll)});
     controlsRow->addWidget(m_searchSortCombo, 1);
     controlsRow->addWidget(expandAllBtn);
     controlsRow->addWidget(collapseAllBtn);
@@ -1456,6 +1670,46 @@ void MainWindow::configureTabWidget(QTabWidget* tabs)
     tabs->tabBar()->setDrawBase(false);
     tabs->tabBar()->setContextMenuPolicy(Qt::CustomContextMenu);
 
+    auto* cornerWidget = new QWidget(tabs);
+    auto* cornerLayout = new QHBoxLayout(cornerWidget);
+    cornerLayout->setContentsMargins(2, 2, 6, 0);
+    cornerLayout->setSpacing(2);
+
+    auto* plusBtn = new QToolButton(cornerWidget);
+    plusBtn->setObjectName(QStringLiteral("TabCornerBtn"));
+    plusBtn->setIcon(makeIcon(UiIcon::Plus));
+    plusBtn->setIconSize(QSize(14, 14));
+    plusBtn->setFixedSize(24, 24);
+    plusBtn->setToolTip(QStringLiteral("新建笔记 (Ctrl+N)"));
+    plusBtn->setCursor(Qt::PointingHandCursor);
+    m_iconButtons.append({plusBtn, static_cast<int>(UiIcon::Plus)});
+    connect(plusBtn, &QToolButton::clicked, this, [this, tabs]() {
+        if (m_workspace) {
+            m_workspace->setActivePane(tabs);
+        }
+        createNoteInFolder(defaultNewNoteFolder());
+    });
+    cornerLayout->addWidget(plusBtn);
+
+    if (tabs == primaryTabs()) {
+        auto* rightBtn = new QToolButton(cornerWidget);
+        rightBtn->setObjectName(QStringLiteral("TabCornerBtn"));
+        rightBtn->setIcon(makeIcon(UiIcon::SidebarRight));
+        rightBtn->setIconSize(QSize(14, 14));
+        rightBtn->setFixedSize(24, 24);
+        rightBtn->setCheckable(true);
+        rightBtn->setChecked(!m_rightPanel || !m_rightPanel->isHidden());
+        rightBtn->setToolTip(QStringLiteral("折叠/展开右侧边栏"));
+        rightBtn->setCursor(Qt::PointingHandCursor);
+        m_tabRightToggleBtn = rightBtn;
+        m_iconButtons.append({rightBtn, static_cast<int>(UiIcon::SidebarRight)});
+        connect(rightBtn, &QToolButton::clicked, this, [this](bool) {
+            toggleRightPanel();
+        });
+        cornerLayout->addWidget(rightBtn);
+    }
+    tabs->setCornerWidget(cornerWidget, Qt::TopRightCorner);
+
     connect(tabs->tabBar(), &QWidget::customContextMenuRequested, this,
             [this, tabs](const QPoint& pos) {
                 showTabContextMenu(tabs, pos);
@@ -1545,46 +1799,72 @@ QWidget* MainWindow::createRightPanel()
 {
     auto* panel = new QWidget(this);
     panel->setObjectName(QStringLiteral("RightPanel"));
-    panel->setMinimumWidth(210);
+    panel->setMinimumWidth(230);
 
     auto* layout = new QVBoxLayout(panel);
-    layout->setContentsMargins(8, 8, 8, 8);
-    layout->setSpacing(6);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
 
-    m_rightTabBar = new QTabBar(panel);
-    m_rightTabBar->setObjectName(QStringLiteral("RightTabBar"));
-    m_rightTabBar->setExpanding(true);
-    m_rightTabBar->setDrawBase(false);
-    m_rightTabBar->addTab(QStringLiteral("关系"));
-    m_rightTabBar->addTab(QStringLiteral("大纲"));
-    m_rightTabBar->addTab(QStringLiteral("Claudian"));
-    layout->addWidget(m_rightTabBar);
+    m_rightSplitter = new QSplitter(Qt::Vertical, panel);
+    m_rightSplitter->setObjectName(QStringLiteral("RightSplitter"));
+    m_rightSplitter->setHandleWidth(1);
+    m_rightSplitter->setChildrenCollapsible(false);
 
-    m_rightStack = new QStackedWidget(panel);
+    // Top half: Backlinks / Outgoing / Tags / Outline
+    auto* topPane = new QWidget(m_rightSplitter);
+    topPane->setObjectName(QStringLiteral("RightTopPane"));
+    auto* topLayout = new QVBoxLayout(topPane);
+    topLayout->setContentsMargins(0, 0, 0, 0);
+    topLayout->setSpacing(0);
 
-    // Relations page: outgoing links, backlinks grouped per source note with
-    // their citation context, and a collapsible unlinked-mention list.
-    auto* relations = new QWidget(m_rightStack);
-    auto* relationsLayout = new QVBoxLayout(relations);
-    relationsLayout->setContentsMargins(0, 0, 0, 0);
-    relationsLayout->setSpacing(4);
+    auto* topBar = new QWidget(topPane);
+    topBar->setObjectName(QStringLiteral("RightTopBar"));
+    topBar->setFixedHeight(32);
+    auto* topBarLayout = new QHBoxLayout(topBar);
+    topBarLayout->setContentsMargins(8, 2, 8, 2);
+    topBarLayout->setSpacing(4);
 
-    auto* outgoingLabel = new QLabel(QStringLiteral("出链"), relations);
-    outgoingLabel->setObjectName(QStringLiteral("SectionLabel"));
-    m_outgoingList = new QListWidget(relations);
-    m_outgoingList->setFrameShape(QFrame::NoFrame);
-    connect(m_outgoingList, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
-        const QString targetPath = item->data(Qt::UserRole).toString();
-        if (targetPath.isEmpty()) {
-            emit wikilinkClicked(item->data(Qt::UserRole + 1).toString());
-        } else {
-            emit noteSelected(targetPath);
-        }
-    });
+    const QVector<QPair<UiIcon, QString>> topTabs = {
+        {UiIcon::Backlink, QStringLiteral("反向链接与未链接提及")},
+        {UiIcon::OutgoingLink, QStringLiteral("出链")},
+        {UiIcon::Tag, QStringLiteral("标签")},
+        {UiIcon::Outline, QStringLiteral("大纲")},
+    };
+    m_rightTopButtons.clear();
+    for (int i = 0; i < topTabs.size(); ++i) {
+        auto* btn = new QToolButton(topBar);
+        btn->setObjectName(QStringLiteral("RightTabBtn"));
+        btn->setIcon(makeIcon(topTabs[i].first));
+        btn->setIconSize(QSize(15, 15));
+        btn->setFixedSize(28, 25);
+        btn->setCheckable(true);
+        btn->setToolTip(topTabs[i].second);
+        btn->setCursor(Qt::PointingHandCursor);
+        m_iconButtons.append({btn, static_cast<int>(topTabs[i].first)});
+        m_rightTopButtons.append(btn);
+        connect(btn, &QToolButton::clicked, this, [this, i]() {
+            selectRightTopPage(i);
+        });
+        topBarLayout->addWidget(btn);
+    }
+    topBarLayout->addStretch(1);
+    topLayout->addWidget(topBar);
 
-    auto* backlinkLabel = new QLabel(QStringLiteral("反向链接"), relations);
-    backlinkLabel->setObjectName(QStringLiteral("SectionLabel"));
-    m_backlinkTree = new QTreeWidget(relations);
+    auto* topBody = new QWidget(topPane);
+    auto* topBodyLayout = new QVBoxLayout(topBody);
+    topBodyLayout->setContentsMargins(8, 6, 8, 6);
+    topBodyLayout->setSpacing(4);
+    m_rightTopStack = new QStackedWidget(topBody);
+    topBodyLayout->addWidget(m_rightTopStack, 1);
+    topLayout->addWidget(topBody, 1);
+
+    // Top Page 0: Backlinks + Unlinked mentions
+    auto* backlinkPage = new QWidget(m_rightTopStack);
+    auto* backlinkLayout = new QVBoxLayout(backlinkPage);
+    backlinkLayout->setContentsMargins(0, 0, 0, 0);
+    backlinkLayout->setSpacing(4);
+
+    m_backlinkTree = new QTreeWidget(backlinkPage);
     m_backlinkTree->setObjectName(QStringLiteral("BacklinkTree"));
     m_backlinkTree->setHeaderHidden(true);
     m_backlinkTree->setFrameShape(QFrame::NoFrame);
@@ -1603,7 +1883,7 @@ QWidget* MainWindow::createRightPanel()
         jumpToLine(relPath, lineNumber, term);
     });
 
-    m_unlinkedToggle = new QToolButton(relations);
+    m_unlinkedToggle = new QToolButton(backlinkPage);
     m_unlinkedToggle->setObjectName(QStringLiteral("SectionToggle"));
     m_unlinkedToggle->setText(QStringLiteral("未链接提及"));
     m_unlinkedToggle->setCheckable(true);
@@ -1614,7 +1894,7 @@ QWidget* MainWindow::createRightPanel()
     m_unlinkedToggle->setCursor(Qt::PointingHandCursor);
     connect(m_unlinkedToggle, &QToolButton::toggled, this, &MainWindow::setUnlinkedExpanded);
 
-    m_unlinkedList = new QListWidget(relations);
+    m_unlinkedList = new QListWidget(backlinkPage);
     m_unlinkedList->setFrameShape(QFrame::NoFrame);
     connect(m_unlinkedList, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
         const QString relPath = item->data(Qt::UserRole).toString();
@@ -1624,42 +1904,145 @@ QWidget* MainWindow::createRightPanel()
         }
     });
 
-    relationsLayout->addWidget(outgoingLabel);
-    relationsLayout->addWidget(m_outgoingList, 2);
-    relationsLayout->addWidget(backlinkLabel);
-    relationsLayout->addWidget(m_backlinkTree, 3);
-    relationsLayout->addWidget(m_unlinkedToggle);
-    relationsLayout->addWidget(m_unlinkedList, 2);
+    backlinkLayout->addWidget(m_backlinkTree, 3);
+    backlinkLayout->addWidget(m_unlinkedToggle);
+    backlinkLayout->addWidget(m_unlinkedList, 2);
 
-    // Outline page
-    auto* outlinePage = new QWidget(m_rightStack);
-    auto* outlineLayout = new QVBoxLayout(outlinePage);
-    outlineLayout->setContentsMargins(0, 0, 0, 0);
-    m_outlineList = new QListWidget(outlinePage);
-    m_outlineList->setFrameShape(QFrame::NoFrame);
-    connect(m_outlineList, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
-        if (NoteTab* tab = currentNoteTab()) {
-            tab->goToLine(item->data(Qt::UserRole).toInt());
+    // Top Page 1: Outgoing links
+    auto* outgoingPage = new QWidget(m_rightTopStack);
+    auto* outgoingLayout = new QVBoxLayout(outgoingPage);
+    outgoingLayout->setContentsMargins(0, 0, 0, 0);
+    outgoingLayout->setSpacing(4);
+    m_outgoingList = new QListWidget(outgoingPage);
+    m_outgoingList->setFrameShape(QFrame::NoFrame);
+    connect(m_outgoingList, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
+        const QString targetPath = item->data(Qt::UserRole).toString();
+        if (targetPath.isEmpty()) {
+            emit wikilinkClicked(item->data(Qt::UserRole + 1).toString());
+        } else {
+            emit noteSelected(targetPath);
         }
     });
-    outlineLayout->addWidget(m_outlineList, 1);
+    outgoingLayout->addWidget(m_outgoingList, 1);
 
-    m_rightStack->addWidget(relations);
-    m_rightStack->addWidget(outlinePage);
-    // Claudian page
-    m_rightStack->addWidget(createAiPage());
-    layout->addWidget(m_rightStack, 1);
+    // Top Page 2: Tags quick overview
+    auto* rightTagPage = new QWidget(m_rightTopStack);
+    auto* rightTagLayout = new QVBoxLayout(rightTagPage);
+    rightTagLayout->setContentsMargins(0, 0, 0, 0);
+    m_rightTagList = new QListWidget(rightTagPage);
+    m_rightTagList->setObjectName(QStringLiteral("TagList"));
+    m_rightTagList->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_rightTagList, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
+        m_tagFilter = item->data(Qt::UserRole).toString();
+        refreshSearchTagChip();
+        emit searchRequested(QString(), m_tagFilter);
+        showLeftPanel(1);
+    });
+    rightTagLayout->addWidget(m_rightTagList, 1);
 
-    connect(m_rightTabBar, &QTabBar::currentChanged, this, [this](int index) {
-        m_rightStack->setCurrentIndex(index);
+    // Top Page 3: Hierarchical Searchable OutlinePanel
+    m_outlinePanel = new OutlinePanel(m_rightTopStack);
+    connect(m_outlinePanel, &OutlinePanel::headingClicked, this, [this](int lineNumber) {
+        if (NoteTab* tab = currentNoteTab()) {
+            tab->goToLine(lineNumber);
+        }
     });
 
+    m_rightTopStack->addWidget(backlinkPage);
+    m_rightTopStack->addWidget(outgoingPage);
+    m_rightTopStack->addWidget(rightTagPage);
+    m_rightTopStack->addWidget(m_outlinePanel);
+
+    // Bottom half: Calendar / Claudian AI
+    auto* bottomPane = new QWidget(m_rightSplitter);
+    bottomPane->setObjectName(QStringLiteral("RightBottomPane"));
+    auto* bottomLayout = new QVBoxLayout(bottomPane);
+    bottomLayout->setContentsMargins(0, 0, 0, 0);
+    bottomLayout->setSpacing(0);
+
+    auto* bottomBar = new QWidget(bottomPane);
+    bottomBar->setObjectName(QStringLiteral("RightBottomBar"));
+    bottomBar->setFixedHeight(32);
+    auto* bottomBarLayout = new QHBoxLayout(bottomBar);
+    bottomBarLayout->setContentsMargins(8, 2, 8, 2);
+    bottomBarLayout->setSpacing(4);
+
+    const QVector<QPair<UiIcon, QString>> bottomTabs = {
+        {UiIcon::Calendar, QStringLiteral("日历与日记")},
+        {UiIcon::Sparkle, QStringLiteral("Claudian AI 助手")},
+    };
+    m_rightBottomButtons.clear();
+    for (int i = 0; i < bottomTabs.size(); ++i) {
+        auto* btn = new QToolButton(bottomBar);
+        btn->setObjectName(QStringLiteral("RightTabBtn"));
+        btn->setIcon(makeIcon(bottomTabs[i].first));
+        btn->setIconSize(QSize(15, 15));
+        btn->setFixedSize(28, 25);
+        btn->setCheckable(true);
+        btn->setToolTip(bottomTabs[i].second);
+        btn->setCursor(Qt::PointingHandCursor);
+        m_iconButtons.append({btn, static_cast<int>(bottomTabs[i].first)});
+        m_rightBottomButtons.append(btn);
+        connect(btn, &QToolButton::clicked, this, [this, i]() {
+            selectRightBottomPage(i);
+        });
+        bottomBarLayout->addWidget(btn);
+    }
+    bottomBarLayout->addStretch(1);
+    bottomLayout->addWidget(bottomBar);
+
+    auto* bottomBody = new QWidget(bottomPane);
+    auto* bottomBodyLayout = new QVBoxLayout(bottomBody);
+    bottomBodyLayout->setContentsMargins(8, 6, 8, 8);
+    bottomBodyLayout->setSpacing(0);
+    m_rightBottomStack = new QStackedWidget(bottomBody);
+
+    // Bottom Page 0: Phase A Calendar container (upgraded to full interactive calendar in Phase B)
+    auto* calPage = new QWidget(m_rightBottomStack);
+    auto* calOuter = new QVBoxLayout(calPage);
+    calOuter->setContentsMargins(0, 4, 0, 0);
+    auto* calCard = new QFrame(calPage);
+    calCard->setObjectName(QStringLiteral("CalendarPlaceholder"));
+    auto* calLayout = new QVBoxLayout(calCard);
+    calLayout->setContentsMargins(12, 12, 12, 12);
+    calLayout->setSpacing(8);
+    const QDate today = QDate::currentDate();
+    auto* calTitle = new QLabel(today.toString(QStringLiteral("yyyy年 M月")), calCard);
+    calTitle->setObjectName(QStringLiteral("CalendarPlaceholderTitle"));
+    auto* calSub = new QLabel(QStringLiteral("交互式月历与日记紫点将在下一阶段接入，当前可快捷打开今日或本周日记。"), calCard);
+    calSub->setWordWrap(true);
+    calSub->setObjectName(QStringLiteral("EmptyHint"));
+    auto* todayBtn = new QToolButton(calCard);
+    todayBtn->setObjectName(QStringLiteral("SmallPillButton"));
+    todayBtn->setText(QStringLiteral("打开今日日记 (%1)").arg(today.toString(QStringLiteral("yyyy-MM-dd"))));
+    todayBtn->setCursor(Qt::PointingHandCursor);
+    connect(todayBtn, &QToolButton::clicked, this, &MainWindow::openDailyNote);
+    calLayout->addWidget(calTitle);
+    calLayout->addWidget(calSub);
+    calLayout->addWidget(todayBtn, 0, Qt::AlignLeft);
+    calLayout->addStretch(1);
+    calOuter->addWidget(calCard, 1);
+
+    m_rightBottomStack->addWidget(calPage);
+    m_rightBottomStack->addWidget(createAiPage());
+    bottomBodyLayout->addWidget(m_rightBottomStack, 1);
+    bottomLayout->addWidget(bottomBody, 1);
+
+    m_rightSplitter->addWidget(topPane);
+    m_rightSplitter->addWidget(bottomPane);
+    m_rightSplitter->setStretchFactor(0, 2);
+    m_rightSplitter->setStretchFactor(1, 3);
+    m_rightSplitter->setSizes({260, 440});
+    layout->addWidget(m_rightSplitter, 1);
+
+    selectRightTopPage(3);
+    selectRightBottomPage(1);
     return panel;
 }
 
 QWidget* MainWindow::createAiPage()
 {
-    auto* page = new QWidget(m_rightStack);
+    auto* page = new QWidget(m_rightBottomStack);
     auto* layout = new QVBoxLayout(page);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(6);
@@ -2133,6 +2516,14 @@ void MainWindow::restoreWindowLayout()
     if (!split.isEmpty() && m_mainSplitter) {
         m_mainSplitter->restoreState(split);
     }
+    const QByteArray rightSplit = settings.value(QStringLiteral("rightSplitterState")).toByteArray();
+    if (!rightSplit.isEmpty() && m_rightSplitter) {
+        m_rightSplitter->restoreState(rightSplit);
+    }
+    const int rTop = settings.value(QStringLiteral("rightTopPage"), 3).toInt();
+    const int rBot = settings.value(QStringLiteral("rightBottomPage"), 1).toInt();
+    selectRightTopPage(rTop);
+    selectRightBottomPage(rBot);
     const QStringList pinned = settings.value(QStringLiteral("pinnedTabs")).toStringList();
     m_pinnedTabs = QSet<QString>(pinned.cbegin(), pinned.cend());
     const double savedZoom = settings.value(QStringLiteral("editorZoom"), 1.0).toDouble();
@@ -2154,6 +2545,15 @@ void MainWindow::saveWindowLayout() const
     settings.setValue(QStringLiteral("windowGeometry"), saveGeometry());
     if (m_mainSplitter) {
         settings.setValue(QStringLiteral("splitterState"), m_mainSplitter->saveState());
+    }
+    if (m_rightSplitter) {
+        settings.setValue(QStringLiteral("rightSplitterState"), m_rightSplitter->saveState());
+    }
+    if (m_rightTopStack) {
+        settings.setValue(QStringLiteral("rightTopPage"), m_rightTopStack->currentIndex());
+    }
+    if (m_rightBottomStack) {
+        settings.setValue(QStringLiteral("rightBottomPage"), m_rightBottomStack->currentIndex());
     }
     settings.setValue(QStringLiteral("pinnedTabs"), QStringList(m_pinnedTabs.cbegin(), m_pinnedTabs.cend()));
     settings.setValue(QStringLiteral("editorZoom"), m_editorZoom);
@@ -2289,6 +2689,9 @@ void MainWindow::applyTheme()
     if (m_graphView) {
         m_graphView->setTheme(m_colors);
     }
+    if (m_outlinePanel) {
+        m_outlinePanel->setTheme(m_colors);
+    }
     for (QFrame* bubble : m_aiAssistantBubbles) {
         if (bubble) {
             renderAiAssistantBubbleContent(bubble);
@@ -2421,7 +2824,9 @@ void MainWindow::refreshRibbonIcons()
 {
     const QColor iconColor = m_colors.dark ? QColor(0x9a, 0x9a, 0x9f) : QColor(0x5f, 0x5f, 0x66);
     for (const auto& entry : m_iconButtons) {
-        entry.first->setIcon(makeIcon(static_cast<UiIcon>(entry.second), iconColor));
+        if (entry.first) {
+            entry.first->setIcon(makeIcon(static_cast<UiIcon>(entry.second), iconColor));
+        }
     }
     if (m_themeButton) {
         m_themeButton->setIcon(
@@ -2431,17 +2836,138 @@ void MainWindow::refreshRibbonIcons()
 
 void MainWindow::showLeftPanel(int page)
 {
-    m_leftSidebar->show();
-    m_leftSidebarStack->setCurrentIndex(page);
+    if (m_leftSidebar) {
+        m_leftSidebar->show();
+    }
+    if (m_ribbonLeftBtn) {
+        const QSignalBlocker blocker(m_ribbonLeftBtn);
+        m_ribbonLeftBtn->setChecked(true);
+    }
+    if (m_leftSidebarStack && page >= 0 && page < m_leftSidebarStack->count()) {
+        m_leftSidebarStack->setCurrentIndex(page);
+    }
     for (int i = 0; i < m_panelButtons.size(); ++i) {
-        m_panelButtons[i]->setChecked(i == page);
+        if (m_panelButtons[i]) {
+            m_panelButtons[i]->setChecked(i == page);
+        }
+    }
+}
+
+void MainWindow::toggleLeftSidebar()
+{
+    if (!m_leftSidebar) {
+        return;
+    }
+    const bool nextVisible = m_leftSidebar->isHidden();
+    m_leftSidebar->setVisible(nextVisible);
+    if (m_ribbonLeftBtn) {
+        const QSignalBlocker blocker(m_ribbonLeftBtn);
+        m_ribbonLeftBtn->setChecked(nextVisible);
+    }
+}
+
+void MainWindow::toggleRightPanel()
+{
+    if (!m_rightPanel) {
+        return;
+    }
+    const bool nextVisible = m_rightPanel->isHidden();
+    m_rightPanel->setVisible(nextVisible);
+    if (m_ribbonRightBtn) {
+        const QSignalBlocker blocker(m_ribbonRightBtn);
+        m_ribbonRightBtn->setChecked(nextVisible);
+    }
+    if (m_tabRightToggleBtn) {
+        const QSignalBlocker blocker(m_tabRightToggleBtn);
+        m_tabRightToggleBtn->setChecked(nextVisible);
+    }
+}
+
+void MainWindow::selectRightTopPage(int index)
+{
+    if (!m_rightTopStack || index < 0 || index >= m_rightTopStack->count()) {
+        return;
+    }
+    m_rightTopStack->setCurrentIndex(index);
+    for (int i = 0; i < m_rightTopButtons.size(); ++i) {
+        if (m_rightTopButtons[i]) {
+            const QSignalBlocker blocker(m_rightTopButtons[i]);
+            m_rightTopButtons[i]->setChecked(i == index);
+        }
+    }
+}
+
+void MainWindow::selectRightBottomPage(int index)
+{
+    if (!m_rightBottomStack || index < 0 || index >= m_rightBottomStack->count()) {
+        return;
+    }
+    m_rightBottomStack->setCurrentIndex(index);
+    for (int i = 0; i < m_rightBottomButtons.size(); ++i) {
+        if (m_rightBottomButtons[i]) {
+            const QSignalBlocker blocker(m_rightBottomButtons[i]);
+            m_rightBottomButtons[i]->setChecked(i == index);
+        }
     }
 }
 
 void MainWindow::showRightPage(int page)
 {
-    m_rightTabBar->setCurrentIndex(page);
-    m_rightStack->setCurrentIndex(page);
+    if (m_rightPanel) {
+        m_rightPanel->setVisible(true);
+    }
+    if (m_ribbonRightBtn) {
+        const QSignalBlocker blocker(m_ribbonRightBtn);
+        m_ribbonRightBtn->setChecked(true);
+    }
+    if (m_tabRightToggleBtn) {
+        const QSignalBlocker blocker(m_tabRightToggleBtn);
+        m_tabRightToggleBtn->setChecked(true);
+    }
+    switch (page) {
+    case 0:
+        selectRightTopPage(0);
+        break;
+    case 1:
+        selectRightTopPage(3);
+        break;
+    case 2:
+        selectRightBottomPage(1);
+        break;
+    case 3:
+        selectRightBottomPage(0);
+        break;
+    default:
+        selectRightTopPage(3);
+        break;
+    }
+}
+
+void MainWindow::showHelpDialog()
+{
+    QMessageBox::information(
+        this,
+        QStringLiteral("MiniObsidian 快捷键"),
+        QStringLiteral(
+            "• Ctrl+O：快速切换笔记\n"
+            "• Ctrl+P：命令面板\n"
+            "• Ctrl+N：新建笔记\n"
+            "• Ctrl+E：切换阅读 / 实时预览\n"
+            "• Ctrl+Shift+F：全局搜索\n"
+            "• Ctrl+Shift+B：快速切换明暗主题\n"
+            "• Alt+← / Alt+→：后退 / 前进\n"
+            "• Ctrl++ / Ctrl+- / Ctrl+0：正文缩放"));
+}
+
+void MainWindow::openSettingsMenu()
+{
+    QMenu menu(this);
+    menu.addAction(QStringLiteral("Claudian AI 设置与连接测试…"), this, &MainWindow::openAiSettings);
+    menu.addAction(QStringLiteral("选择或导入主题…"), this, &MainWindow::openThemeMenu);
+    menu.addAction(QStringLiteral("切换明 / 暗色主题\tCtrl+Shift+B"), this, &MainWindow::toggleTheme);
+    menu.addSeparator();
+    menu.addAction(QStringLiteral("切换或打开知识库目录…"), this, &MainWindow::chooseVaultDirectory);
+    menu.exec(QCursor::pos());
 }
 
 void MainWindow::showGraphTab()
@@ -2704,6 +3230,8 @@ void MainWindow::clearWorkspaceTabs(bool addWelcome)
     m_historyIndex = -1;
     m_closedTabs.clear();
     m_charCount = 0;
+    m_wordCount = 0;
+    m_propCount = 0;
     m_outgoingCount = 0;
     m_incomingCount = 0;
     if (m_workspace) {
@@ -2726,7 +3254,9 @@ QJsonObject MainWindow::exportWorkspaceJson() const
     root.insert(QStringLiteral("leftSidebarPage"),
                 m_leftSidebarStack ? m_leftSidebarStack->currentIndex() : 0);
     root.insert(QStringLiteral("rightPanelOpen"), m_rightPanel && m_rightPanel->isVisible());
-    root.insert(QStringLiteral("rightPanelPage"), m_rightStack ? m_rightStack->currentIndex() : 0);
+    root.insert(QStringLiteral("rightTopPage"), m_rightTopStack ? m_rightTopStack->currentIndex() : 3);
+    root.insert(QStringLiteral("rightBottomPage"), m_rightBottomStack ? m_rightBottomStack->currentIndex() : 1);
+    root.insert(QStringLiteral("rightPanelPage"), m_rightBottomStack && m_rightBottomStack->currentIndex() == 1 ? 2 : 0);
     if (m_mainSplitter) {
         QJsonArray sizesArr;
         for (int sz : m_mainSplitter->sizes()) {
@@ -2818,14 +3348,30 @@ bool MainWindow::restoreWorkspaceJson(
             }
         }
         m_leftSidebar->setVisible(leftOpen);
+        if (m_ribbonLeftBtn) {
+            const QSignalBlocker blocker(m_ribbonLeftBtn);
+            m_ribbonLeftBtn->setChecked(leftOpen);
+        }
     }
     if (m_rightPanel && json.contains(QStringLiteral("rightPanelOpen"))) {
         const bool rightOpen = json.value(QStringLiteral("rightPanelOpen")).toBool(true);
-        const int rightPage = json.value(QStringLiteral("rightPanelPage")).toInt(0);
-        if (m_rightStack && rightPage >= 0 && rightPage < m_rightStack->count()) {
-            showRightPage(rightPage);
+        if (json.contains(QStringLiteral("rightTopPage"))) {
+            selectRightTopPage(json.value(QStringLiteral("rightTopPage")).toInt(3));
+        } else if (json.contains(QStringLiteral("rightPanelPage"))) {
+            showRightPage(json.value(QStringLiteral("rightPanelPage")).toInt(0));
+        }
+        if (json.contains(QStringLiteral("rightBottomPage"))) {
+            selectRightBottomPage(json.value(QStringLiteral("rightBottomPage")).toInt(1));
         }
         m_rightPanel->setVisible(rightOpen);
+        if (m_ribbonRightBtn) {
+            const QSignalBlocker blocker(m_ribbonRightBtn);
+            m_ribbonRightBtn->setChecked(rightOpen);
+        }
+        if (m_tabRightToggleBtn) {
+            const QSignalBlocker blocker(m_tabRightToggleBtn);
+            m_tabRightToggleBtn->setChecked(rightOpen);
+        }
     }
     if (m_mainSplitter && json.contains(QStringLiteral("mainSplitterSizes"))) {
         const QJsonArray arr = json.value(QStringLiteral("mainSplitterSizes")).toArray();
@@ -3936,6 +4482,8 @@ void MainWindow::closeTabInPane(QTabWidget* tabs, int index)
         // Tell the controller that no note is active any more.
         m_activeRelPath.clear();
         m_charCount = 0;
+        m_wordCount = 0;
+        m_propCount = 0;
         m_outgoingCount = 0;
         m_incomingCount = 0;
         if (m_graphView) {
@@ -3994,7 +4542,10 @@ void MainWindow::refreshActiveNote()
     // while the graph or welcome tab is in front.
     if (NoteTab* tab = currentNoteTab()) {
         m_activeRelPath = tab->relPath();
-        m_charCount = countCharacters(tab->content());
+        const QString text = tab->content();
+        m_charCount = countCharacters(text);
+        m_wordCount = countWords(text);
+        m_propCount = tab->propertyCount();
     }
     if (m_graphView) {
         m_graphView->setActiveNote(m_activeRelPath);
@@ -4004,34 +4555,32 @@ void MainWindow::refreshActiveNote()
 
 void MainWindow::refreshOutline()
 {
-    if (!m_outlineList) {
+    if (!m_outlinePanel) {
         return;
     }
-    m_outlineList->clear();
     NoteTab* tab = currentNoteTab();
     if (!tab) {
+        m_outlinePanel->clear();
         return;
     }
-
-    const QVector<OutlineEntry> entries = tab->outline();
-    for (const OutlineEntry& entry : entries) {
-        auto* item = new QListWidgetItem(m_outlineList);
-        item->setText(QString((entry.level - 1) * 2, QLatin1Char(' ')) + entry.text);
-        item->setData(Qt::UserRole, entry.line);
-        item->setToolTip(entry.text);
-        item->setForeground(QBrush(entry.level == 1 ? m_colors.text : m_colors.muted));
-    }
+    m_outlinePanel->setEntries(tab->outline());
 }
 
 void MainWindow::updateStatusBar()
 {
-    if (!m_statusLabel) {
-        return;
+    if (m_statusBacklinksBtn) {
+        m_statusBacklinksBtn->setText(QStringLiteral("%1 条反向链接").arg(m_incomingCount));
     }
-    m_statusLabel->setText(QStringLiteral("%1 字  ·  出链 %2  ·  入链 %3")
-                               .arg(m_charCount)
-                               .arg(m_outgoingCount)
-                               .arg(m_incomingCount));
+    if (m_statusPropsLabel) {
+        m_statusPropsLabel->setText(QStringLiteral("%1 个笔记属性").arg(m_propCount));
+    }
+    if (m_statusLabel) {
+        m_statusLabel->setText(QStringLiteral("%1 个词  %2 个字符").arg(m_wordCount).arg(m_charCount));
+    }
+    if (m_statusSyncLabel) {
+        m_statusSyncLabel->setText(m_vaultRoot.isEmpty() ? QStringLiteral("未打开库")
+                                                         : QStringLiteral("已同步"));
+    }
 }
 
 void MainWindow::openQuickSwitcher()
@@ -4547,16 +5096,22 @@ void MainWindow::setVaultPath(const QString& vaultRootPath)
     m_attachments.clear();
     m_createdFolders.clear();
     if (vaultRootPath.isEmpty()) {
-        m_vaultLabel->setText(QStringLiteral("未打开知识库"));
-        m_vaultLabel->setToolTip(QString());
+        if (m_vaultButton) {
+            m_vaultButton->setText(QStringLiteral("未打开知识库"));
+            m_vaultButton->setToolTip(QStringLiteral("点击打开知识库目录"));
+        }
         setWindowTitle(QStringLiteral("MiniObsidian"));
+        updateStatusBar();
         return;
     }
 
     const QString name = QDir(vaultRootPath).dirName();
-    m_vaultLabel->setText(name.isEmpty() ? QStringLiteral("知识库") : name);
-    m_vaultLabel->setToolTip(vaultRootPath);
+    if (m_vaultButton) {
+        m_vaultButton->setText(name.isEmpty() ? QStringLiteral("知识库") : name);
+        m_vaultButton->setToolTip(vaultRootPath);
+    }
     setWindowTitle(QStringLiteral("%1 — MiniObsidian").arg(name));
+    updateStatusBar();
     loadObsidianThemeFonts(vaultRootPath);
     loadBookmarksFromVault();
     reloadHotkeysFromVault();
@@ -4897,6 +5452,8 @@ NoteTab* MainWindow::createNoteTabWidget(const NoteDocument& doc,
             m_graphView->setLocalMode(true);
         }
     });
+    connect(tab, &NoteTab::navigateBackRequested, this, &MainWindow::goBack);
+    connect(tab, &NoteTab::navigateForwardRequested, this, &MainWindow::goForward);
     connect(tab, &NoteTab::backlinkBadgeClicked, this, [this]() { showRightPage(0); });
     connect(tab, &NoteTab::outlineChanged, this, [this, tab](const QVector<OutlineEntry>&) {
         if (tab == currentNoteTab()) {
@@ -4906,6 +5463,8 @@ NoteTab* MainWindow::createNoteTabWidget(const NoteDocument& doc,
     connect(tab, &NoteTab::statusChanged, this, [this, tab](int characters) {
         if (tab == currentNoteTab()) {
             m_charCount = characters;
+            m_wordCount = countWords(tab->content());
+            m_propCount = tab->propertyCount();
             updateStatusBar();
         }
     });
@@ -5183,7 +5742,6 @@ void MainWindow::setUnlinkedExpanded(bool expanded)
 void MainWindow::setTagStats(const QVector<TagStat>& tags)
 {
     m_lastTags = tags;
-    m_tagList->clear();
     QVector<TagStat> sorted = tags;
     std::sort(sorted.begin(), sorted.end(), [](const TagStat& left, const TagStat& right) {
         if (left.noteCount != right.noteCount) {
@@ -5192,12 +5750,20 @@ void MainWindow::setTagStats(const QVector<TagStat>& tags)
         return QString::localeAwareCompare(left.tagName, right.tagName) < 0;
     });
 
-    for (const TagStat& tag : sorted) {
-        auto* item = new QListWidgetItem(m_tagList);
-        item->setData(Qt::UserRole, tag.tagName);
-        item->setSizeHint(QSize(0, 26));
-        m_tagList->setItemWidget(item, makeTagEntry(tag.tagName, tag.noteCount, m_colors, m_tagList));
-    }
+    auto populateList = [&sorted, this](QListWidget* list) {
+        if (!list) {
+            return;
+        }
+        list->clear();
+        for (const TagStat& tag : sorted) {
+            auto* item = new QListWidgetItem(list);
+            item->setData(Qt::UserRole, tag.tagName);
+            item->setSizeHint(QSize(0, 26));
+            list->setItemWidget(item, makeTagEntry(tag.tagName, tag.noteCount, m_colors, list));
+        }
+    };
+    populateList(m_tagList);
+    populateList(m_rightTagList);
 }
 
 void MainWindow::showExternalChangedBanner(const QString& relPath)

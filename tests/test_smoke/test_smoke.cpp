@@ -11,6 +11,7 @@
 #include "ui/MainWindow.h"
 #include "ui/MarkdownRenderer.h"
 #include "ui/NoteTab.h"
+#include "ui/OutlinePanel.h"
 #include "ui/ThemeManager.h"
 
 #include <QCheckBox>
@@ -24,17 +25,22 @@
 #include <QImage>
 #include <QImageReader>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeySequence>
+#include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QRegularExpression>
 #include <QSettings>
 #include <QShortcut>
+#include <QSplitter>
+#include <QTabWidget>
 #include <QTableWidget>
 #include <QTextBrowser>
 #include <QTextDocument>
 #include <QToolButton>
+#include <QTreeWidget>
 #include <QSignalSpy>
 #include <QSqlDatabase>
 #include <QSqlError>
@@ -2566,6 +2572,232 @@ private slots:
         }
         backup.sync();
         qunsetenv("MINIOBSIDIAN_FORCE_SESSION_STORE");
+    }
+
+    void testP1MultiPaneWorkspaceAndPersistence()
+    {
+        struct SessionRestoreGuard {
+            QSettings backup{QStringLiteral("MiniObsidianTeam"), QStringLiteral("MiniObsidian")};
+            QVariant prevVault = backup.value(QStringLiteral("Workspace/lastVaultPath"));
+            QVariant prevTabs = backup.value(QStringLiteral("Workspace/openTabs"));
+            QVariant prevActive = backup.value(QStringLiteral("Workspace/activeTab"));
+            ~SessionRestoreGuard()
+            {
+                auto restoreKey = [this](const QString& key, const QVariant& val) {
+                    if (val.isValid()) {
+                        backup.setValue(key, val);
+                    } else {
+                        backup.remove(key);
+                    }
+                };
+                restoreKey(QStringLiteral("Workspace/lastVaultPath"), prevVault);
+                restoreKey(QStringLiteral("Workspace/openTabs"), prevTabs);
+                restoreKey(QStringLiteral("Workspace/activeTab"), prevActive);
+                backup.sync();
+                qunsetenv("MINIOBSIDIAN_FORCE_SESSION_STORE");
+            }
+        } sessionGuard;
+
+        QTemporaryDir vaultDir;
+        QVERIFY(vaultDir.isValid());
+        const QString vault = vaultDir.path();
+        QVERIFY(QDir().mkpath(vault + QStringLiteral("/.obsidian")));
+
+        const QByteArray obsidianSentinel("{\"sentinel\":true}");
+        {
+            QFile of(vault + QStringLiteral("/.obsidian/workspace.json"));
+            QVERIFY(of.open(QIODevice::WriteOnly));
+            of.write(obsidianSentinel);
+        }
+        for (const QString& name : {QStringLiteral("a.md"), QStringLiteral("b.md"), QStringLiteral("c.md")}) {
+            QFile f(vault + QLatin1Char('/') + name);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(("# " + name.left(1) + "\n").toUtf8());
+        }
+
+        qputenv("MINIOBSIDIAN_FORCE_SESSION_STORE", "1");
+
+        {
+            auto repo = std::make_unique<miniobsidian::SqliteNoteRepository>();
+            auto engine = std::make_unique<miniobsidian::DefaultKnowledgeEngine>();
+            miniobsidian::MainWindow win1;
+            miniobsidian::AppController ctrl1(std::move(repo), std::move(engine), &win1);
+            emit win1.openVaultRequested(vault);
+            QCoreApplication::processEvents();
+
+            emit win1.noteSelected(QStringLiteral("a.md"));
+            QCoreApplication::processEvents();
+            win1.togglePinCurrentTab();
+
+            emit win1.noteSelected(QStringLiteral("b.md"));
+            emit win1.noteSelected(QStringLiteral("c.md"));
+            QCoreApplication::processEvents();
+
+            // Split b.md to the right -> SecondaryTabs, then split c.md down -> SplitTabs_3.
+            emit win1.noteSelected(QStringLiteral("b.md"));
+            QCoreApplication::processEvents();
+            win1.splitCurrentTabRight();
+            QCoreApplication::processEvents();
+            QCOMPARE(win1.splitPaneCount(), 2);
+
+            emit win1.noteSelected(QStringLiteral("c.md"));
+            QCoreApplication::processEvents();
+            win1.splitCurrentTabDown();
+            QCoreApplication::processEvents();
+            QCOMPARE(win1.splitPaneCount(), 3);
+
+            auto* p1 = win1.findChild<QTabWidget*>(QStringLiteral("CenterTabs"));
+            auto* p2 = win1.findChild<QTabWidget*>(QStringLiteral("SecondaryTabs"));
+            auto* p3 = win1.findChild<QTabWidget*>(QStringLiteral("SplitTabs_3"));
+            QVERIFY(p1 != nullptr);
+            QVERIFY(p2 != nullptr);
+            QVERIFY(p3 != nullptr);
+            QCOMPARE(p1->count(), 1);
+            QCOMPARE(p2->count(), 1);
+            QCOMPARE(p3->count(), 1);
+
+            ctrl1.saveWorkspaceState();
+        }
+
+        // Verify .obsidian/workspace.json was untouched and .miniobsidian/workspace.json was written.
+        {
+            QFile of(vault + QStringLiteral("/.obsidian/workspace.json"));
+            QVERIFY(of.open(QIODevice::ReadOnly));
+            QCOMPARE(of.readAll(), obsidianSentinel);
+
+            QFile mf(vault + QStringLiteral("/.miniobsidian/workspace.json"));
+            QVERIFY(mf.exists());
+            QVERIFY(mf.open(QIODevice::ReadOnly));
+            const QJsonDocument doc = QJsonDocument::fromJson(mf.readAll());
+            QVERIFY(doc.isObject());
+            QVERIFY(doc.object().value(QStringLiteral("layout")).isObject());
+        }
+
+        // Restore into a fresh MainWindow + AppController
+        {
+            auto repo2 = std::make_unique<miniobsidian::SqliteNoteRepository>();
+            auto engine2 = std::make_unique<miniobsidian::DefaultKnowledgeEngine>();
+            miniobsidian::MainWindow win2;
+            miniobsidian::AppController ctrl2(std::move(repo2), std::move(engine2), &win2);
+            ctrl2.restoreLastWorkspace();
+            QCoreApplication::processEvents();
+
+            QCOMPARE(win2.splitPaneCount(), 3);
+            QCOMPARE(win2.openNoteRelPaths().size(), 3);
+            QCOMPARE(win2.activeNoteRelPath(), QStringLiteral("c.md"));
+
+            auto* p1 = win2.findChild<QTabWidget*>(QStringLiteral("CenterTabs"));
+            auto* p2 = win2.findChild<QTabWidget*>(QStringLiteral("SecondaryTabs"));
+            auto* p3 = win2.findChild<QTabWidget*>(QStringLiteral("SplitTabs_3"));
+            QVERIFY(p1 != nullptr);
+            QVERIFY(p2 != nullptr);
+            QVERIFY(p3 != nullptr);
+            QCOMPARE(p1->count(), 1);
+            QCOMPARE(p2->count(), 1);
+            QCOMPARE(p3->count(), 1);
+            QVERIFY(p1->tabText(0).startsWith(QStringLiteral("📌 ")));
+
+            // Closing last tab in non-primary panes collapses them back down automatically.
+            emit p3->tabCloseRequested(0);
+            QCoreApplication::processEvents();
+            QCOMPARE(win2.splitPaneCount(), 2);
+
+            emit p2->tabCloseRequested(0);
+            QCoreApplication::processEvents();
+            QCOMPARE(win2.splitPaneCount(), 1);
+        }
+    }
+
+    void testPhaseAWorkbenchLayout()
+    {
+        miniobsidian::MainWindow window;
+
+        miniobsidian::NoteDocument doc;
+        doc.meta.relPath = QStringLiteral("2026-12-19.md");
+        doc.meta.title = QStringLiteral("2026-12-19");
+        doc.content = QStringLiteral(
+            "---\n"
+            "journal: 日记\n"
+            "journal-date: 2026-12-19\n"
+            "---\n\n"
+            "# Fuzzy Task\n\n"
+            "## Day Do\n\n"
+            "### 复习区\n\n"
+            "测试 中文 English words\n\n"
+            "### 今天的笔记\n\n"
+            "今日记录\n");
+
+        window.openNoteTab(doc, doc.content);
+        window.setVaultPath(QStringLiteral("C:/dummy/可以可以"));
+        QCoreApplication::processEvents();
+
+        auto* rightSplitter = window.findChild<QSplitter*>(QStringLiteral("RightSplitter"));
+        QVERIFY(rightSplitter != nullptr);
+        QCOMPARE(rightSplitter->count(), 2);
+        QVERIFY(window.findChild<QWidget*>(QStringLiteral("RightTopPane")) != nullptr);
+        QVERIFY(window.findChild<QWidget*>(QStringLiteral("RightBottomPane")) != nullptr);
+
+        auto* outlinePanel = window.findChild<miniobsidian::OutlinePanel*>(QStringLiteral("OutlinePanel"));
+        auto* outlineTree = window.findChild<QTreeWidget*>(QStringLiteral("OutlineTree"));
+        auto* outlineSearch = window.findChild<QLineEdit*>(QStringLiteral("OutlineSearchInput"));
+        QVERIFY(outlinePanel != nullptr);
+        QVERIFY(outlineTree != nullptr);
+        QVERIFY(outlineSearch != nullptr);
+        QCOMPARE(outlineTree->topLevelItemCount(), 1);
+        QTreeWidgetItem* h1 = outlineTree->topLevelItem(0);
+        QCOMPARE(h1->text(0), QStringLiteral("Fuzzy Task"));
+        QCOMPARE(h1->childCount(), 1);
+        QTreeWidgetItem* h2 = h1->child(0);
+        QCOMPARE(h2->text(0), QStringLiteral("Day Do"));
+        QCOMPARE(h2->childCount(), 2);
+        QTreeWidgetItem* h3Review = h2->child(0);
+        QTreeWidgetItem* h3Today = h2->child(1);
+        QCOMPARE(h3Review->text(0), QStringLiteral("复习区"));
+        QCOMPARE(h3Today->text(0), QStringLiteral("今天的笔记"));
+
+        outlineSearch->setText(QStringLiteral("复习"));
+        QCoreApplication::processEvents();
+        QVERIFY(!h1->isHidden());
+        QVERIFY(!h2->isHidden());
+        QVERIFY(!h3Review->isHidden());
+        QVERIFY(h3Today->isHidden());
+
+        auto* vaultFooter = window.findChild<QWidget*>(QStringLiteral("VaultFooter"));
+        auto* vaultBtn = window.findChild<QToolButton*>(QStringLiteral("VaultButton"));
+        QVERIFY(vaultFooter != nullptr);
+        QVERIFY(vaultBtn != nullptr);
+        QCOMPARE(vaultBtn->text(), QStringLiteral("可以可以"));
+
+        auto* backlinksBtn = window.findChild<QToolButton*>(QStringLiteral("StatusBacklinksButton"));
+        auto* propsLabel = window.findChild<QLabel*>(QStringLiteral("StatusPropsLabel"));
+        auto* statusLabel = window.findChild<QLabel*>(QStringLiteral("StatusLabel"));
+        auto* syncLabel = window.findChild<QLabel*>(QStringLiteral("StatusSyncLabel"));
+        QVERIFY(backlinksBtn != nullptr);
+        QVERIFY(propsLabel != nullptr);
+        QVERIFY(statusLabel != nullptr);
+        QVERIFY(syncLabel != nullptr);
+        QVERIFY(propsLabel->text().contains(QStringLiteral("2 个笔记属性")));
+        QVERIFY(statusLabel->text().contains(QStringLiteral("个词")));
+        QVERIFY(statusLabel->text().contains(QStringLiteral("个字符")));
+        QCOMPARE(syncLabel->text(), QStringLiteral("已同步"));
+
+        auto* tab = window.findChild<miniobsidian::NoteTab*>();
+        QVERIFY(tab != nullptr);
+        QCOMPARE(tab->propertyCount(), 2);
+        QSignalSpy backSpy(tab, &miniobsidian::NoteTab::navigateBackRequested);
+        QSignalSpy fwdSpy(tab, &miniobsidian::NoteTab::navigateForwardRequested);
+        QVERIFY(backSpy.isValid());
+        QVERIFY(fwdSpy.isValid());
+        const auto navBtns = tab->findChildren<QToolButton*>(QStringLiteral("ModeToggle"));
+        for (QToolButton* btn : navBtns) {
+            if (btn->toolTip().contains(QStringLiteral("后退"))) {
+                btn->click();
+            } else if (btn->toolTip().contains(QStringLiteral("前进"))) {
+                btn->click();
+            }
+        }
+        QCOMPARE(backSpy.count(), 1);
+        QCOMPARE(fwdSpy.count(), 1);
     }
 };
 

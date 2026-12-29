@@ -8,6 +8,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QMainWindow>
+#include <QPointer>
 #include <QSet>
 #include <QString>
 #include <QStringList>
@@ -42,6 +43,7 @@ namespace miniobsidian {
 
 class BaseViewWidget;
 class GraphView;
+class OutlinePanel;
 class WorkspaceArea;
 
 // Owned by 王婷 (UI module).
@@ -212,6 +214,12 @@ private:
     void gotoTabIndex(int index);
 
     void showLeftPanel(int page);
+    void toggleLeftSidebar();
+    void toggleRightPanel();
+    void selectRightTopPage(int index);
+    void selectRightBottomPage(int index);
+    void showHelpDialog();
+    void openSettingsMenu();
     void showGraphTab();
     void chooseVaultDirectory();
     void showTreeContextMenu(const QPoint& pos);
@@ -338,18 +346,28 @@ private:
     QTreeWidget* m_backlinkTree = nullptr;
     QToolButton* m_unlinkedToggle = nullptr;
     QListWidget* m_unlinkedList = nullptr;
-    QListWidget* m_outlineList = nullptr;
+    QListWidget* m_rightTagList = nullptr;
+    OutlinePanel* m_outlinePanel = nullptr;
+    QSplitter* m_rightSplitter = nullptr;
     QStackedWidget* m_leftSidebarStack = nullptr;
-    QTabBar* m_rightTabBar = nullptr;
-    QStackedWidget* m_rightStack = nullptr;
+    QStackedWidget* m_rightTopStack = nullptr;
+    QStackedWidget* m_rightBottomStack = nullptr;
+    QVector<QToolButton*> m_rightTopButtons;
+    QVector<QToolButton*> m_rightBottomButtons;
     QWidget* m_leftSidebar = nullptr;
     QWidget* m_rightPanel = nullptr;
     QWidget* m_welcomePage = nullptr;
     QWidget* m_graphPage = nullptr;
     GraphView* m_graphView = nullptr;
-    QLabel* m_vaultLabel = nullptr;
+    QToolButton* m_vaultButton = nullptr;
+    QToolButton* m_ribbonLeftBtn = nullptr;
+    QToolButton* m_ribbonRightBtn = nullptr;
+    QPointer<QToolButton> m_tabRightToggleBtn;
     QLabel* m_aiStatusLabel = nullptr;
+    QToolButton* m_statusBacklinksBtn = nullptr;
+    QLabel* m_statusPropsLabel = nullptr;
     QLabel* m_statusLabel = nullptr;
+    QLabel* m_statusSyncLabel = nullptr;
     QScrollArea* m_aiScroll = nullptr;
     QWidget* m_aiChatBody = nullptr;
     QVBoxLayout* m_aiChatLayout = nullptr;
@@ -388,7 +406,7 @@ private:
     QTimer* m_aiRenderTimer = nullptr;
     QTimer* m_searchDebounce = nullptr;
     QToolButton* m_themeButton = nullptr;
-    QVector<QPair<QToolButton*, int>> m_iconButtons;
+    QVector<QPair<QPointer<QToolButton>, int>> m_iconButtons;
     QVector<QToolButton*> m_panelButtons;
     QVector<NoteMeta> m_allNotes;
     QHash<QString, int> m_folderCounts;
@@ -420,6 +438,8 @@ private:
     int m_outgoingCount = 0;
     int m_incomingCount = 0;
     int m_charCount = 0;
+    int m_wordCount = 0;
+    int m_propCount = 0;
     double m_editorZoom = 1.0;
     HotkeyManager m_hotkeys;
     QVector<QShortcut*> m_dynamicShortcuts;

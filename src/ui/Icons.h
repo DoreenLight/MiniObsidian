@@ -29,7 +29,23 @@ enum class UiIcon {
     Settings,
     Undo,
     Send,
-    Stop
+    Stop,
+    ArrowLeft,
+    ArrowRight,
+    Sort,
+    Locate,
+    Outline,
+    Backlink,
+    OutgoingLink,
+    Calendar,
+    ExpandAll,
+    CollapseAll,
+    SidebarLeft,
+    SidebarRight,
+    Pin,
+    Help,
+    Command,
+    VaultSwitch
 };
 
 QIcon makeIcon(UiIcon icon, const QColor& color = QColor(0x9a, 0x9a, 0x9f));

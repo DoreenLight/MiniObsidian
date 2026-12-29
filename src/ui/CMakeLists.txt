@@ -9,6 +9,8 @@ set(MINIOBSIDIAN_UI_SOURCES
     BaseViewWidget.cpp
     NoteTab.h
     NoteTab.cpp
+    OutlinePanel.h
+    OutlinePanel.cpp
     MarkdownRenderer.h
     MarkdownRenderer.cpp
     MarkdownHighlighter.h

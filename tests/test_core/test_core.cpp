@@ -361,6 +361,31 @@ private slots:
         QVERIFY(prompt.contains(QStringLiteral("内容已截断")));
         QVERIFY(prompt.size() < 20000);
 
+        // M3: four-scene guidance, content-protection rules and standard examples
+        QVERIFY(prompt.contains(QStringLiteral("四类常见场景的标准做法")));
+        QVERIFY(prompt.contains(QStringLiteral("总结")));
+        QVERIFY(prompt.contains(QStringLiteral("推荐双链")));
+        QVERIFY(prompt.contains(QStringLiteral("梳理关联")));
+        QVERIFY(prompt.contains(QStringLiteral("生成索引")));
+        QVERIFY(prompt.contains(QStringLiteral("内容保护与结构约束")));
+        QVERIFY(prompt.contains(QStringLiteral("保留原笔记")));
+        QVERIFY(prompt.contains(QStringLiteral("标准示例一")));
+        QVERIFY(prompt.contains(QStringLiteral("标准示例二")));
+        QVERIFY(prompt.contains(QStringLiteral("不要出现尾逗号")));
+
+        AiRequest linkScene;
+        linkScene.userPrompt = QStringLiteral("帮我推荐双链");
+        const QString linkPrompt = engine.buildApiSystemPrompt(linkScene);
+        QVERIFY(linkPrompt.contains(QStringLiteral("本次任务场景：推荐双链")));
+        QVERIFY(linkPrompt.contains(QStringLiteral("优先使用 insert_links 或 append_note")));
+        QVERIFY(linkPrompt.contains(QStringLiteral("严禁 replace_note")));
+
+        AiRequest indexScene;
+        indexScene.userPrompt = QStringLiteral("生成索引");
+        const QString indexPrompt = engine.buildApiSystemPrompt(indexScene);
+        QVERIFY(indexPrompt.contains(QStringLiteral("本次任务场景：生成索引")));
+        QVERIFY(indexPrompt.contains(QStringLiteral("使用 create_note 新建索引笔记")));
+
         const QString minimal = engine.buildApiSystemPrompt(AiRequest{});
         QVERIFY(minimal.contains(QStringLiteral("未打开当前笔记")));
         QVERIFY(minimal.contains(QStringLiteral("```vault-action")));
@@ -411,6 +436,70 @@ private slots:
 
         QVERIFY(engine.parseAiFileActions(QString()).isEmpty());
         QVERIFY(engine.parseAiFileActions(QStringLiteral("没有动作块")).isEmpty());
+    }
+
+    void testParseAiFileActionsTolerantVariants()
+    {
+        DefaultKnowledgeEngine engine;
+        const QString response = QStringLiteral(
+            "外层普通 json 块应忽略：\n"
+            "```json\n{\"type\":\"create_note\",\"targetRelPath\":\"忽略.md\",\"content\":\"忽略\"}\n```\n"
+            "```vault-action\n"
+            "```json\n"
+            "{\n"
+            "  \"type\": \"createNote\",\n"
+            "  \"targetRelPath\": \"目录/驼峰新建.md\",\n"
+            "  \"description\": \"双层围栏与驼峰类型\",\n"
+            "  \"content\": \"# 标题\\n第一行\n第二行\",\n"
+            "}\n"
+            "```\n"
+            "```\n"
+            "```VAULT-ACTION\n"
+            "[\n"
+            "  {\"type\":\"CreateNote\",\"targetRelPath\":\"目录/帕斯卡.md\",\"content\":\"正文\",},\n"
+            "  {\"type\":\"AppendNote\",\"targetRelPath\":\"笔记/追加.md\",\"content\":\"追加内容\",},\n"
+            "  {\"type\":\"INSERT-LINKS\",\"targetRelPath\":\"笔记/双链.md\",\"content\":\"[[目标]]\",},\n"
+            "  {\"type\":\"Replace-Note\",\"targetRelPath\":\"笔记/替换.md\",\"content\":\"全新内容\"},\n"
+            "  {\"type\":\"create_note\",\"targetRelPath\":\"../越界.md\",\"content\":\"越界\"},\n"
+            "]\n"
+            "```\n"
+            "```vault-action\n"
+            "{\"type\":\"appendNote\",\"targetRelPath\":\"笔记/尾逗号.md\",\"content\":\"收尾\",}\n"
+            "```\n"
+            "```vault-action\n"
+            "{\"type\":\"create\",\"targetPath\":\"别名/字段.md\",\"body\":\"别名内容\"}\n"
+            "```\n");
+
+        const QVector<AiFileAction> actions = engine.parseAiFileActions(response);
+        QCOMPARE(actions.size(), 7);
+
+        QCOMPARE(actions[0].type, AiActionType::CreateNote);
+        QCOMPARE(actions[0].targetRelPath, QStringLiteral("目录/驼峰新建.md"));
+        QCOMPARE(actions[0].description, QStringLiteral("双层围栏与驼峰类型"));
+        QVERIFY(actions[0].content.contains(QStringLiteral("# 标题\n第一行\n第二行")));
+
+        QCOMPARE(actions[1].type, AiActionType::CreateNote);
+        QCOMPARE(actions[1].targetRelPath, QStringLiteral("目录/帕斯卡.md"));
+        QCOMPARE(actions[2].type, AiActionType::AppendNote);
+        QCOMPARE(actions[2].targetRelPath, QStringLiteral("笔记/追加.md"));
+        QCOMPARE(actions[3].type, AiActionType::InsertLinks);
+        QCOMPARE(actions[3].content, QStringLiteral("[[目标]]"));
+        QCOMPARE(actions[4].type, AiActionType::ReplaceNote);
+        QCOMPARE(actions[4].targetRelPath, QStringLiteral("笔记/替换.md"));
+        QCOMPARE(actions[5].type, AiActionType::AppendNote);
+        QCOMPARE(actions[5].targetRelPath, QStringLiteral("笔记/尾逗号.md"));
+        QCOMPARE(actions[6].type, AiActionType::CreateNote);
+        QCOMPARE(actions[6].targetRelPath, QStringLiteral("别名/字段.md"));
+        QCOMPARE(actions[6].content, QStringLiteral("别名内容"));
+
+        // Malformed or unclosed blocks must not crash or yield spurious actions
+        QVERIFY(engine.parseAiFileActions(
+                    QStringLiteral("```vault-action\n{\"type\":\"createNote\",,}\n```"))
+                    .isEmpty());
+        QVERIFY(engine.parseAiFileActions(
+                    QStringLiteral("```vault-action\n```json\n{not json\n```\n```"))
+                    .isEmpty());
+        QVERIFY(engine.parseAiFileActions(QStringLiteral("```vault-action\n")).isEmpty());
     }
 };
 

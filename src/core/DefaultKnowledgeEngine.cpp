@@ -1,6 +1,7 @@
 #include "core/DefaultKnowledgeEngine.h"
 
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -364,6 +365,180 @@ bool isValidVaultActionPath(const QString& rawPath)
         }
     }
     return true;
+}
+
+// Extract bodies of all ```vault-action blocks. Tolerates an extra nested ```json
+// fence that LLMs sometimes add around the payload.
+QStringList extractVaultActionBlocks(const QString& text)
+{
+    QStringList blocks;
+    static const QRegularExpression openRe(
+        QStringLiteral("```[ \t]{0,3}vault-action[^\n]*\n?"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression fenceRe(
+        QStringLiteral("^[ \t]*```([ \t]*[A-Za-z0-9_+-]*)[ \t]*$"));
+
+    int pos = 0;
+    while (pos < text.size()) {
+        const QRegularExpressionMatch open = openRe.match(text, pos);
+        if (!open.hasMatch()) {
+            break;
+        }
+        int lineStart = open.capturedEnd();
+        QStringList lines;
+        bool innerFenceOpen = false;
+        bool closed = false;
+        while (lineStart <= text.size()) {
+            const int nl = text.indexOf(QChar(u'\n'), lineStart);
+            const int lineEnd = nl == -1 ? text.size() : nl;
+            QString line = text.mid(lineStart, lineEnd - lineStart);
+            if (line.endsWith(QChar(u'\r'))) {
+                line.chop(1);
+            }
+            const QRegularExpressionMatch fence = fenceRe.match(line);
+            if (fence.hasMatch()) {
+                const QString lang = fence.captured(1).trimmed();
+                if (!lang.isEmpty() && !innerFenceOpen) {
+                    innerFenceOpen = true; // nested ```json / ```JSON opener
+                } else if (innerFenceOpen) {
+                    innerFenceOpen = false; // nested fence closer
+                } else {
+                    closed = true; // outer ```vault-action closer
+                    break;
+                }
+            } else {
+                lines.push_back(line);
+            }
+            if (nl == -1) {
+                break;
+            }
+            lineStart = nl + 1;
+        }
+        const QString body = lines.join(QChar(u'\n')).trimmed();
+        if (!body.isEmpty()) {
+            blocks.push_back(body);
+        }
+        if (!closed) {
+            break;
+        }
+        pos = lineStart;
+    }
+    return blocks;
+}
+
+// Repair common LLM JSON slips: trailing commas before '}' / ']' and raw newlines
+// inside string literals, while preserving escaped characters.
+QString sanitizeLooseJson(const QString& raw)
+{
+    QString out;
+    out.reserve(raw.size());
+    bool inString = false;
+    bool escaped = false;
+    for (int i = 0; i < raw.size(); ++i) {
+        const QChar c = raw.at(i);
+        if (inString) {
+            if (escaped) {
+                escaped = false;
+                if (c == QChar(u'\r') || c == QChar(u'\n')) {
+                    out += QStringLiteral("\\n");
+                    continue;
+                }
+                out.push_back(c);
+                continue;
+            }
+            if (c == QChar(u'\\')) {
+                out.push_back(c);
+                escaped = true;
+                continue;
+            }
+            if (c == QChar(u'"')) {
+                inString = false;
+                out.push_back(c);
+                continue;
+            }
+            if (c == QChar(u'\r') || c == QChar(u'\n')) {
+                if (c == QChar(u'\r') && i + 1 < raw.size() && raw.at(i + 1) == QChar(u'\n')) {
+                    ++i;
+                }
+                out += QStringLiteral("\\n");
+                continue;
+            }
+            out.push_back(c);
+            continue;
+        }
+        if (c == QChar(u',')) {
+            int j = i + 1;
+            while (j < raw.size() && raw.at(j).isSpace()) {
+                ++j;
+            }
+            if (j < raw.size() && (raw.at(j) == QChar(u'}') || raw.at(j) == QChar(u']'))) {
+                continue;
+            }
+        }
+        if (c == QChar(u'"')) {
+            inString = true;
+        }
+        out.push_back(c);
+    }
+    return out;
+}
+
+QString normalizeActionType(const QString& raw)
+{
+    QString out;
+    for (const QChar c : raw.trimmed()) {
+        if (c.isLetterOrNumber()) {
+            out.push_back(c.toLower());
+        }
+    }
+    return out;
+}
+
+bool mapActionType(const QString& rawType, AiActionType& outType)
+{
+    const QString type = normalizeActionType(rawType);
+    if (type == QStringLiteral("createnote") || type == QStringLiteral("create")
+        || type == QStringLiteral("newnote")) {
+        outType = AiActionType::CreateNote;
+        return true;
+    }
+    if (type == QStringLiteral("replacenote") || type == QStringLiteral("replace")
+        || type == QStringLiteral("overwritenote") || type == QStringLiteral("overwrite")) {
+        outType = AiActionType::ReplaceNote;
+        return true;
+    }
+    if (type == QStringLiteral("appendnote") || type == QStringLiteral("append")) {
+        outType = AiActionType::AppendNote;
+        return true;
+    }
+    if (type == QStringLiteral("insertlinks") || type == QStringLiteral("insertlink")
+        || type == QStringLiteral("insert") || type == QStringLiteral("addlinks")
+        || type == QStringLiteral("addlink")) {
+        outType = AiActionType::InsertLinks;
+        return true;
+    }
+    return false;
+}
+
+QString detectedAiScene(const QString& userPrompt)
+{
+    const QString p = userPrompt.trimmed();
+    if (p.contains(QStringLiteral("生成索引"))
+        || (p.contains(QStringLiteral("索引")) && p.contains(QStringLiteral("生成")))) {
+        return QStringLiteral("生成索引");
+    }
+    if (p.contains(QStringLiteral("推荐双链"))
+        || (p.contains(QStringLiteral("双链")) && p.contains(QStringLiteral("推荐")))) {
+        return QStringLiteral("推荐双链");
+    }
+    if (p.contains(QStringLiteral("梳理关联"))
+        || (p.contains(QStringLiteral("梳理")) && p.contains(QStringLiteral("关联")))) {
+        return QStringLiteral("梳理关联");
+    }
+    if (p.contains(QStringLiteral("总结"))) {
+        return QStringLiteral("总结");
+    }
+    return {};
 }
 
 } // namespace
@@ -820,6 +995,51 @@ QString DefaultKnowledgeEngine::buildApiSystemPrompt(const AiRequest& request) c
         prompt += QChar(u'\n');
     }
 
+    const QString scene = detectedAiScene(request.userPrompt);
+    if (!scene.isEmpty()) {
+        static const QHash<QString, QString> sceneGuidance = {
+            {QStringLiteral("总结"),
+             QStringLiteral(
+                 "优先仅以文字输出结构化总结；确需落盘时用 create_note 新建总结笔记，"
+                 "禁止 replace_note 覆盖原笔记。")},
+            {QStringLiteral("推荐双链"),
+             QStringLiteral(
+                 "优先使用 insert_links 或 append_note 在原笔记末尾追加 [[目标]] 双链；"
+                 "严禁 replace_note 整篇覆盖原笔记；悬空目标可另用 create_note 新建。")},
+            {QStringLiteral("梳理关联"),
+             QStringLiteral(
+                 "基于当前笔记与 1 跳关联笔记输出关联脉络，并优先用 append_note 追加"
+                 "「关联整理」小节，保留原文不变；仅在用户明确要求重写时才用 replace_note。")},
+            {QStringLiteral("生成索引"),
+             QStringLiteral(
+                 "使用 create_note 新建索引笔记，以 Markdown 列表与 [[双链]] 组织条目；"
+                 "禁止删除或覆盖任何已有笔记，且索引路径需满足沙箱约束。")},
+        };
+        prompt += QStringLiteral("【本次任务场景：%1】\n%2\n\n")
+                      .arg(scene, sceneGuidance.value(scene));
+    }
+
+    prompt += QStringLiteral(
+        "【四类常见场景的标准做法】\n"
+        "1. 总结：默认只回复结构化总结，不改动磁盘笔记；如用户要求保存，用 create_note "
+        "新建「总结」类笔记，不得用 replace_note 覆盖原笔记。\n"
+        "2. 推荐双链：优先 insert_links 或 append_note，在原文末尾追加 [[目标]] / "
+        "[[目标|别名]] 形式的双链，禁止整篇替换原笔记；被引用但不存在的笔记可另用 "
+        "create_note 新建。\n"
+        "3. 梳理关联：基于当前笔记与 1 跳关联笔记整理出关联脉络，优先 append_note "
+        "追加「关联整理」小节，不改动原有段落；只有用户明确要求重写时才允许 replace_note。\n"
+        "4. 生成索引：使用 create_note 新建索引笔记（如 \"索引/知识库索引.md\"），"
+        "用 Markdown 标题与列表承载 [[双链]] 条目，禁止删除或覆盖任何已有笔记。\n\n");
+
+    prompt += QStringLiteral(
+        "【内容保护与结构约束】\n"
+        "1. 最小改动原则：尽量保留原笔记内容、YAML frontmatter、标题层级与已有双链，"
+        "不擅自删改正文；除用户明确要求重写外，不使用 replace_note。\n"
+        "2. insert_links / append_note 的 content 只写需要插入或追加的片段，不要重复粘贴整篇原文。\n"
+        "3. create_note 的 content 必须是完整 Markdown 笔记；目标路径不得与现有笔记冲突。\n"
+        "4. JSON 必须合法：字符串换行用 \\n 转义，不要出现尾逗号，不要在 ```vault-action "
+        "块内再嵌套 ```json 包裹。\n\n");
+
     prompt += QStringLiteral(
         "【文件改动输出协议】\n"
         "当需要新建或修改笔记时，在回复末尾附带一个或多个标准 ```vault-action 代码块，"
@@ -834,38 +1054,50 @@ QString DefaultKnowledgeEngine::buildApiSystemPrompt(const AiRequest& request) c
         "```\n"
         "type 含义：create_note 新建笔记；replace_note 用 content 整体替换目标笔记；"
         "append_note 在目标笔记末尾追加 content；insert_links 向目标笔记插入双链内容。\n"
-        "targetRelPath 必须满足沙箱约束；content 不得为空。\n");
+        "targetRelPath 必须满足沙箱约束；content 不得为空。\n\n"
+        "标准示例一（推荐双链 / 梳理关联，保留原文仅追加片段）：\n"
+        "```vault-action\n"
+        "{\n"
+        "  \"type\": \"insert_links\",\n"
+        "  \"targetRelPath\": \"笔记/当前笔记.md\",\n"
+        "  \"description\": \"在文末追加相关双链\",\n"
+        "  \"content\": \"\\n## 相关笔记\\n- [[关联一]]\\n- [[关联二|别名]]\\n\"\n"
+        "}\n"
+        "```\n"
+        "标准示例二（生成索引，新建笔记）：\n"
+        "```vault-action\n"
+        "{\n"
+        "  \"type\": \"create_note\",\n"
+        "  \"targetRelPath\": \"索引/知识库索引.md\",\n"
+        "  \"description\": \"按主题生成知识库索引\",\n"
+        "  \"content\": \"# 知识库索引\\n\\n- [[笔记/当前笔记.md|当前笔记]]\\n\"\n"
+        "}\n"
+        "```\n");
     return prompt;
 }
 
 QVector<AiFileAction> DefaultKnowledgeEngine::parseAiFileActions(const QString& aiResponseText) const
 {
     QVector<AiFileAction> actions;
-    static const QRegularExpression blockRe(
-        QStringLiteral(R"(```[ \t]{0,3}vault-action\s*([\s\S]*?)```)"),
-        QRegularExpression::CaseInsensitiveOption);
 
     auto parseObject = [&actions](const QJsonValue& value) {
         if (!value.isObject()) {
             return;
         }
         const QJsonObject obj = value.toObject();
-        const QString type = obj.value(QStringLiteral("type")).toString().trimmed().toLower();
         AiActionType actionType;
-        if (type == QStringLiteral("create_note")) {
-            actionType = AiActionType::CreateNote;
-        } else if (type == QStringLiteral("replace_note")) {
-            actionType = AiActionType::ReplaceNote;
-        } else if (type == QStringLiteral("append_note")) {
-            actionType = AiActionType::AppendNote;
-        } else if (type == QStringLiteral("insert_links")) {
-            actionType = AiActionType::InsertLinks;
-        } else {
+        if (!mapActionType(obj.value(QStringLiteral("type")).toString(), actionType)) {
             return;
         }
 
-        const QString targetRelPath = obj.value(QStringLiteral("targetRelPath")).toString().trimmed();
-        const QString content = obj.value(QStringLiteral("content")).toString();
+        QString targetRelPath = obj.value(QStringLiteral("targetRelPath")).toString().trimmed();
+        if (targetRelPath.isEmpty()) {
+            targetRelPath = obj.value(QStringLiteral("targetPath")).toString().trimmed();
+        }
+        QString content = obj.value(QStringLiteral("content")).toString();
+        if (content.isEmpty()) {
+            content = obj.value(QStringLiteral("body")).toString();
+        }
         if (!isValidVaultActionPath(targetRelPath) || content.trimmed().isEmpty()) {
             return;
         }
@@ -877,14 +1109,11 @@ QVector<AiFileAction> DefaultKnowledgeEngine::parseAiFileActions(const QString& 
         actions.push_back(action);
     };
 
-    QRegularExpressionMatchIterator it = blockRe.globalMatch(aiResponseText);
-    while (it.hasNext()) {
-        const QString block = it.next().captured(1).trimmed();
-        if (block.isEmpty()) {
-            continue;
-        }
+    const QStringList blocks = extractVaultActionBlocks(aiResponseText);
+    for (const QString& block : blocks) {
+        const QString candidate = sanitizeLooseJson(block);
         QJsonParseError parseError{};
-        const QJsonDocument doc = QJsonDocument::fromJson(block.toUtf8(), &parseError);
+        const QJsonDocument doc = QJsonDocument::fromJson(candidate.toUtf8(), &parseError);
         if (parseError.error != QJsonParseError::NoError || doc.isNull()) {
             continue;
         }

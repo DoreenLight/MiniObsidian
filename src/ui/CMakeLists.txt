@@ -1,6 +1,8 @@
 set(MINIOBSIDIAN_UI_SOURCES
     MainWindow.h
     MainWindow.cpp
+    HotkeyManager.h
+    HotkeyManager.cpp
     BaseViewWidget.h
     BaseViewWidget.cpp
     NoteTab.h

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "contracts/VaultModels.h"
+#include "ui/HotkeyManager.h"
 #include "ui/NoteTab.h"
 #include "ui/Theme.h"
 
@@ -22,6 +23,7 @@ class QListWidget;
 class QMenu;
 class QPoint;
 class QScrollArea;
+class QShortcut;
 class QSplitter;
 class QStackedWidget;
 class QTabBar;
@@ -189,6 +191,10 @@ private:
     QWidget* createWelcomeTab();
     void createGraphTab();
     void setupShortcuts();
+    void rebuildGlobalShortcuts();
+    void reloadHotkeysFromVault();
+    void deleteCurrentNote();
+    void gotoTabIndex(int index);
 
     void showLeftPanel(int page);
     void showGraphTab();
@@ -392,6 +398,8 @@ private:
     int m_outgoingCount = 0;
     int m_incomingCount = 0;
     int m_charCount = 0;
+    HotkeyManager m_hotkeys;
+    QVector<QShortcut*> m_dynamicShortcuts;
     ThemeColors m_colors = ThemeColors::lightTheme();
 };
 

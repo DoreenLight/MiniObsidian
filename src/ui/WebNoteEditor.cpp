@@ -575,6 +575,15 @@ void WebNoteEditor::setEmbedContent(const QString& key, const QString& markdown)
     }
 }
 
+void WebNoteEditor::setHotkeys(const QJsonObject& keymap)
+{
+    m_hotkeysJson = keymap;
+    if (m_ready) {
+        const QString json = QString::fromUtf8(QJsonDocument(m_hotkeysJson).toJson(QJsonDocument::Compact));
+        runJs(QStringLiteral("window.miniObsidianBridge?.setHotkeys(%1);").arg(json));
+    }
+}
+
 void WebNoteEditor::insertText(const QString& text)
 {
     if (m_ready && !text.isEmpty()) {
@@ -609,6 +618,9 @@ void WebNoteEditor::syncAllToPage()
     setZoom(m_zoom);
     setKnownTitles(m_knownTitles);
     setCompletionItems(m_completionItems);
+    if (!m_hotkeysJson.isEmpty()) {
+        setHotkeys(m_hotkeysJson);
+    }
     if (!m_relPath.isEmpty() || !m_content.isEmpty()) {
         setDocument(m_relPath, m_title, m_content, m_mode);
     }

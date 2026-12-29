@@ -7,6 +7,7 @@
 #include "data/SqliteNoteRepository.h"
 #include "ui/BaseViewWidget.h"
 #include "ui/GraphView.h"
+#include "ui/HotkeyManager.h"
 #include "ui/MainWindow.h"
 #include "ui/MarkdownRenderer.h"
 #include "ui/NoteTab.h"
@@ -22,6 +23,8 @@
 #include <QHash>
 #include <QImage>
 #include <QImageReader>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QKeySequence>
 #include <QLineEdit>
 #include <QPlainTextEdit>
@@ -2402,6 +2405,79 @@ private slots:
             QUrl(QStringLiteral("data:image/svg+xml;base64,") + matchFirst.captured(1)));
         QVERIFY2(res.isValid() && !qvariant_cast<QImage>(res).isNull(),
                  "QTextDocument did not resolve data:image/svg+xml;base64 resource");
+    }
+
+    void testObsidianHotkeysJsonMapping()
+    {
+        // 1. HotkeyManager parsing, [] unbinding, conflict resolution & CodeMirror keymap export
+        miniobsidian::HotkeyManager hk;
+        const QByteArray sampleJson = R"({
+          "workspace:next-tab": [],
+          "app:delete-file": [{ "modifiers": ["Mod", "Shift"], "key": "D" }],
+          "theme:toggle-light-dark": [{ "modifiers": ["Mod", "Shift"], "key": "B" }],
+          "editor:set-heading-1": [{ "modifiers": ["Mod"], "key": "1" }],
+          "periodic-notes:open-daily-note": [{ "modifiers": ["Ctrl"], "key": "1" }],
+          "editor:delete-paragraph": [{ "modifiers": ["Mod", "Shift"], "key": "K" }]
+        })";
+        QVERIFY(hk.loadFromJson(sampleJson));
+        QVERIFY(hk.sequencesFor(QStringLiteral("workspace:next-tab")).isEmpty());
+        QCOMPARE(hk.sequencesFor(QStringLiteral("app:delete-file")).first(),
+                 QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_D));
+        QCOMPARE(hk.sequencesFor(QStringLiteral("editor:set-heading-1")).first(),
+                 QKeySequence(Qt::CTRL | Qt::Key_1));
+        // Conflicting Ctrl+1 global hotkey resolves to Alt+1 so editor:set-heading-1 keeps Ctrl+1
+        QCOMPARE(hk.sequencesFor(QStringLiteral("periodic-notes:open-daily-note")).first(),
+                 QKeySequence(Qt::ALT | Qt::Key_1));
+
+        const QJsonObject cmMap = hk.toWebEditorKeymap();
+        QCOMPARE(cmMap.value(QStringLiteral("editor:delete-paragraph")).toArray().first().toString(),
+                 QStringLiteral("Ctrl-Shift-k"));
+
+        // 2. When editor:set-heading-1 is unbound ([]), Ctrl+1 stays untouched on periodic-notes
+        const QByteArray noConflictJson = R"({
+          "editor:set-heading-1": [],
+          "periodic-notes:open-daily-note": [{ "modifiers": ["Ctrl"], "key": "1" }]
+        })";
+        QVERIFY(hk.loadFromJson(noConflictJson));
+        QVERIFY(hk.sequencesFor(QStringLiteral("editor:set-heading-1")).isEmpty());
+        QCOMPARE(hk.sequencesFor(QStringLiteral("periodic-notes:open-daily-note")).first(),
+                 QKeySequence(Qt::CTRL | Qt::Key_1));
+        QVERIFY(hk.toWebEditorKeymap().value(QStringLiteral("editor:set-heading-1")).toArray().isEmpty());
+
+        // 3. MainWindow dynamic QShortcut reload across vaults with/without .obsidian/hotkeys.json
+        QTemporaryDir vaultWithHotkeys;
+        QTemporaryDir vaultDefault;
+        QVERIFY(vaultWithHotkeys.isValid() && vaultDefault.isValid());
+        QVERIFY(QDir(vaultWithHotkeys.path()).mkpath(QStringLiteral(".obsidian")));
+        {
+            QFile hf(vaultWithHotkeys.path() + QStringLiteral("/.obsidian/hotkeys.json"));
+            QVERIFY(hf.open(QIODevice::WriteOnly));
+            hf.write(sampleJson);
+        }
+
+        miniobsidian::MainWindow window;
+        auto hasShortcut = [&window](const QKeySequence& target) {
+            for (QShortcut* sc : window.findChildren<QShortcut*>()) {
+                if (sc->key() == target) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        // Initially defaults include Ctrl+Tab and exclude Ctrl+Shift+D
+        QVERIFY(hasShortcut(QKeySequence(Qt::CTRL | Qt::Key_Tab)));
+        QVERIFY(!hasShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_D)));
+
+        window.setVaultPath(vaultWithHotkeys.path());
+        QVERIFY(!hasShortcut(QKeySequence(Qt::CTRL | Qt::Key_Tab)));
+        QVERIFY(hasShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_D)));
+        QVERIFY(hasShortcut(QKeySequence(Qt::ALT | Qt::Key_1)));
+
+        // Switching to a vault without hotkeys.json restores built-in defaults
+        window.setVaultPath(vaultDefault.path());
+        QVERIFY(hasShortcut(QKeySequence(Qt::CTRL | Qt::Key_Tab)));
+        QVERIFY(!hasShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_D)));
     }
 };
 

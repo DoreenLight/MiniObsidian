@@ -1,4 +1,4 @@
-import { EditorState, RangeSetBuilder, StateEffect, StateField } from "@codemirror/state";
+import { Compartment, EditorState, RangeSetBuilder, StateEffect, StateField } from "@codemirror/state";
 import {
   Decoration,
   EditorView,
@@ -1443,6 +1443,58 @@ function setZoomScale(next) {
   return true;
 }
 
+const hotkeyCompartment = new Compartment();
+
+const DEFAULT_EDITOR_KEYMAP = {
+  "editor:set-heading-1": ["Ctrl-1"],
+  "editor:set-heading-2": ["Ctrl-2"],
+  "editor:set-heading-3": ["Ctrl-3"],
+  "editor:set-heading-4": ["Ctrl-4"],
+  "editor:set-heading-5": ["Ctrl-5"],
+  "editor:set-heading-6": ["Ctrl-6"],
+  "editor:swap-line-up": ["Ctrl-ArrowUp"],
+  "editor:swap-line-down": ["Ctrl-ArrowDown"],
+  "editor:delete-paragraph": ["Ctrl-d"],
+  "editor:toggle-bold": ["Ctrl-b"],
+  "editor:toggle-italics": ["Ctrl-i"],
+  "editor:toggle-highlight": ["Ctrl-Shift-h"],
+  "editor:insert-link": ["Ctrl-k"],
+  "editor:open-search": ["Ctrl-f"],
+  "editor:open-search-replace": ["Ctrl-h"]
+};
+
+function buildDynamicEditorKeymap(keymapObj) {
+  const map = { ...DEFAULT_EDITOR_KEYMAP, ...(keymapObj || {}) };
+  const handlers = {
+    "editor:set-heading-1": () => applyHeadingLevel(1),
+    "editor:set-heading-2": () => applyHeadingLevel(2),
+    "editor:set-heading-3": () => applyHeadingLevel(3),
+    "editor:set-heading-4": () => applyHeadingLevel(4),
+    "editor:set-heading-5": () => applyHeadingLevel(5),
+    "editor:set-heading-6": () => applyHeadingLevel(6),
+    "editor:swap-line-up": () => moveSingleLine(-1),
+    "editor:swap-line-down": () => moveSingleLine(1),
+    "editor:delete-paragraph": () => deleteCurrentLine(),
+    "editor:toggle-bold": () => wrapSelection("**", "**"),
+    "editor:toggle-italics": () => wrapSelection("*", "*"),
+    "editor:toggle-highlight": () => wrapSelection("==", "=="),
+    "editor:insert-link": () => wrapSelection("[", "](url)"),
+    "editor:open-search": () => (view ? openSearchPanel(view) : false),
+    "editor:open-search-replace": () => openReplacePanel()
+  };
+
+  const bindings = [];
+  for (const [cmdId, runner] of Object.entries(handlers)) {
+    const keys = Array.isArray(map[cmdId]) ? map[cmdId] : [];
+    for (const keySpec of keys) {
+      if (keySpec && typeof keySpec === "string") {
+        bindings.push({ key: keySpec, run: runner });
+      }
+    }
+  }
+  return keymap.of(bindings);
+}
+
 function initEditor() {
   const parent = document.getElementById("editor-pane");
   const customKeys = keymap.of([
@@ -1467,25 +1519,11 @@ function initEditor() {
     },
     { key: "Enter", run: () => (compVisible ? acceptCompletion() : false) },
     { key: "Tab", run: () => (compVisible ? acceptCompletion() : false) },
-    { key: "Ctrl-1", run: () => applyHeadingLevel(1) },
-    { key: "Ctrl-2", run: () => applyHeadingLevel(2) },
-    { key: "Ctrl-3", run: () => applyHeadingLevel(3) },
-    { key: "Ctrl-4", run: () => applyHeadingLevel(4) },
-    { key: "Ctrl-5", run: () => applyHeadingLevel(5) },
-    { key: "Ctrl-6", run: () => applyHeadingLevel(6) },
-    { key: "Ctrl-ArrowUp", run: () => moveSingleLine(-1) },
-    { key: "Ctrl-ArrowDown", run: () => moveSingleLine(1) },
-    { key: "Ctrl-d", run: () => deleteCurrentLine() },
-    { key: "Ctrl-b", run: () => wrapSelection("**", "**") },
-    { key: "Ctrl-i", run: () => wrapSelection("*", "*") },
-    { key: "Ctrl-k", run: () => wrapSelection("[", "](url)") },
-    { key: "Ctrl-Shift-h", run: () => wrapSelection("==", "==") },
     { key: "Ctrl-=", run: () => setZoomScale(currentZoom + 0.1) },
     { key: "Ctrl--", run: () => setZoomScale(currentZoom - 0.1) },
     { key: "Ctrl-0", run: () => setZoomScale(1.0) },
     { key: "Ctrl-Shift-ArrowUp", run: () => moveOutlinerSubtree(-1) },
     { key: "Ctrl-Shift-ArrowDown", run: () => moveOutlinerSubtree(1) },
-    { key: "Ctrl-h", run: () => openReplacePanel() },
     indentWithTab,
     ...searchKeymap,
     ...defaultKeymap,
@@ -1506,6 +1544,7 @@ function initEditor() {
         flashLineField,
         svgBlockField,
         livePreviewPlugin,
+        hotkeyCompartment.of(buildDynamicEditorKeymap(null)),
         customKeys,
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
@@ -1732,6 +1771,11 @@ window.miniObsidianBridge = {
   },
   setCompletionItems(items) {
     completionItems = items || [];
+  },
+  setHotkeys(keymapObj) {
+    if (view) {
+      view.dispatch({ effects: hotkeyCompartment.reconfigure(buildDynamicEditorKeymap(keymapObj)) });
+    }
   },
   setHeadings(targetTitle, headings) {
     headingCache[targetTitle] = headings || [];

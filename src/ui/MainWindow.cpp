@@ -1954,24 +1954,114 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
 
 void MainWindow::setupShortcuts()
 {
-    auto bind = [this](const QKeySequence& sequence, void (MainWindow::*slot)()) {
-        auto* shortcut = new QShortcut(sequence, this);
-        connect(shortcut, &QShortcut::activated, this, slot);
+    rebuildGlobalShortcuts();
+}
+
+void MainWindow::rebuildGlobalShortcuts()
+{
+    for (QShortcut* sc : m_dynamicShortcuts) {
+        if (sc) {
+            sc->setParent(nullptr);
+            delete sc;
+        }
+    }
+    m_dynamicShortcuts.clear();
+
+    QSet<QString> boundKeys;
+    auto bindCommand = [this, &boundKeys](const QString& cmdId, auto&& actionFn) {
+        const QVector<QKeySequence> seqs = m_hotkeys.sequencesFor(cmdId);
+        for (const QKeySequence& seq : seqs) {
+            const QString portable = seq.toString(QKeySequence::PortableText);
+            if (portable.isEmpty() || boundKeys.contains(portable)) {
+                continue;
+            }
+            boundKeys.insert(portable);
+            auto* shortcut = new QShortcut(seq, this);
+            connect(shortcut, &QShortcut::activated, this, actionFn);
+            m_dynamicShortcuts.push_back(shortcut);
+        }
     };
 
-    bind(QKeySequence(Qt::CTRL | Qt::Key_N), &MainWindow::createNoteInFolderShortcut);
-    bind(QKeySequence(Qt::CTRL | Qt::Key_O), &MainWindow::openQuickSwitcher);
-    bind(QKeySequence(Qt::CTRL | Qt::Key_P), &MainWindow::openCommandPalette);
-    bind(QKeySequence(Qt::CTRL | Qt::Key_W), &MainWindow::closeCurrentTab);
-    bind(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T), &MainWindow::reopenClosedTab);
-    bind(QKeySequence(Qt::CTRL | Qt::Key_Tab), &MainWindow::nextTab);
-    bind(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Tab), &MainWindow::prevTab);
-    bind(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F), &MainWindow::focusGlobalSearch);
-    bind(QKeySequence(Qt::CTRL | Qt::Key_M), &MainWindow::moveCurrentNote);
-    bind(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_B), &MainWindow::toggleTheme);
-    bind(QKeySequence(Qt::CTRL | Qt::Key_S), &MainWindow::saveCurrentNote);
-    bind(QKeySequence(Qt::CTRL | Qt::Key_BracketLeft), &MainWindow::goBack);
-    bind(QKeySequence(Qt::CTRL | Qt::Key_BracketRight), &MainWindow::goForward);
+    bindCommand(QStringLiteral("file-explorer:new-file"), [this]() { createNoteInFolderShortcut(); });
+    bindCommand(QStringLiteral("file-explorer:move-file"), [this]() { moveCurrentNote(); });
+    bindCommand(QStringLiteral("app:delete-file"), [this]() { deleteCurrentNote(); });
+    bindCommand(QStringLiteral("switcher:open"), [this]() { openQuickSwitcher(); });
+    bindCommand(QStringLiteral("command-palette:open"), [this]() { openCommandPalette(); });
+    bindCommand(QStringLiteral("global-search:open"), [this]() { focusGlobalSearch(); });
+    bindCommand(QStringLiteral("workspace:close"), [this]() { closeCurrentTab(); });
+    bindCommand(QStringLiteral("workspace:undo-close-pane"), [this]() { reopenClosedTab(); });
+    bindCommand(QStringLiteral("workspace:next-tab"), [this]() { nextTab(); });
+    bindCommand(QStringLiteral("workspace:previous-tab"), [this]() { prevTab(); });
+    for (int i = 1; i <= 8; ++i) {
+        bindCommand(QStringLiteral("workspace:goto-tab-%1").arg(i), [this, i]() { gotoTabIndex(i - 1); });
+    }
+    bindCommand(QStringLiteral("workspace:goto-last-tab"), [this]() { gotoTabIndex(-1); });
+    bindCommand(QStringLiteral("workspace:split-vertical"), [this]() { splitCurrentTabRight(); });
+    bindCommand(QStringLiteral("workspace:split-horizontal"), [this]() {
+        if (QTabWidget* tabs = activeTabs()) {
+            moveTabToPane(tabs, tabs->currentIndex(), Qt::Vertical);
+        }
+    });
+    bindCommand(QStringLiteral("workspace:toggle-pin"), [this]() { togglePinCurrentTab(); });
+    bindCommand(QStringLiteral("app:go-back"), [this]() { goBack(); });
+    bindCommand(QStringLiteral("app:go-forward"), [this]() { goForward(); });
+    bindCommand(QStringLiteral("theme:toggle-light-dark"), [this]() { toggleTheme(); });
+    bindCommand(QStringLiteral("editor:save-file"), [this]() { saveCurrentNote(); });
+    bindCommand(QStringLiteral("markdown:toggle-preview"), [this]() {
+        if (NoteTab* tab = currentNoteTab()) {
+            tab->togglePreviewEditMode();
+        }
+    });
+    bindCommand(QStringLiteral("graph:open"), [this]() { showGraphTab(); });
+    bindCommand(QStringLiteral("daily-notes"), [this]() { openDailyNote(); });
+    bindCommand(QStringLiteral("periodic-notes:open-daily-note"), [this]() { openDailyNote(); });
+    bindCommand(QStringLiteral("periodic-notes:open-weekly-note"),
+                [this]() { openPeriodicNote(QStringLiteral("weekly")); });
+    bindCommand(QStringLiteral("periodic-notes:open-monthly-note"),
+                [this]() { openPeriodicNote(QStringLiteral("monthly")); });
+    bindCommand(QStringLiteral("periodic-notes:open-yearly-note"),
+                [this]() { openPeriodicNote(QStringLiteral("yearly")); });
+    bindCommand(QStringLiteral("random-note"), [this]() { openRandomNote(); });
+    bindCommand(QStringLiteral("bookmarks:toggle-bookmark"), [this]() {
+        if (!m_activeRelPath.isEmpty()) {
+            toggleBookmarkForNote(m_activeRelPath);
+        }
+    });
+}
+
+void MainWindow::reloadHotkeysFromVault()
+{
+    m_hotkeys.loadFromVault(m_vaultRoot);
+    rebuildGlobalShortcuts();
+    for (QTabWidget* tabs : {m_centerTabs, m_secondaryTabs}) {
+        if (!tabs) {
+            continue;
+        }
+        for (int i = 0; i < tabs->count(); ++i) {
+            if (auto* tab = qobject_cast<NoteTab*>(tabs->widget(i))) {
+                tab->setHotkeys(m_hotkeys);
+            }
+        }
+    }
+}
+
+void MainWindow::deleteCurrentNote()
+{
+    if (!m_activeRelPath.isEmpty()) {
+        deleteNoteAt(m_activeRelPath);
+    }
+}
+
+void MainWindow::gotoTabIndex(int index)
+{
+    QTabWidget* tabs = activeTabs();
+    if (!tabs || tabs->count() == 0) {
+        return;
+    }
+    const int target = (index < 0) ? (tabs->count() - 1) : index;
+    if (target >= 0 && target < tabs->count()) {
+        tabs->setCurrentIndex(target);
+    }
 }
 
 void MainWindow::closeEvent(QCloseEvent* event)
@@ -3687,31 +3777,43 @@ void MainWindow::openCommandPalette()
     };
 
     const QVector<CmdEntry> commands = {
-        {QStringLiteral("新建笔记"), QStringLiteral("Ctrl+N"), [this]() { createNoteInFolderShortcut(); }},
-        {QStringLiteral("打开 / 创建今日日记"), QString(), [this]() { openDailyNote(); }},
-        {QStringLiteral("打开 / 创建本周周记"), QString(), [this]() { openPeriodicNote(QStringLiteral("weekly")); }},
-        {QStringLiteral("打开 / 创建本月月记"), QString(), [this]() { openPeriodicNote(QStringLiteral("monthly")); }},
-        {QStringLiteral("打开 / 创建本年年记"), QString(), [this]() { openPeriodicNote(QStringLiteral("yearly")); }},
-        {QStringLiteral("打开随机笔记"), QString(), [this]() { openRandomNote(); }},
-        {QStringLiteral("加入 / 取消当前笔记书签"), QString(), [this]() {
+        {QStringLiteral("新建笔记"), m_hotkeys.displayShortcut(QStringLiteral("file-explorer:new-file")),
+         [this]() { createNoteInFolderShortcut(); }},
+        {QStringLiteral("打开 / 创建今日日记"), m_hotkeys.displayShortcut(QStringLiteral("periodic-notes:open-daily-note")),
+         [this]() { openDailyNote(); }},
+        {QStringLiteral("打开 / 创建本周周记"), m_hotkeys.displayShortcut(QStringLiteral("periodic-notes:open-weekly-note")),
+         [this]() { openPeriodicNote(QStringLiteral("weekly")); }},
+        {QStringLiteral("打开 / 创建本月月记"), m_hotkeys.displayShortcut(QStringLiteral("periodic-notes:open-monthly-note")),
+         [this]() { openPeriodicNote(QStringLiteral("monthly")); }},
+        {QStringLiteral("打开 / 创建本年年记"), m_hotkeys.displayShortcut(QStringLiteral("periodic-notes:open-yearly-note")),
+         [this]() { openPeriodicNote(QStringLiteral("yearly")); }},
+        {QStringLiteral("打开随机笔记"), m_hotkeys.displayShortcut(QStringLiteral("random-note")),
+         [this]() { openRandomNote(); }},
+        {QStringLiteral("加入 / 取消当前笔记书签"), m_hotkeys.displayShortcut(QStringLiteral("bookmarks:toggle-bookmark")),
+         [this]() {
              if (!m_activeRelPath.isEmpty()) {
                  toggleBookmarkForNote(m_activeRelPath);
              }
          }},
-        {QStringLiteral("快速切换笔记"), QStringLiteral("Ctrl+O"), [this]() { openQuickSwitcher(); }},
-        {QStringLiteral("全局搜索"), QStringLiteral("Ctrl+Shift+F"), [this]() { focusGlobalSearch(); }},
-        {QStringLiteral("切换阅读 / 实时编辑模式"), QStringLiteral("Ctrl+E"), [this]() {
+        {QStringLiteral("快速切换笔记"), m_hotkeys.displayShortcut(QStringLiteral("switcher:open")),
+         [this]() { openQuickSwitcher(); }},
+        {QStringLiteral("全局搜索"), m_hotkeys.displayShortcut(QStringLiteral("global-search:open")),
+         [this]() { focusGlobalSearch(); }},
+        {QStringLiteral("切换阅读 / 实时编辑模式"), m_hotkeys.displayShortcut(QStringLiteral("markdown:toggle-preview")),
+         [this]() {
              if (NoteTab* tab = currentNoteTab()) {
                  tab->togglePreviewEditMode();
              }
          }},
         {QStringLiteral("切换分栏对照视图"), QString(), [this]() { toggleSplitModeForCurrentNote(); }},
-        {QStringLiteral("页内查找"), QStringLiteral("Ctrl+F"), [this]() {
+        {QStringLiteral("页内查找"), m_hotkeys.displayShortcut(QStringLiteral("editor:open-search")),
+         [this]() {
              if (NoteTab* tab = currentNoteTab()) {
                  tab->showPageFind();
              }
          }},
-        {QStringLiteral("页内查找与替换"), QStringLiteral("Ctrl+H"), [this]() {
+        {QStringLiteral("页内查找与替换"), m_hotkeys.displayShortcut(QStringLiteral("editor:open-search-replace")),
+         [this]() {
              if (NoteTab* tab = currentNoteTab()) {
                  tab->showPageReplace();
              }
@@ -3721,8 +3823,12 @@ void MainWindow::openCommandPalette()
                  renameNoteAt(m_activeRelPath);
              }
          }},
-        {QStringLiteral("移动当前笔记到文件夹…"), QStringLiteral("Ctrl+M"), [this]() { moveCurrentNote(); }},
-        {QStringLiteral("打开全局知识图谱"), QString(), [this]() { showGraphTab(); }},
+        {QStringLiteral("移动当前笔记到文件夹…"), m_hotkeys.displayShortcut(QStringLiteral("file-explorer:move-file")),
+         [this]() { moveCurrentNote(); }},
+        {QStringLiteral("删除当前笔记"), m_hotkeys.displayShortcut(QStringLiteral("app:delete-file")),
+         [this]() { deleteCurrentNote(); }},
+        {QStringLiteral("打开全局知识图谱"), m_hotkeys.displayShortcut(QStringLiteral("graph:open")),
+         [this]() { showGraphTab(); }},
         {QStringLiteral("打开当前笔记局部图谱"), QString(), [this]() {
              if (!m_activeRelPath.isEmpty()) {
                  showGraphTab();
@@ -3732,28 +3838,36 @@ void MainWindow::openCommandPalette()
                  }
              }
          }},
-        {QStringLiteral("关闭当前标签页"), QStringLiteral("Ctrl+W"), [this]() { closeCurrentTab(); }},
-        {QStringLiteral("向右分屏当前标签页"), QString(), [this]() {
+        {QStringLiteral("关闭当前标签页"), m_hotkeys.displayShortcut(QStringLiteral("workspace:close")),
+         [this]() { closeCurrentTab(); }},
+        {QStringLiteral("向右分屏当前标签页"), m_hotkeys.displayShortcut(QStringLiteral("workspace:split-vertical")),
+         [this]() {
              if (QTabWidget* tabs = activeTabs()) {
                  moveTabToPane(tabs, tabs->currentIndex(), Qt::Horizontal);
              }
          }},
-        {QStringLiteral("向下分屏当前标签页"), QString(), [this]() {
+        {QStringLiteral("向下分屏当前标签页"), m_hotkeys.displayShortcut(QStringLiteral("workspace:split-horizontal")),
+         [this]() {
              if (QTabWidget* tabs = activeTabs()) {
                  moveTabToPane(tabs, tabs->currentIndex(), Qt::Vertical);
              }
          }},
-        {QStringLiteral("固定 / 取消固定当前标签页"), QString(), [this]() {
+        {QStringLiteral("固定 / 取消固定当前标签页"), m_hotkeys.displayShortcut(QStringLiteral("workspace:toggle-pin")),
+         [this]() {
              if (QTabWidget* tabs = activeTabs()) {
                  togglePinTab(tabs, tabs->currentIndex());
              }
          }},
         {QStringLiteral("在文件树中定位当前笔记"), QString(), [this]() { revealActiveNoteInTree(); }},
         {QStringLiteral("新建文件夹…"), QString(), [this]() { createFolderIn(QString()); }},
-        {QStringLiteral("恢复刚关闭的标签页"), QStringLiteral("Ctrl+Shift+T"), [this]() { reopenClosedTab(); }},
-        {QStringLiteral("下一个标签页"), QStringLiteral("Ctrl+Tab"), [this]() { nextTab(); }},
-        {QStringLiteral("上一个标签页"), QStringLiteral("Ctrl+Shift+Tab"), [this]() { prevTab(); }},
-        {QStringLiteral("切换明 / 暗色主题"), QStringLiteral("Ctrl+Shift+B"), [this]() { toggleTheme(); }},
+        {QStringLiteral("恢复刚关闭的标签页"), m_hotkeys.displayShortcut(QStringLiteral("workspace:undo-close-pane")),
+         [this]() { reopenClosedTab(); }},
+        {QStringLiteral("下一个标签页"), m_hotkeys.displayShortcut(QStringLiteral("workspace:next-tab")),
+         [this]() { nextTab(); }},
+        {QStringLiteral("上一个标签页"), m_hotkeys.displayShortcut(QStringLiteral("workspace:previous-tab")),
+         [this]() { prevTab(); }},
+        {QStringLiteral("切换明 / 暗色主题"), m_hotkeys.displayShortcut(QStringLiteral("theme:toggle-light-dark")),
+         [this]() { toggleTheme(); }},
         {QStringLiteral("选择或导入主题…"), QString(), [this]() { openThemeMenu(); }},
         {QStringLiteral("打开 Claudian 面板"), QString(), [this]() {
              if (m_rightPanel) {
@@ -4063,6 +4177,7 @@ void MainWindow::setVaultPath(const QString& vaultRootPath)
     setWindowTitle(QStringLiteral("%1 — MiniObsidian").arg(name));
     loadObsidianThemeFonts(vaultRootPath);
     loadBookmarksFromVault();
+    reloadHotkeysFromVault();
     if (m_graphView) {
         m_graphView->setVaultRoot(vaultRootPath);
     }
@@ -4390,6 +4505,7 @@ void MainWindow::openNoteTab(const NoteDocument& doc, const QString& previewMark
     auto* tab = new NoteTab(doc, previewMarkdown, targetTabs);
     tab->setVaultRoot(m_vaultRoot);
     tab->setTheme(m_colors);
+    tab->setHotkeys(m_hotkeys);
     syncTabCompletion(tab);
 
     connect(tab, &NoteTab::saveRequested, this, &MainWindow::noteSaveRequested);

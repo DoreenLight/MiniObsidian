@@ -172,26 +172,24 @@ void NoteEditor::keyPressEvent(QKeyEvent* event)
         }
     }
 
-    if (event->modifiers() == Qt::ControlModifier) {
-        switch (event->key()) {
-        case Qt::Key_1:
-        case Qt::Key_2:
-        case Qt::Key_3:
-        case Qt::Key_4:
-        case Qt::Key_5:
-        case Qt::Key_6:
-            applyHeadingLevel(event->key() - Qt::Key_0);
-            event->accept();
-            return;
-        case Qt::Key_B:
+    const QString editorCmd = m_hotkeys.matchEditorCommand(event);
+    if (!editorCmd.isEmpty()) {
+        if (editorCmd.startsWith(QStringLiteral("editor:set-heading-"))) {
+            const int lvl = editorCmd.mid(19).toInt();
+            if (lvl >= 1 && lvl <= 6) {
+                applyHeadingLevel(lvl);
+                event->accept();
+                return;
+            }
+        } else if (editorCmd == QLatin1String("editor:toggle-bold")) {
             wrapSelection(QStringLiteral("**"), QStringLiteral("**"));
             event->accept();
             return;
-        case Qt::Key_I:
+        } else if (editorCmd == QLatin1String("editor:toggle-italics")) {
             wrapSelection(QStringLiteral("*"), QStringLiteral("*"));
             event->accept();
             return;
-        case Qt::Key_K: {
+        } else if (editorCmd == QLatin1String("editor:insert-link")) {
             QTextCursor cursor = textCursor();
             if (cursor.hasSelection()) {
                 const QString sel = cursor.selectedText();
@@ -208,29 +206,23 @@ void NoteEditor::keyPressEvent(QKeyEvent* event)
             }
             event->accept();
             return;
-        }
-        case Qt::Key_Up:
+        } else if (editorCmd == QLatin1String("editor:swap-line-up")) {
             moveCurrentLine(-1);
             event->accept();
             return;
-        case Qt::Key_Down:
+        } else if (editorCmd == QLatin1String("editor:swap-line-down")) {
             moveCurrentLine(1);
             event->accept();
             return;
-        case Qt::Key_D:
+        } else if (editorCmd == QLatin1String("editor:delete-paragraph")) {
             deleteCurrentLine();
             event->accept();
             return;
-        default:
-            break;
+        } else if (editorCmd == QLatin1String("editor:toggle-highlight")) {
+            wrapSelection(QStringLiteral("=="), QStringLiteral("=="));
+            event->accept();
+            return;
         }
-    }
-
-    if (event->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier)
-        && event->key() == Qt::Key_H) {
-        wrapSelection(QStringLiteral("=="), QStringLiteral("=="));
-        event->accept();
-        return;
     }
 
     if (!m_composing && (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)
@@ -828,9 +820,19 @@ NoteTab::NoteTab(const NoteDocument& doc, const QString& previewMarkdown, QWidge
             m_syncingScroll = false;
         });
     }
+}
 
-    auto* toggleShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_E), this);
-    connect(toggleShortcut, &QShortcut::activated, this, &NoteTab::togglePreviewEditMode);
+void NoteTab::setHotkeys(const HotkeyManager& hotkeys)
+{
+    m_hotkeys = hotkeys;
+    if (m_editor) {
+        m_editor->setHotkeys(hotkeys);
+    }
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+    if (m_webEditor) {
+        m_webEditor->setHotkeys(hotkeys.toWebEditorKeymap());
+    }
+#endif
 }
 
 NoteTab::~NoteTab()
@@ -2145,11 +2147,12 @@ bool NoteTab::handleEditorKey(QKeyEvent* event)
             break;
         }
     }
-    if (event->modifiers() == Qt::ControlModifier && event->key() == Qt::Key_F) {
+    const QString cmd = m_hotkeys.matchEditorCommand(event);
+    if (cmd == QLatin1String("editor:open-search")) {
         showPageFind();
         return true;
     }
-    if (event->modifiers() == Qt::ControlModifier && event->key() == Qt::Key_H) {
+    if (cmd == QLatin1String("editor:open-search-replace")) {
         showPageReplace();
         return true;
     }

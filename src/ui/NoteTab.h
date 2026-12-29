@@ -1,6 +1,7 @@
 #pragma once
 
 #include "contracts/VaultModels.h"
+#include "ui/HotkeyManager.h"
 #include "ui/Theme.h"
 
 #include <QPlainTextEdit>
@@ -57,6 +58,7 @@ public:
     void setKeyHandler(KeyHandler handler) { m_keyHandler = std::move(handler); }
     void setWikilinkHandler(WikilinkHandler handler) { m_wikilinkHandler = std::move(handler); }
     void setPasteImageHandler(PasteImageHandler handler) { m_pasteImageHandler = std::move(handler); }
+    void setHotkeys(const HotkeyManager& hotkeys) { m_hotkeys = hotkeys; }
     void setEditorMargins(int left, int top, int right, int bottom)
     {
         setViewportMargins(left, top, right, bottom);
@@ -83,6 +85,7 @@ private:
     KeyHandler m_keyHandler;
     WikilinkHandler m_wikilinkHandler;
     PasteImageHandler m_pasteImageHandler;
+    HotkeyManager m_hotkeys;
     bool m_composing = false;
 };
 
@@ -106,6 +109,7 @@ public:
     void hideExternalBanner();
     void setVaultRoot(const QString& vaultRoot);
     void setTheme(const ThemeColors& colors);
+    void setHotkeys(const HotkeyManager& hotkeys);
     void goToLine(int lineNumber, const QString& highlightTerm = QString());
     QVector<OutlineEntry> outline() const;
 
@@ -271,6 +275,7 @@ private:
     QTimer* m_liveTimer = nullptr;
     QTimer* m_webSyncTimer = nullptr;
     QString m_pendingWebText;
+    HotkeyManager m_hotkeys;
 
     // Collapsible YAML properties panel
     QWidget* m_propsContainer = nullptr;

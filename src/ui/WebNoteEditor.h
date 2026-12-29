@@ -4,6 +4,7 @@
 
 #include <QImage>
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QPoint>
 #include <QSet>
 #include <QString>
@@ -44,6 +45,7 @@ public:
     void setCompletionItems(const QJsonArray& items);
     void setHeadings(const QString& targetTitle, const QStringList& headings);
     void setEmbedContent(const QString& key, const QString& markdown);
+    void setHotkeys(const QJsonObject& keymap);
     void insertText(const QString& text);
     void openFind();
     void openReplace();
@@ -82,6 +84,7 @@ private:
     double m_zoom = 1.0;
     QSet<QString> m_knownTitles;
     QJsonArray m_completionItems;
+    QJsonObject m_hotkeysJson;
 };
 
 } // namespace miniobsidian

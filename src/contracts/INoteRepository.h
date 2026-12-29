@@ -3,6 +3,7 @@
 #include "contracts/VaultModels.h"
 
 #include <QHash>
+#include <QPair>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -71,6 +72,31 @@ public:
     // Full-text search (FTS5 trigram + short-query LIKE fallback)
     virtual QVector<SearchHit> searchNotes(const QString& query,
                                            const QString& tagFilter = {}) const = 0;
+
+    // --- [v2.0] Non-pure virtual extensions with backward-compatible fallbacks ---
+
+    // Advanced search: multi-term AND, -exclude, operators, BM25 title boost, per-line matches
+    virtual QVector<SearchHit> searchNotesAdvanced(const SearchQuerySpec& spec) const
+    {
+        const QString tag = spec.tagFilters.isEmpty() ? QString() : spec.tagFilters.first();
+        return searchNotes(spec.rawQuery, tag);
+    }
+
+    // Find prose mentions of this note's title or YAML aliases that are not yet [[wikilinked]]
+    virtual QVector<UnlinkedMention> findUnlinkedMentions(const QString& relPath,
+                                                          int maxResults = 50) const
+    {
+        Q_UNUSED(relPath);
+        Q_UNUSED(maxResults);
+        return {};
+    }
+
+    // Return (0-based lineNumber, headingText) pairs for [[note#heading]] completion & jump
+    virtual QVector<QPair<int, QString>> getNoteHeadings(const QString& relPath) const
+    {
+        Q_UNUSED(relPath);
+        return {};
+    }
 };
 
 } // namespace miniobsidian

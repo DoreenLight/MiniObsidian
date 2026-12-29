@@ -5,10 +5,25 @@
 
 namespace miniobsidian {
 
+void registerContractMetaTypes()
+{
+    static const bool registered = []() {
+        qRegisterMetaType<miniobsidian::AiFileAction>("miniobsidian::AiFileAction");
+        qRegisterMetaType<miniobsidian::GraphData>("miniobsidian::GraphData");
+        qRegisterMetaType<miniobsidian::GraphFilterOptions>("miniobsidian::GraphFilterOptions");
+        qRegisterMetaType<miniobsidian::HoverPreviewData>("miniobsidian::HoverPreviewData");
+        qRegisterMetaType<miniobsidian::SearchHit>("miniobsidian::SearchHit");
+        qRegisterMetaType<miniobsidian::SearchQuerySpec>("miniobsidian::SearchQuerySpec");
+        qRegisterMetaType<miniobsidian::UnlinkedMention>("miniobsidian::UnlinkedMention");
+        return true;
+    }();
+    Q_UNUSED(registered);
+}
+
 IAiBackend::IAiBackend(QObject* parent)
     : QObject(parent)
 {
-    qRegisterMetaType<miniobsidian::AiFileAction>("miniobsidian::AiFileAction");
+    registerContractMetaTypes();
 }
 
 } // namespace miniobsidian

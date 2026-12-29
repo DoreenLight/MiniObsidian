@@ -1,0 +1,47 @@
+#pragma once
+
+#include "contracts/IAiBackend.h"
+#include "contracts/IKnowledgeEngine.h"
+
+#include <QByteArray>
+#include <QNetworkAccessManager>
+#include <QPointer>
+#include <QUrl>
+
+class QNetworkReply;
+
+namespace miniobsidian {
+
+// OpenAI-compatible HTTP SSE streaming backend for Claudian.
+class HttpApiAiBackend final : public IAiBackend {
+    Q_OBJECT
+public:
+    explicit HttpApiAiBackend(const IKnowledgeEngine* engine = nullptr,
+                              QObject* parent = nullptr);
+    ~HttpApiAiBackend() override;
+
+    AiBackendType backendType() const override;
+    void sendRequest(const AiRequest& request, const AiConfig& config) override;
+    void cancel() override;
+
+    static QUrl buildEndpointUrl(const QString& baseUrl);
+    static QString parseSseLine(const QByteArray& rawLine, bool* isDone = nullptr);
+    static QString parseNonStreamResponse(const QByteArray& body);
+
+private slots:
+    void onReadyRead();
+    void onReplyFinished();
+
+private:
+    void consumeSseBuffer(bool flushRemainder);
+
+    const IKnowledgeEngine* m_engine = nullptr;
+    QNetworkAccessManager m_nam;
+    QPointer<QNetworkReply> m_reply;
+    QByteArray m_sseBuffer;
+    QString m_accumulatedText;
+    bool m_cancelled = false;
+    bool m_seenDone = false;
+};
+
+} // namespace miniobsidian

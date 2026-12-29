@@ -29,8 +29,9 @@ public:
     ~AppController() override = default;
 
     void setAiBackend(std::unique_ptr<IAiBackend> backend);
-    void setAiConfig(const AiConfig& config);
+    void setAiConfig(const AiConfig& config, bool persist = false);
     AiConfig aiConfig() const;
+    void cancelAiRequest();
 
     void setSaveDebounceMs(int ms);
     void setSearchDebounceMs(int ms);
@@ -53,6 +54,7 @@ signals:
     void noteSaved(const QString& relPath);
     void externalConflictDetected(const QString& relPath);
     void externalAutoReloaded(const QString& relPath);
+    void aiActionsReady(const QVector<miniobsidian::AiFileAction>& actions);
     void errorOccurred(const QString& message);
 
 private slots:
@@ -80,7 +82,8 @@ private:
     };
 
     void connectWindowSignals();
-    void connectAiBackendSignals();
+    void connectAiBackendSignals(IAiBackend* backend);
+    IAiBackend* activeAiBackend() const;
     bool saveNoteImmediate(const QString& relPath, const QString& content);
     void openAndRenderNote(const QString& relPath);
     void refreshVaultViews();
@@ -88,7 +91,9 @@ private:
 
     std::unique_ptr<INoteRepository> m_repo;
     std::unique_ptr<IKnowledgeEngine> m_engine;
-    std::unique_ptr<IAiBackend> m_aiBackend;
+    std::unique_ptr<IAiBackend> m_httpBackend;
+    std::unique_ptr<IAiBackend> m_cliBackend;
+    std::unique_ptr<IAiBackend> m_customBackend;
     MainWindow* m_window = nullptr;
 
     AiConfig m_aiConfig;

@@ -1,5 +1,7 @@
+#include "app/AiConfigStore.h"
 #include "app/AppController.h"
-#include "app/StubAiBackend.h"
+#include "app/HttpApiAiBackend.h"
+#include "app/LocalCliAiBackend.h"
 #include "ui/MainWindow.h"
 
 #include <QDir>
@@ -38,8 +40,10 @@ AppController::AppController(std::unique_ptr<INoteRepository> repo,
     : QObject(parent)
     , m_repo(std::move(repo))
     , m_engine(std::move(engine))
-    , m_aiBackend(std::make_unique<StubAiBackend>(this))
+    , m_httpBackend(std::make_unique<HttpApiAiBackend>(m_engine.get(), this))
+    , m_cliBackend(std::make_unique<LocalCliAiBackend>(this))
     , m_window(window)
+    , m_aiConfig(AiConfigStore::load())
 {
     m_saveDebounceTimer.setSingleShot(true);
     m_saveDebounceTimer.setInterval(m_saveDebounceMs);
@@ -52,7 +56,8 @@ AppController::AppController(std::unique_ptr<INoteRepository> repo,
             this, &AppController::executePendingSearch);
 
     connectWindowSignals();
-    connectAiBackendSignals();
+    connectAiBackendSignals(m_httpBackend.get());
+    connectAiBackendSignals(m_cliBackend.get());
 }
 
 void AppController::connectWindowSignals()
@@ -87,27 +92,27 @@ void AppController::connectWindowSignals()
             this, &AppController::onAiActionApplyRequested);
 }
 
-void AppController::connectAiBackendSignals()
+void AppController::connectAiBackendSignals(IAiBackend* backend)
 {
-    if (!m_aiBackend) {
+    if (!backend) {
         return;
     }
 
-    connect(m_aiBackend.get(), &IAiBackend::chunkReceived,
+    connect(backend, &IAiBackend::chunkReceived,
             this, [this](const QString& delta) {
                 if (m_window) {
                     m_window->appendAiChunk(delta);
                 }
             });
 
-    connect(m_aiBackend.get(), &IAiBackend::statusChanged,
+    connect(backend, &IAiBackend::statusChanged,
             this, [this](const QString& status) {
                 if (m_window) {
                     m_window->setAiStatus(status);
                 }
             });
 
-    connect(m_aiBackend.get(), &IAiBackend::errorOccurred,
+    connect(backend, &IAiBackend::errorOccurred,
             this, [this](const QString& err) {
                 if (m_window) {
                     m_window->setAiStatus(err);
@@ -115,40 +120,67 @@ void AppController::connectAiBackendSignals()
                 emit errorOccurred(err);
             });
 
-    connect(m_aiBackend.get(), &IAiBackend::finished,
-            this, [this](const QString& fullText) {
-                if (m_engine && m_aiConfig.autoApply) {
+    connect(backend, &IAiBackend::finished,
+            this, [this, backend](const QString& fullText) {
+                if (m_engine) {
                     const QVector<AiFileAction> actions = m_engine->parseAiFileActions(fullText);
-                    for (const AiFileAction& action : actions) {
-                        onAiActionApplyRequested(action);
+                    if (!actions.isEmpty()) {
+                        emit aiActionsReady(actions);
+                        if (m_aiConfig.autoApply) {
+                            for (const AiFileAction& action : actions) {
+                                onAiActionApplyRequested(action);
+                            }
+                        }
                     }
                 }
-                if (m_aiBackend && m_aiBackend->backendType() == AiBackendType::LocalCli) {
+                if (backend->backendType() == AiBackendType::LocalCli) {
                     syncVaultFromDisk(true);
                 }
             });
 }
 
-void AppController::setAiBackend(std::unique_ptr<IAiBackend> backend)
+IAiBackend* AppController::activeAiBackend() const
 {
-    if (m_aiBackend) {
-        m_aiBackend->disconnect(this);
+    if (m_customBackend) {
+        return m_customBackend.get();
     }
-    m_aiBackend = std::move(backend);
-    if (m_aiBackend && m_aiBackend->parent() == nullptr) {
-        m_aiBackend->setParent(this);
-    }
-    connectAiBackendSignals();
+    return (m_aiConfig.backendType == AiBackendType::LocalCli)
+        ? m_cliBackend.get()
+        : m_httpBackend.get();
 }
 
-void AppController::setAiConfig(const AiConfig& config)
+void AppController::setAiBackend(std::unique_ptr<IAiBackend> backend)
+{
+    if (m_customBackend) {
+        m_customBackend->disconnect(this);
+    }
+    m_customBackend = std::move(backend);
+    if (m_customBackend) {
+        if (m_customBackend->parent() == nullptr) {
+            m_customBackend->setParent(this);
+        }
+        connectAiBackendSignals(m_customBackend.get());
+    }
+}
+
+void AppController::setAiConfig(const AiConfig& config, bool persist)
 {
     m_aiConfig = config;
+    if (persist) {
+        AiConfigStore::save(config);
+    }
 }
 
 AiConfig AppController::aiConfig() const
 {
     return m_aiConfig;
+}
+
+void AppController::cancelAiRequest()
+{
+    if (IAiBackend* backend = activeAiBackend()) {
+        backend->cancel();
+    }
 }
 
 void AppController::setSaveDebounceMs(int ms)
@@ -634,7 +666,8 @@ void AppController::onReloadExternalRequested(const QString& relPath)
 
 void AppController::onAiSendRequested(const QString& prompt, bool includeLinkedNotes)
 {
-    if (!m_repo || !m_repo->isOpen() || !m_aiBackend) {
+    IAiBackend* backend = activeAiBackend();
+    if (!m_repo || !m_repo->isOpen() || !backend) {
         return;
     }
 
@@ -680,7 +713,7 @@ void AppController::onAiSendRequested(const QString& prompt, bool includeLinkedN
         }
     }
 
-    m_aiBackend->sendRequest(request, m_aiConfig);
+    backend->sendRequest(request, m_aiConfig);
 }
 
 void AppController::onAiActionApplyRequested(const AiFileAction& action)

@@ -1,4 +1,7 @@
+#include "app/AiConfigStore.h"
 #include "app/AppController.h"
+#include "app/HttpApiAiBackend.h"
+#include "app/LocalCliAiBackend.h"
 #include "contracts/IAiBackend.h"
 #include "core/DefaultKnowledgeEngine.h"
 #include "data/SqliteNoteRepository.h"
@@ -10,6 +13,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
+#include <QSettings>
 #include <QSignalSpy>
 #include <QSqlDatabase>
 #include <QSqlError>
@@ -516,6 +520,120 @@ private slots:
         QVERIFY(!rawRepo->getNotesByTag(tagStats.first().tagName).isEmpty());
 
         QCOMPARE(errorSpy.count(), 0);
+    }
+
+    void testHttpApiBackendHelpersAndConfigStore()
+    {
+        QCOMPARE(miniobsidian::HttpApiAiBackend::buildEndpointUrl(QStringLiteral("https://api.deepseek.com/v1")),
+                 QUrl(QStringLiteral("https://api.deepseek.com/v1/chat/completions")));
+        QCOMPARE(miniobsidian::HttpApiAiBackend::buildEndpointUrl(QStringLiteral("https://api.deepseek.com/v1/")),
+                 QUrl(QStringLiteral("https://api.deepseek.com/v1/chat/completions")));
+        QCOMPARE(miniobsidian::HttpApiAiBackend::buildEndpointUrl(QStringLiteral("https://host/v1/chat/completions")),
+                 QUrl(QStringLiteral("https://host/v1/chat/completions")));
+
+        bool done = false;
+        QCOMPARE(miniobsidian::HttpApiAiBackend::parseSseLine(
+                     QByteArray("data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}"), &done),
+                 QStringLiteral("你好"));
+        QVERIFY(!done);
+
+        QCOMPARE(miniobsidian::HttpApiAiBackend::parseSseLine(QByteArray("data: [DONE]"), &done),
+                 QString());
+        QVERIFY(done);
+
+        QCOMPARE(miniobsidian::HttpApiAiBackend::parseNonStreamResponse(
+                     QByteArray("{\"choices\":[{\"message\":{\"content\":\"非流式回复\"}}]}")),
+                 QStringLiteral("非流式回复"));
+
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        QSettings testSettings(tempDir.filePath(QStringLiteral("ai.ini")), QSettings::IniFormat);
+        miniobsidian::AiConfig cfg;
+        cfg.backendType = miniobsidian::AiBackendType::LocalCli;
+        cfg.apiBaseUrl = QStringLiteral("https://example.com/v1");
+        cfg.apiKey = QStringLiteral("sk-test-123");
+        cfg.apiModel = QStringLiteral("deepseek-chat");
+        cfg.cliExecutable = QStringLiteral("codex");
+        cfg.cliArgsTemplate = QStringLiteral("exec {prompt}");
+        cfg.autoApply = true;
+        miniobsidian::AiConfigStore::save(testSettings, cfg);
+
+        const miniobsidian::AiConfig loaded = miniobsidian::AiConfigStore::load(testSettings);
+        QCOMPARE(loaded.backendType, miniobsidian::AiBackendType::LocalCli);
+        QCOMPARE(loaded.apiBaseUrl, cfg.apiBaseUrl);
+        QCOMPARE(loaded.apiKey, cfg.apiKey);
+        QCOMPARE(loaded.apiModel, cfg.apiModel);
+        QCOMPARE(loaded.cliExecutable, cfg.cliExecutable);
+        QCOMPARE(loaded.cliArgsTemplate, cfg.cliArgsTemplate);
+        QCOMPARE(loaded.autoApply, true);
+    }
+
+    void testLocalCliBackendAndLiveVaultRefresh()
+    {
+        // 1. Launch spec wrapping checks (.cmd, .ps1, .exe)
+        miniobsidian::AiConfig cmdCfg;
+        cmdCfg.cliExecutable = QStringLiteral("C:/tools/agent.cmd");
+        cmdCfg.cliArgsTemplate = QStringLiteral("exec {prompt}");
+        const auto cmdSpec = miniobsidian::LocalCliAiBackend::buildLaunchSpec(cmdCfg, QStringLiteral("分析双链"));
+        QCOMPARE(cmdSpec.program, QStringLiteral("cmd.exe"));
+        QCOMPARE(cmdSpec.arguments, QStringList({QStringLiteral("/c"), QStringLiteral("C:/tools/agent.cmd"), QStringLiteral("exec"), QStringLiteral("分析双链")}));
+
+        miniobsidian::AiConfig exeCfg;
+        exeCfg.cliExecutable = QStringLiteral("C:/tools/claude.exe");
+        exeCfg.cliArgsTemplate = QStringLiteral("-p {prompt}");
+        const auto exeSpec = miniobsidian::LocalCliAiBackend::buildLaunchSpec(exeCfg, QStringLiteral("总结笔记"));
+        QCOMPARE(exeSpec.program, QStringLiteral("C:/tools/claude.exe"));
+        QCOMPARE(exeSpec.arguments, QStringList({QStringLiteral("-p"), QStringLiteral("总结笔记")}));
+
+        // 2. Real LocalCliAiBackend running a .ps1 helper in a temp Vault -> live SQLite refresh
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString vaultPath = tempDir.filePath(QStringLiteral("vault"));
+        QVERIFY(QDir().mkpath(vaultPath));
+
+        const QString scriptPath = tempDir.filePath(QStringLiteral("mock_cli.ps1"));
+        {
+            QFile f(scriptPath);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write("\xEF\xBB\xBF"
+                    "param([string]$p)\n"
+                    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n"
+                    "Set-Content -LiteralPath 'CLI新建笔记.md' -Value \"# CLI 新建笔记`n`n已根据请求生成。\" -Encoding UTF8\n"
+                    "Write-Output 'CLI_DONE'\n");
+            f.close();
+        }
+
+        auto repoPtr = std::make_unique<miniobsidian::SqliteNoteRepository>();
+        auto* rawRepo = repoPtr.get();
+        auto enginePtr = std::make_unique<miniobsidian::DefaultKnowledgeEngine>();
+        miniobsidian::MainWindow window;
+        miniobsidian::AppController controller(std::move(repoPtr), std::move(enginePtr), &window);
+
+        miniobsidian::AiConfig cliCfg;
+        cliCfg.backendType = miniobsidian::AiBackendType::LocalCli;
+        cliCfg.cliExecutable = scriptPath;
+        cliCfg.cliArgsTemplate = QStringLiteral("{prompt}");
+        controller.setAiConfig(cliCfg, false);
+
+        QSignalSpy syncedSpy(&controller, &miniobsidian::AppController::vaultSynced);
+        QSignalSpy errorSpy(&controller, &miniobsidian::AppController::errorOccurred);
+
+        emit window.openVaultRequested(vaultPath);
+        QVERIFY(rawRepo->isOpen());
+
+        emit window.aiSendRequested(QStringLiteral("生成一篇测试笔记"), false);
+        QTRY_VERIFY_WITH_TIMEOUT(rawRepo->readNote(QStringLiteral("CLI新建笔记.md")).has_value(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(syncedSpy.count() >= 1, 5000);
+        QCOMPARE(errorSpy.count(), 0);
+
+        bool foundInIndex = false;
+        for (const auto& meta : rawRepo->listAllNotes()) {
+            if (meta.relPath == QStringLiteral("CLI新建笔记.md")) {
+                foundInIndex = true;
+                break;
+            }
+        }
+        QVERIFY(foundInIndex);
     }
 };
 

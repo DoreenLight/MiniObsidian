@@ -1,6 +1,12 @@
 add_library(miniobsidian_app_lib STATIC
+    AiConfigStore.h
+    AiConfigStore.cpp
     AppController.h
     AppController.cpp
+    HttpApiAiBackend.h
+    HttpApiAiBackend.cpp
+    LocalCliAiBackend.h
+    LocalCliAiBackend.cpp
     StubAiBackend.h
     StubAiBackend.cpp
 )

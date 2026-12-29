@@ -24,8 +24,17 @@ target_link_libraries(miniobsidian_app_lib PUBLIC
     Qt6::Network
 )
 
-add_executable(MiniObsidian WIN32
+set(MINIOBSIDIAN_APP_SOURCES
     main.cpp
+    app_resources.qrc
+)
+if(WIN32)
+    enable_language(RC)
+    list(APPEND MINIOBSIDIAN_APP_SOURCES app_icon.rc)
+endif()
+
+add_executable(MiniObsidian WIN32
+    ${MINIOBSIDIAN_APP_SOURCES}
 )
 
 target_link_libraries(MiniObsidian PRIVATE

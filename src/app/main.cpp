@@ -4,6 +4,7 @@
 #include "ui/MainWindow.h"
 
 #include <QApplication>
+#include <QIcon>
 #include <memory>
 
 int main(int argc, char* argv[])
@@ -12,9 +13,16 @@ int main(int argc, char* argv[])
     app.setApplicationName(QStringLiteral("MiniObsidian"));
     app.setOrganizationName(QStringLiteral("MiniObsidianTeam"));
 
+    QIcon appIcon(QStringLiteral(":/icons/MiniObsidian.png"));
+    if (appIcon.isNull()) {
+        appIcon = QIcon(QStringLiteral(":/icons/MiniObsidian.ico"));
+    }
+    app.setWindowIcon(appIcon);
+
     auto repo = std::make_unique<miniobsidian::SqliteNoteRepository>();
     auto engine = std::make_unique<miniobsidian::DefaultKnowledgeEngine>();
     miniobsidian::MainWindow window;
+    window.setWindowIcon(appIcon);
     miniobsidian::AppController controller(std::move(repo), std::move(engine), &window);
 
     window.show();

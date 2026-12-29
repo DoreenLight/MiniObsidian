@@ -674,6 +674,72 @@ NoteTab::NoteTab(const NoteDocument& doc, const QString& previewMarkdown, QWidge
                 });
         connect(m_webEditor, &WebNoteEditor::pasteImageRequested, this,
                 [this](const QImage& image) { handlePasteImage(image); });
+        connect(m_webEditor, &WebNoteEditor::zoomChanged, this, [this](double scale) {
+            const double clamped = qBound(0.6, scale, 2.2);
+            if (!qFuzzyCompare(m_zoomScale, clamped)) {
+                m_zoomScale = clamped;
+                emit zoomChanged(clamped);
+            }
+        });
+        connect(m_webEditor, &WebNoteEditor::contextMenuRequested, this,
+                [this](const QString& selectedText,
+                       int selStart,
+                       int selLength,
+                       bool canRefactor,
+                       const QPoint& globalPos) {
+                    QMenu menu(this);
+                    QAction* copyAct = menu.addAction(QStringLiteral("复制"));
+                    copyAct->setEnabled(!selectedText.isEmpty());
+
+                    const QClipboard* cb = QApplication::clipboard();
+                    const QMimeData* mime = cb ? cb->mimeData() : nullptr;
+                    const bool hasPasteData = mime && (mime->hasImage() || (cb && !cb->text().isEmpty()));
+                    QAction* pasteAct = menu.addAction(QStringLiteral("粘贴"));
+                    pasteAct->setEnabled(m_mode != Mode::Preview && hasPasteData);
+
+                    menu.addSeparator();
+                    QAction* sendToAi = menu.addAction(QStringLiteral("发送到 Claudian…"));
+                    sendToAi->setEnabled(!selectedText.trimmed().isEmpty());
+                    QAction* extract = menu.addAction(QStringLiteral("提取为新笔记…"));
+                    extract->setEnabled(canRefactor && selLength > 0);
+
+                    const QPoint popupPos = globalPos.isNull() ? QCursor::pos() : globalPos;
+                    QAction* chosen = menu.exec(popupPos);
+                    if (!chosen) {
+                        return;
+                    }
+                    if (chosen == copyAct) {
+                        if (QClipboard* writeCb = QApplication::clipboard()) {
+                            writeCb->setText(selectedText);
+                        }
+                    } else if (chosen == pasteAct) {
+                        if (mime && mime->hasImage()) {
+                            const QImage img = qvariant_cast<QImage>(mime->imageData());
+                            if (!img.isNull() && handlePasteImage(img)) {
+                                return;
+                            }
+                        }
+                        if (cb && !cb->text().isEmpty()) {
+                            m_webEditor->insertText(cb->text());
+                        }
+                    } else if (chosen == sendToAi) {
+                        if (!selectedText.trimmed().isEmpty()) {
+                            emit sendSelectionToAiRequested(m_relPath, selectedText);
+                        }
+                    } else if (chosen == extract && canRefactor && selLength > 0) {
+                        QString suggested = selectedText.split(QLatin1Char('\n')).value(0).trimmed();
+                        if (suggested.size() > 40) {
+                            suggested = suggested.left(40);
+                        }
+                        bool confirmed = false;
+                        const QString newTitle = QInputDialog::getText(
+                            this, QStringLiteral("提取为新笔记"), QStringLiteral("标题"),
+                            QLineEdit::Normal, suggested, &confirmed);
+                        if (confirmed && !newTitle.trimmed().isEmpty()) {
+                            emit refactorRequested(m_relPath, selStart, selLength, newTitle.trimmed());
+                        }
+                    }
+                });
     }
 #endif
 
@@ -833,6 +899,29 @@ void NoteTab::setHotkeys(const HotkeyManager& hotkeys)
         m_webEditor->setHotkeys(hotkeys.toWebEditorKeymap());
     }
 #endif
+}
+
+void NoteTab::setZoomScale(double scale)
+{
+    const double clamped = qBound(0.6, scale, 2.2);
+    m_zoomScale = clamped;
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+    if (m_webEditor) {
+        m_webEditor->setZoom(clamped);
+    }
+#endif
+    if (m_editor) {
+        QFont f = m_editor->font();
+        f.setPointSizeF(11.5 * clamped);
+        m_editor->setFont(f);
+        m_editor->setTabStopDistance(
+            m_editor->fontMetrics().horizontalAdvance(QLatin1Char(' ')) * m_tabSize);
+    }
+    if (m_preview && m_preview->document()) {
+        QFont pf = m_preview->document()->defaultFont();
+        pf.setPointSizeF(11.5 * clamped);
+        m_preview->document()->setDefaultFont(pf);
+    }
 }
 
 NoteTab::~NoteTab()
@@ -1433,16 +1522,16 @@ void NoteTab::setVaultRoot(const QString& vaultRoot)
     loadPropertyTypes(vaultRoot);
     refreshPropertiesPanel();
     if (m_editor) {
-        int tabSize = 4;
+        m_tabSize = 4;
         QFile appJson(QDir(vaultRoot).filePath(QStringLiteral(".obsidian/app.json")));
         if (appJson.open(QIODevice::ReadOnly)) {
             const QJsonDocument doc = QJsonDocument::fromJson(appJson.readAll());
             if (doc.isObject() && doc.object().contains(QStringLiteral("tabSize"))) {
-                tabSize = qBound(2, doc.object().value(QStringLiteral("tabSize")).toInt(4), 8);
+                m_tabSize = qBound(2, doc.object().value(QStringLiteral("tabSize")).toInt(4), 8);
             }
         }
         m_editor->setTabStopDistance(
-            m_editor->fontMetrics().horizontalAdvance(QLatin1Char(' ')) * tabSize);
+            m_editor->fontMetrics().horizontalAdvance(QLatin1Char(' ')) * m_tabSize);
     }
     if (!m_preview) {
         return;

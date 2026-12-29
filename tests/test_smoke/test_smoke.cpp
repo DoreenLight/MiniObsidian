@@ -2479,6 +2479,94 @@ private slots:
         QVERIFY(hasShortcut(QKeySequence(Qt::CTRL | Qt::Key_Tab)));
         QVERIFY(!hasShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_D)));
     }
+
+    void testP1WebEditorZoomAndVaultCssFusion()
+    {
+        // 1. ThemeManager::loadVaultCustomCss extracts theme variables cleanly & rejects unsafe rules/paths
+        QTemporaryDir vaultDir;
+        QVERIFY(vaultDir.isValid());
+        const QString obs = vaultDir.path() + QStringLiteral("/.obsidian");
+        QVERIFY(QDir().mkpath(obs + QStringLiteral("/themes/SampleTheme")));
+        QVERIFY(QDir().mkpath(obs + QStringLiteral("/snippets")));
+        {
+            QFile af(obs + QStringLiteral("/appearance.json"));
+            QVERIFY(af.open(QIODevice::WriteOnly));
+            af.write("{\"cssTheme\":\"SampleTheme\",\"enabledCssSnippets\":[\"cards\",\"../escape\"]}");
+        }
+        {
+            QFile tf(obs + QStringLiteral("/themes/SampleTheme/theme.css"));
+            QVERIFY(tf.open(QIODevice::WriteOnly));
+            tf.write(".theme-light { --h1-color: #123456; --tag-color: #654321; } body { display: none; --accent: #abcdef; }");
+        }
+        {
+            QFile sf(obs + QStringLiteral("/snippets/cards.css"));
+            QVERIFY(sf.open(QIODevice::WriteOnly));
+            sf.write(".cards table { border-radius: 8px; }");
+        }
+        {
+            QFile uf(obs + QStringLiteral("/snippets/unused.css"));
+            QVERIFY(uf.open(QIODevice::WriteOnly));
+            uf.write(".should-not-load { color: red; }");
+        }
+        {
+            QFile ef(vaultDir.path() + QStringLiteral("/escape.css"));
+            QVERIFY(ef.open(QIODevice::WriteOnly));
+            ef.write(".escaped { color: red; }");
+        }
+
+        const QString customCss = miniobsidian::ThemeManager::instance().loadVaultCustomCss(vaultDir.path());
+        QVERIFY(customCss.contains(QStringLiteral("--h1-color: #123456;")));
+        QVERIFY(customCss.contains(QStringLiteral("--accent: #abcdef;")));
+        QVERIFY(!customCss.contains(QStringLiteral("display: none")));
+        QVERIFY(customCss.contains(QStringLiteral("border-radius: 8px")));
+        QVERIFY(!customCss.contains(QStringLiteral("should-not-load")));
+        QVERIFY(!customCss.contains(QStringLiteral("escaped")));
+
+        // 2. Editor zoom persistence & NoteTab font scaling
+        QSettings backup(QStringLiteral("MiniObsidianTeam"), QStringLiteral("MiniObsidian"));
+        const QVariant prevZoom = backup.value(QStringLiteral("Workspace/editorZoom"));
+
+        qputenv("MINIOBSIDIAN_FORCE_SESSION_STORE", "1");
+        {
+            miniobsidian::MainWindow win1;
+            win1.setEditorZoom(1.4);
+            QVERIFY(qAbs(win1.editorZoom() - 1.4) < 0.01);
+            win1.setEditorZoom(5.0);
+            QVERIFY(qAbs(win1.editorZoom() - 2.2) < 0.01);
+
+            bool hasResetShortcut = false;
+            for (QShortcut* sc : win1.findChildren<QShortcut*>()) {
+                if (sc->key() == QKeySequence(Qt::CTRL | Qt::Key_0)) {
+                    hasResetShortcut = true;
+                    break;
+                }
+            }
+            QVERIFY(hasResetShortcut);
+        }
+        {
+            miniobsidian::MainWindow win2;
+            win2.restoreWindowLayout();
+            QVERIFY(qAbs(win2.editorZoom() - 2.2) < 0.01);
+
+            miniobsidian::NoteDocument doc;
+            doc.meta.relPath = QStringLiteral("zoom.md");
+            doc.meta.title = QStringLiteral("Zoom");
+            doc.content = QStringLiteral("# Zoom");
+            miniobsidian::NoteTab tab(doc, QStringLiteral("# Zoom"));
+            tab.setZoomScale(1.5);
+            QVERIFY(qAbs(tab.zoomScale() - 1.5) < 0.01);
+            auto* ed = tab.findChild<QPlainTextEdit*>(QStringLiteral("NoteEditor"));
+            QVERIFY(ed != nullptr);
+            QVERIFY(ed->font().pointSizeF() > 15.0);
+        }
+        if (prevZoom.isValid()) {
+            backup.setValue(QStringLiteral("Workspace/editorZoom"), prevZoom);
+        } else {
+            backup.remove(QStringLiteral("Workspace/editorZoom"));
+        }
+        backup.sync();
+        qunsetenv("MINIOBSIDIAN_FORCE_SESSION_STORE");
+    }
 };
 
 QTEST_MAIN(TestSmoke)

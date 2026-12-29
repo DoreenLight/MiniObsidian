@@ -783,39 +783,80 @@ QString ThemeManager::loadVaultCustomCss(const QString& vaultRoot) const
     if (!doc.isObject()) {
         return {};
     }
-    const QJsonArray snippets = doc.object().value(QStringLiteral("enabledCssSnippets")).toArray();
-    if (snippets.isEmpty()) {
-        return {};
-    }
-
-    const QDir snippetsDir(obsDir.filePath(QStringLiteral("snippets")));
-    const QString snippetsCanon = QFileInfo(snippetsDir.absolutePath()).canonicalFilePath();
-    if (snippetsCanon.isEmpty()) {
-        return {};
-    }
-
+    const QJsonObject appObj = doc.object();
     QString combined;
-    for (const QJsonValue& val : snippets) {
-        QString name = val.toString().trimmed();
-        if (name.isEmpty()) {
-            continue;
+
+    // 1) Safely extract CSS custom properties (--var: val;) from the active Obsidian theme.css
+    const QString cssTheme = appObj.value(QStringLiteral("cssTheme")).toString().trimmed();
+    if (!cssTheme.isEmpty()) {
+        const QDir themesDir(obsDir.filePath(QStringLiteral("themes")));
+        const QString themesCanon = QFileInfo(themesDir.absolutePath()).canonicalFilePath();
+        const QFileInfo themeFile(QDir(themesDir.filePath(cssTheme)).filePath(QStringLiteral("theme.css")));
+        if (!themesCanon.isEmpty() && themeFile.isFile()) {
+            const QString canon = themeFile.canonicalFilePath();
+            if (canon.startsWith(themesCanon + QLatin1Char('/'))
+                || canon.startsWith(themesCanon + QLatin1Char('\\'))) {
+                QFile tf(canon);
+                if (tf.open(QIODevice::ReadOnly)) {
+                    const QString rawCss = QString::fromUtf8(tf.readAll());
+                    static const QRegularExpression blockRe(
+                        QStringLiteral(R"((:root|body|\.theme-light|\.theme-dark)\s*\{([^}]*)\})"));
+                    static const QRegularExpression varDeclRe(
+                        QStringLiteral(R"(--[A-Za-z0-9_-]+\s*:[^;{}]+;)"));
+                    QString themeVarsCss;
+                    auto bm = blockRe.globalMatch(rawCss);
+                    while (bm.hasNext()) {
+                        const auto m = bm.next();
+                        const QString selector = m.captured(1);
+                        const QString body = m.captured(2);
+                        QStringList vars;
+                        auto vm = varDeclRe.globalMatch(body);
+                        while (vm.hasNext()) {
+                            vars << vm.next().captured(0).trimmed();
+                        }
+                        if (!vars.isEmpty()) {
+                            themeVarsCss.append(
+                                QStringLiteral("%1 { %2 }\n").arg(selector, vars.join(QLatin1Char(' '))));
+                        }
+                    }
+                    if (!themeVarsCss.isEmpty()) {
+                        combined.append(QStringLiteral("/* theme variables: %1 */\n").arg(cssTheme));
+                        combined.append(themeVarsCss);
+                    }
+                }
+            }
         }
-        if (!name.endsWith(QStringLiteral(".css"), Qt::CaseInsensitive)) {
-            name += QStringLiteral(".css");
-        }
-        const QFileInfo fi(snippetsDir.filePath(name));
-        if (!fi.isFile()) {
-            continue;
-        }
-        const QString canon = fi.canonicalFilePath();
-        if (!canon.startsWith(snippetsCanon + QLatin1Char('/'))
-            && !canon.startsWith(snippetsCanon + QLatin1Char('\\'))) {
-            continue;
-        }
-        QFile cssFile(canon);
-        if (cssFile.open(QIODevice::ReadOnly)) {
-            combined.append(QStringLiteral("\n/* snippet: %1 */\n").arg(name));
-            combined.append(QString::fromUtf8(cssFile.readAll()));
+    }
+
+    // 2) Append enabled CSS snippets in configured order
+    const QJsonArray snippets = appObj.value(QStringLiteral("enabledCssSnippets")).toArray();
+    if (!snippets.isEmpty()) {
+        const QDir snippetsDir(obsDir.filePath(QStringLiteral("snippets")));
+        const QString snippetsCanon = QFileInfo(snippetsDir.absolutePath()).canonicalFilePath();
+        if (!snippetsCanon.isEmpty()) {
+            for (const QJsonValue& val : snippets) {
+                QString name = val.toString().trimmed();
+                if (name.isEmpty()) {
+                    continue;
+                }
+                if (!name.endsWith(QStringLiteral(".css"), Qt::CaseInsensitive)) {
+                    name += QStringLiteral(".css");
+                }
+                const QFileInfo fi(snippetsDir.filePath(name));
+                if (!fi.isFile()) {
+                    continue;
+                }
+                const QString canon = fi.canonicalFilePath();
+                if (!canon.startsWith(snippetsCanon + QLatin1Char('/'))
+                    && !canon.startsWith(snippetsCanon + QLatin1Char('\\'))) {
+                    continue;
+                }
+                QFile cssFile(canon);
+                if (cssFile.open(QIODevice::ReadOnly)) {
+                    combined.append(QStringLiteral("\n/* snippet: %1 */\n").arg(name));
+                    combined.append(QString::fromUtf8(cssFile.readAll()));
+                }
+            }
         }
     }
     return combined;

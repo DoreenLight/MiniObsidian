@@ -102,18 +102,18 @@ html, body {
   color: transparent;
 }
 
-.mo-h1 { font-size: 1.75em; font-weight: 700; color: var(--text-title); line-height: 1.35; }
-.mo-h2 { font-size: 1.42em; font-weight: 700; color: var(--text-title); line-height: 1.38; }
-.mo-h3 { font-size: 1.22em; font-weight: 700; color: var(--text-title); line-height: 1.4; }
-.mo-h4, .mo-h5, .mo-h6 { font-size: 1.06em; font-weight: 700; color: var(--text-title); }
-.mo-bold { font-weight: 700; color: var(--text-title); }
+.mo-h1 { font-size: 1.75em; font-weight: 700; color: var(--h1-color, var(--text-title)); line-height: 1.35; }
+.mo-h2 { font-size: 1.42em; font-weight: 700; color: var(--h2-color, var(--text-title)); line-height: 1.38; }
+.mo-h3 { font-size: 1.22em; font-weight: 700; color: var(--h3-color, var(--text-title)); line-height: 1.4; }
+.mo-h4, .mo-h5, .mo-h6 { font-size: 1.06em; font-weight: 700; color: var(--h4-color, var(--text-title)); }
+.mo-bold { font-weight: 700; color: var(--bold-color, var(--text-title)); }
 .mo-italic { font-style: italic; }
 .mo-strike { text-decoration: line-through; color: var(--text-muted); }
 .mo-mark { background: var(--highlight-bg); color: var(--text-title); padding: 0 3px; border-radius: 3px; }
-.mo-code { background: var(--code-bg); color: var(--code-text); font-family: var(--mono-font); font-size: 0.9em; padding: 1px 5px; border-radius: 4px; }
-.mo-wikilink { color: var(--link); text-decoration: underline; cursor: pointer; }
-.mo-wikilink-dangling { color: var(--dangling); text-decoration: underline dotted; cursor: pointer; }
-.mo-tag { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--link); padding: 1px 6px; border-radius: 999px; font-size: 0.85em; }
+.mo-code { background: var(--code-background, var(--code-bg)); color: var(--code-normal, var(--code-text)); font-family: var(--mono-font); font-size: 0.9em; padding: 1px 5px; border-radius: 4px; }
+.mo-wikilink { color: var(--link-color, var(--link)); text-decoration: underline; cursor: pointer; }
+.mo-wikilink-dangling { color: var(--link-unresolved-color, var(--dangling)); text-decoration: underline dotted; cursor: pointer; }
+.mo-tag { background: var(--tag-background, color-mix(in srgb, var(--accent) 16%, transparent)); color: var(--tag-color, var(--link)); padding: 1px 6px; border-radius: 999px; font-size: 0.85em; }
 .mo-flash-line { background: color-mix(in srgb, var(--highlight-bg) 70%, transparent); border-radius: 4px; }
 
 #reading-pane {
@@ -124,28 +124,62 @@ html, body {
 
 #reading-pane h1, #reading-pane h2, #reading-pane h3,
 #reading-pane h4, #reading-pane h5, #reading-pane h6 {
-  color: var(--text-title);
+  color: var(--h1-color, var(--text-title));
   margin-top: 1.25em;
   margin-bottom: 0.45em;
   line-height: 1.35;
 }
 
 #reading-pane a {
-  color: var(--link);
+  color: var(--link-color, var(--link));
 }
 
 #reading-pane a.dangling {
-  color: var(--dangling);
+  color: var(--link-unresolved-color, var(--dangling));
   text-decoration-style: dotted;
 }
 
 #reading-pane blockquote {
   margin: 12px 0;
   padding: 8px 14px;
-  border-left: 3px solid var(--accent);
-  background: var(--surface);
+  border-left: 3px solid var(--blockquote-border-color, var(--accent));
+  background: var(--blockquote-background-color, var(--surface));
   color: var(--text-muted);
   border-radius: 0 6px 6px 0;
+}
+
+#reading-pane.cards table,
+#app.cards #reading-pane table {
+  border-collapse: separate;
+  border-spacing: 0 8px;
+}
+
+#reading-pane.cards table tbody,
+#app.cards #reading-pane table tbody {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+}
+
+#reading-pane.cards table tr,
+#app.cards #reading-pane table tr {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  padding: 8px 10px;
+}
+
+#reading-pane.cards table thead,
+#app.cards #reading-pane table thead {
+  display: none;
+}
+
+#reading-pane.cards table td,
+#app.cards #reading-pane table td {
+  border: none;
+  padding: 2px 0;
 }
 
 .mo-code-block {

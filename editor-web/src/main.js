@@ -1437,9 +1437,71 @@ function wikilinkAtPos(pos) {
   return null;
 }
 
-function setZoomScale(next) {
-  currentZoom = Math.min(2.2, Math.max(0.6, next));
+let appliedNoteCssClasses = [];
+
+function extractYamlCssClasses(mdText) {
+  const normalized = String(mdText || "").replace(/\r\n/g, "\n");
+  const lines = normalized.split("\n");
+  if ((lines[0] || "").trim() !== "---") return [];
+
+  let fmEnd = -1;
+  for (let i = 1; i < lines.length && i < 256; i++) {
+    const t = lines[i].trim();
+    if (t === "---" || t === "...") {
+      fmEnd = i;
+      break;
+    }
+  }
+  if (fmEnd < 0) return [];
+
+  const rawClasses = [];
+  for (let i = 1; i < fmEnd; i++) {
+    const line = lines[i];
+    const m = /^cssclass(?:es)?:\s*(.*)$/i.exec(line.trim());
+    if (!m) continue;
+    const val = m[1].trim();
+    if (val) {
+      const cleaned = val.replace(/^\[/, "").replace(/\]$/, "");
+      for (const tok of cleaned.split(/[\s,]+/)) {
+        const c = tok.replace(/^["']|["']$/g, "").trim();
+        if (c) rawClasses.push(c);
+      }
+    } else {
+      for (let j = i + 1; j < fmEnd; j++) {
+        const sub = lines[j];
+        if (!/^\s+/.test(sub)) break;
+        const item = /^\s*-\s+(.+)$/.exec(sub);
+        if (item) {
+          const c = item[1].replace(/^["']|["']$/g, "").trim();
+          if (c) rawClasses.push(c);
+        }
+      }
+    }
+  }
+  return rawClasses.filter((c) => /^[A-Za-z_][A-Za-z0-9_-]*$/.test(c));
+}
+
+function applyNoteCssClasses(mdText) {
+  const nextClasses = extractYamlCssClasses(mdText);
+  const appEl = document.getElementById("app");
+  const rdEl = document.getElementById("reading-pane");
+  for (const prev of appliedNoteCssClasses) {
+    appEl?.classList.remove(prev);
+    rdEl?.classList.remove(prev);
+  }
+  for (const cls of nextClasses) {
+    appEl?.classList.add(cls);
+    rdEl?.classList.add(cls);
+  }
+  appliedNoteCssClasses = nextClasses;
+}
+
+function setZoomScale(next, notifyHost = false) {
+  currentZoom = Math.min(2.2, Math.max(0.6, Math.round(next * 100) / 100));
   document.documentElement.style.setProperty("--editor-zoom", String(currentZoom));
+  if (notifyHost) {
+    host?.onZoomChanged?.(currentZoom);
+  }
   return true;
 }
 
@@ -1519,9 +1581,9 @@ function initEditor() {
     },
     { key: "Enter", run: () => (compVisible ? acceptCompletion() : false) },
     { key: "Tab", run: () => (compVisible ? acceptCompletion() : false) },
-    { key: "Ctrl-=", run: () => setZoomScale(currentZoom + 0.1) },
-    { key: "Ctrl--", run: () => setZoomScale(currentZoom - 0.1) },
-    { key: "Ctrl-0", run: () => setZoomScale(1.0) },
+    { key: "Ctrl-=", run: () => setZoomScale(currentZoom + 0.1, true) },
+    { key: "Ctrl--", run: () => setZoomScale(currentZoom - 0.1, true) },
+    { key: "Ctrl-0", run: () => setZoomScale(1.0, true) },
     { key: "Ctrl-Shift-ArrowUp", run: () => moveOutlinerSubtree(-1) },
     { key: "Ctrl-Shift-ArrowDown", run: () => moveOutlinerSubtree(1) },
     indentWithTab,
@@ -1549,6 +1611,9 @@ function initEditor() {
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
             currentContent = update.state.doc.toString();
+            if (currentContent.startsWith("---")) {
+              applyNoteCssClasses(currentContent);
+            }
             if (!suppressEmit) {
               host?.onContentChanged?.(currentContent);
               maybeShowCompletion();
@@ -1682,6 +1747,7 @@ window.miniObsidianBridge = {
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: currentContent } });
       suppressEmit = false;
     }
+    applyNoteCssClasses(currentContent);
     syncModeUi();
   },
   setMode(mode) {
@@ -1719,7 +1785,7 @@ window.miniObsidianBridge = {
     if (el) el.textContent = cssText || "";
   },
   setZoom(scale) {
-    setZoomScale(scale || 1);
+    setZoomScale(scale || 1, false);
   },
   insertText(text) {
     if (!view || !text) return;
@@ -1788,6 +1854,30 @@ window.miniObsidianBridge = {
 
 document.addEventListener("DOMContentLoaded", () => {
   initEditor();
+  document.getElementById("app")?.addEventListener("contextmenu", (ev) => {
+    ev.preventDefault();
+    let selectedText = "";
+    let selStart = -1;
+    let selLength = 0;
+    let canRefactor = false;
+    if (currentMode !== "reading" && view) {
+      const sel = view.state.selection.main;
+      selStart = sel.from;
+      selLength = Math.max(0, sel.to - sel.from);
+      selectedText = view.state.sliceDoc(sel.from, sel.to);
+      canRefactor = selLength > 0;
+    } else {
+      selectedText = String(window.getSelection?.() || "");
+    }
+    host?.onContextMenuRequested?.(
+      selectedText,
+      selStart,
+      selLength,
+      canRefactor,
+      Math.round(ev.screenX),
+      Math.round(ev.screenY)
+    );
+  });
   const rd = document.getElementById("reading-pane");
   rd.addEventListener("click", (ev) => {
     const svgToggleBtn = ev.target.closest(".mo-svg-toggle-btn");

@@ -2027,6 +2027,21 @@ void MainWindow::rebuildGlobalShortcuts()
             toggleBookmarkForNote(m_activeRelPath);
         }
     });
+
+    auto bindZoom = [this, &boundKeys](const QKeySequence& seq, auto&& fn) {
+        const QString portable = seq.toString(QKeySequence::PortableText);
+        if (portable.isEmpty() || boundKeys.contains(portable)) {
+            return;
+        }
+        boundKeys.insert(portable);
+        auto* shortcut = new QShortcut(seq, this);
+        connect(shortcut, &QShortcut::activated, this, fn);
+        m_dynamicShortcuts.push_back(shortcut);
+    };
+    bindZoom(QKeySequence(Qt::CTRL | Qt::Key_Equal), [this]() { setEditorZoom(m_editorZoom + 0.1); });
+    bindZoom(QKeySequence(Qt::CTRL | Qt::Key_Plus), [this]() { setEditorZoom(m_editorZoom + 0.1); });
+    bindZoom(QKeySequence(Qt::CTRL | Qt::Key_Minus), [this]() { setEditorZoom(m_editorZoom - 0.1); });
+    bindZoom(QKeySequence(Qt::CTRL | Qt::Key_0), [this]() { setEditorZoom(1.0); });
 }
 
 void MainWindow::reloadHotkeysFromVault()
@@ -2098,9 +2113,10 @@ void MainWindow::toggleSplitModeForCurrentNote()
 
 void MainWindow::restoreWindowLayout()
 {
-    if (QStandardPaths::isTestModeEnabled()
-        || qEnvironmentVariableIsSet("MINIOBSIDIAN_DISABLE_SESSION_STORE")
-        || QCoreApplication::applicationName().startsWith(QLatin1String("test_"))) {
+    if (!qEnvironmentVariableIsSet("MINIOBSIDIAN_FORCE_SESSION_STORE")
+        && (QStandardPaths::isTestModeEnabled()
+            || qEnvironmentVariableIsSet("MINIOBSIDIAN_DISABLE_SESSION_STORE")
+            || QCoreApplication::applicationName().startsWith(QLatin1String("test_")))) {
         return;
     }
     QSettings settings(QStringLiteral("MiniObsidianTeam"), QStringLiteral("MiniObsidian"));
@@ -2115,14 +2131,18 @@ void MainWindow::restoreWindowLayout()
     }
     const QStringList pinned = settings.value(QStringLiteral("pinnedTabs")).toStringList();
     m_pinnedTabs = QSet<QString>(pinned.cbegin(), pinned.cend());
+    const double savedZoom = settings.value(QStringLiteral("editorZoom"), 1.0).toDouble();
+    m_editorZoom = qBound(0.6, savedZoom, 2.2);
     settings.endGroup();
+    setEditorZoom(m_editorZoom);
 }
 
 void MainWindow::saveWindowLayout() const
 {
-    if (QStandardPaths::isTestModeEnabled()
-        || qEnvironmentVariableIsSet("MINIOBSIDIAN_DISABLE_SESSION_STORE")
-        || QCoreApplication::applicationName().startsWith(QLatin1String("test_"))) {
+    if (!qEnvironmentVariableIsSet("MINIOBSIDIAN_FORCE_SESSION_STORE")
+        && (QStandardPaths::isTestModeEnabled()
+            || qEnvironmentVariableIsSet("MINIOBSIDIAN_DISABLE_SESSION_STORE")
+            || QCoreApplication::applicationName().startsWith(QLatin1String("test_")))) {
         return;
     }
     QSettings settings(QStringLiteral("MiniObsidianTeam"), QStringLiteral("MiniObsidian"));
@@ -2132,8 +2152,35 @@ void MainWindow::saveWindowLayout() const
         settings.setValue(QStringLiteral("splitterState"), m_mainSplitter->saveState());
     }
     settings.setValue(QStringLiteral("pinnedTabs"), QStringList(m_pinnedTabs.cbegin(), m_pinnedTabs.cend()));
+    settings.setValue(QStringLiteral("editorZoom"), m_editorZoom);
     settings.endGroup();
     settings.sync();
+}
+
+void MainWindow::setEditorZoom(double scale)
+{
+    const double clamped = qBound(0.6, scale, 2.2);
+    m_editorZoom = clamped;
+    for (QTabWidget* tabs : {m_centerTabs, m_secondaryTabs}) {
+        if (!tabs) {
+            continue;
+        }
+        for (int i = 0; i < tabs->count(); ++i) {
+            if (auto* tab = qobject_cast<NoteTab*>(tabs->widget(i))) {
+                tab->setZoomScale(clamped);
+            }
+        }
+    }
+    if (qEnvironmentVariableIsSet("MINIOBSIDIAN_FORCE_SESSION_STORE")
+        || (!QStandardPaths::isTestModeEnabled()
+            && !qEnvironmentVariableIsSet("MINIOBSIDIAN_DISABLE_SESSION_STORE")
+            && !QCoreApplication::applicationName().startsWith(QLatin1String("test_")))) {
+        QSettings settings(QStringLiteral("MiniObsidianTeam"), QStringLiteral("MiniObsidian"));
+        settings.beginGroup(QStringLiteral("Workspace"));
+        settings.setValue(QStringLiteral("editorZoom"), m_editorZoom);
+        settings.endGroup();
+        settings.sync();
+    }
 }
 
 void MainWindow::applyTheme()
@@ -3868,6 +3915,12 @@ void MainWindow::openCommandPalette()
          [this]() { prevTab(); }},
         {QStringLiteral("切换明 / 暗色主题"), m_hotkeys.displayShortcut(QStringLiteral("theme:toggle-light-dark")),
          [this]() { toggleTheme(); }},
+        {QStringLiteral("放大正文"), QStringLiteral("Ctrl++"),
+         [this]() { setEditorZoom(m_editorZoom + 0.1); }},
+        {QStringLiteral("缩小正文"), QStringLiteral("Ctrl+-"),
+         [this]() { setEditorZoom(m_editorZoom - 0.1); }},
+        {QStringLiteral("重置正文缩放"), QStringLiteral("Ctrl+0"),
+         [this]() { setEditorZoom(1.0); }},
         {QStringLiteral("选择或导入主题…"), QString(), [this]() { openThemeMenu(); }},
         {QStringLiteral("打开 Claudian 面板"), QString(), [this]() {
              if (m_rightPanel) {
@@ -4506,7 +4559,9 @@ void MainWindow::openNoteTab(const NoteDocument& doc, const QString& previewMark
     tab->setVaultRoot(m_vaultRoot);
     tab->setTheme(m_colors);
     tab->setHotkeys(m_hotkeys);
+    tab->setZoomScale(m_editorZoom);
     syncTabCompletion(tab);
+    connect(tab, &NoteTab::zoomChanged, this, &MainWindow::setEditorZoom);
 
     connect(tab, &NoteTab::saveRequested, this, &MainWindow::noteSaveRequested);
     connect(tab, &NoteTab::wikilinkClicked, this, &MainWindow::wikilinkClicked);

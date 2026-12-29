@@ -110,6 +110,8 @@ public:
     void setVaultRoot(const QString& vaultRoot);
     void setTheme(const ThemeColors& colors);
     void setHotkeys(const HotkeyManager& hotkeys);
+    void setZoomScale(double scale);
+    double zoomScale() const { return m_zoomScale; }
     void goToLine(int lineNumber, const QString& highlightTerm = QString());
     QVector<OutlineEntry> outline() const;
 
@@ -152,6 +154,7 @@ signals:
                         const QString& target,
                         const QString& anchor);
     void sendSelectionToAiRequested(const QString& relPath, const QString& selectedText);
+    void zoomChanged(double scale);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -276,6 +279,8 @@ private:
     QTimer* m_webSyncTimer = nullptr;
     QString m_pendingWebText;
     HotkeyManager m_hotkeys;
+    double m_zoomScale = 1.0;
+    int m_tabSize = 4;
 
     // Collapsible YAML properties panel
     QWidget* m_propsContainer = nullptr;

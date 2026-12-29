@@ -61,6 +61,12 @@ signals:
     void noteHeadingsRequested(const QString& targetTitle);
     void embedRequested(const QString& key, const QString& target, const QString& anchor);
     void pasteImageRequested(const QImage& image);
+    void zoomChanged(double scale);
+    void contextMenuRequested(const QString& selectedText,
+                              int selStart,
+                              int selLength,
+                              bool canRefactor,
+                              const QPoint& globalPos);
 
 private:
     friend class WebEditorBridge;

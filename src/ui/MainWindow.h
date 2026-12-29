@@ -104,6 +104,8 @@ public slots:
     bool isNoteBookmarked(const QString& relPath) const;
     void openPeriodicNote(const QString& period);
     void openRandomNote();
+    void setEditorZoom(double scale);
+    double editorZoom() const { return m_editorZoom; }
 
 signals:
     void openVaultRequested(const QString& vaultRootPath);
@@ -398,6 +400,7 @@ private:
     int m_outgoingCount = 0;
     int m_incomingCount = 0;
     int m_charCount = 0;
+    double m_editorZoom = 1.0;
     HotkeyManager m_hotkeys;
     QVector<QShortcut*> m_dynamicShortcuts;
     ThemeColors m_colors = ThemeColors::lightTheme();

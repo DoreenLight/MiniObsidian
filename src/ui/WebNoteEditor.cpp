@@ -365,6 +365,27 @@ public:
         }
     }
 
+    Q_INVOKABLE void onZoomChanged(double scale)
+    {
+        if (m_owner) {
+            m_owner->m_zoom = scale;
+            emit m_owner->zoomChanged(scale);
+        }
+    }
+
+    Q_INVOKABLE void onContextMenuRequested(const QString& selectedText,
+                                            int selStart,
+                                            int selLength,
+                                            bool canRefactor,
+                                            int globalX,
+                                            int globalY)
+    {
+        if (m_owner) {
+            emit m_owner->contextMenuRequested(selectedText, selStart, selLength, canRefactor,
+                                               QPoint(globalX, globalY));
+        }
+    }
+
 private:
     WebNoteEditor* m_owner = nullptr;
 };

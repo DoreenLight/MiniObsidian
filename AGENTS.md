@@ -50,8 +50,23 @@
 
 ---
 
-## 4. Git 分支与安全纪律
+## 4. Git 分支、PR 规范与安全纪律
 
-- `main` 分支永远保持**可一键编译、测试全过**的状态，不要直接向 `main` 强推大改动。
-- 每位同学在独立功能分支开发（例如 `feat/ui-m1`、`feat/core-m1`、`feat/data-m1`），完成里程碑并本地通过 `build.ps1 -Test` 后提 PR 合入 `main`。
+- **无需 Fork**：全员直接在主仓库各自 `feat/*` 或 `fix/*` 分支开发，禁止直接向 `main` 推送大改动；`main` 永远保持可一键编译、测试全过。
+- **PR 与 Commit 标题格式**：严格使用 **`操作(模块): 功能`**
+  - **模块名**：`data` / `core` / `ui` / `app` / `docs` / `build`
+  - **11 类常见操作**：
+    1. `build`：修改项目构建系统（如 CMake、`build.ps1`）
+    2. `ci`：修改持续集成流程（如 GitHub Actions）
+    3. `docs`：文档更新（如施工图、缺陷表、README）
+    4. `feat`：新增功能
+    5. `fix`：Bug 修复
+    6. `perf`：性能优化
+    7. `refactor`：重构代码（既没有新增功能，也没有修复 Bug）
+    8. `style`：不影响程序逻辑的代码修改（空白字符、格式化、分号等）
+    9. `test`：新增测试用例或更新现有测试
+    10. `revert`：回滚某个更早之前的提交
+    11. `chore`：不属于以上类型的其他类型
+  - **示例**：`feat(data): M2 祖先目录计数、改名双链同步与标签重命名`
+- **提交流程**：本地通过 `scripts/build.ps1 -Test` → 推送分支 → 在 GitHub 创建合入 `main` 的 PR（自动加载 `.github/pull_request_template.md` 模板填写）→ 由集成负责人（肖子翎）使用 **Create a merge commit** 合并。
 - **严禁将真实 API Key、个人本地路径配置（`*.user`、`.qtcreator/`）或 `build/` 目录提交到仓库。**

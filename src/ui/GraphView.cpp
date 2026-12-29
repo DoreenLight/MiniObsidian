@@ -3,14 +3,22 @@
 #include "ui/Icons.h"
 
 #include <QCheckBox>
+#include <QColorDialog>
+#include <QDir>
+#include <QFile>
 #include <QFont>
 #include <QGraphicsScene>
 #include <QGraphicsSceneHoverEvent>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsSimpleTextItem>
 #include <QHBoxLayout>
+#include <QInputDialog>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPen>
@@ -18,6 +26,7 @@
 #include <QResizeEvent>
 #include <QSignalBlocker>
 #include <QSize>
+#include <QSlider>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -32,7 +41,6 @@ namespace {
 constexpr qreal kDanglingRadius = 6.0;
 constexpr int kClickTolerance = 5;
 constexpr int kPhysicsIntervalMs = 16;
-constexpr qreal kLodZoomThreshold = 0.55;
 
 QColor tagColor(const QString& tag, const ThemeColors& colors)
 {
@@ -126,6 +134,42 @@ void GraphNodeItem::setLabelOpacity(qreal opacity)
     m_label->setOpacity(qBound(0.0, opacity, 1.0));
 }
 
+void GraphNodeItem::setCustomColor(const QColor& color)
+{
+    if (m_customColor == color) {
+        return;
+    }
+    m_customColor = color;
+    refreshStyle();
+}
+
+void GraphNodeItem::setNodeScale(qreal scale)
+{
+    const qreal clamped = qBound(0.5, scale, 2.5);
+    if (qFuzzyCompare(m_nodeScale, clamped)) {
+        return;
+    }
+    m_nodeScale = clamped;
+    const qreal radius = nodeRadius(m_node) * m_nodeScale;
+    prepareGeometryChange();
+    setRect(-radius, -radius, radius * 2.0, radius * 2.0);
+    if (m_label) {
+        m_label->setPos(-m_label->boundingRect().width() / 2.0, radius + 4.0);
+    }
+    update();
+}
+
+void GraphNodeItem::setThemeColors(const ThemeColors& colors)
+{
+    m_colors = colors;
+    if (m_label) {
+        QColor labelColor = colors.dark ? QColor(0x9a, 0x9a, 0xa0) : QColor(0x5b, 0x5b, 0x63);
+        labelColor.setAlphaF(m_node.isDangling ? 0.55 : 0.9);
+        m_label->setBrush(labelColor);
+    }
+    refreshStyle();
+}
+
 void GraphNodeItem::refreshStyle()
 {
     if (m_node.isDangling) {
@@ -142,7 +186,11 @@ void GraphNodeItem::refreshStyle()
         return;
     }
 
-    const QColor base = tagColor(m_node.primaryTag, m_colors);
+    const QColor base = m_customColor.isValid()
+        ? m_customColor
+        : (m_node.id.startsWith(QStringLiteral("tag:"))
+               ? (m_colors.dark ? QColor(0x34, 0xd3, 0x99) : QColor(0x05, 0x96, 0x69))
+               : tagColor(m_node.primaryTag, m_colors));
     setBrush(m_hovered ? base.lighter(125) : base);
     QPen pen(base.lighter(118));
     pen.setWidthF(m_hovered ? 1.8 : 1.0);
@@ -252,6 +300,16 @@ void GraphEdgeItem::setShowArrow(bool show)
     update();
 }
 
+void GraphEdgeItem::setThicknessScale(qreal scale)
+{
+    const qreal clamped = qBound(0.4, scale, 3.5);
+    if (qFuzzyCompare(m_thicknessScale, clamped)) {
+        return;
+    }
+    m_thicknessScale = clamped;
+    update();
+}
+
 QString GraphEdgeItem::sourceId() const
 {
     return m_source ? m_source->node().id : QString();
@@ -283,7 +341,7 @@ void GraphEdgeItem::paint(QPainter* painter,
     if (m_dangling) {
         pen.setColor(m_colors.danglingLink.lighter(m_colors.dark ? 100 : 92));
     }
-    pen.setWidthF(1.0);
+    pen.setWidthF(1.0 * m_thicknessScale);
     if (m_dangling) {
         pen.setStyle(Qt::DashLine);
         pen.setDashPattern({3.0, 4.0});
@@ -423,27 +481,84 @@ void GraphView::buildOverlay()
 
     m_filterPanel = new QWidget(m_overlay);
     m_filterPanel->setObjectName(QStringLiteral("GraphPanel"));
+    m_filterPanel->setMinimumWidth(210);
     auto* panelLayout = new QVBoxLayout(m_filterPanel);
     panelLayout->setContentsMargins(8, 6, 8, 6);
     panelLayout->setSpacing(4);
 
+    auto addSectionTitle = [&](const QString& text) {
+        auto* lbl = new QLabel(text, m_filterPanel);
+        lbl->setStyleSheet(QStringLiteral("font-size:10px; font-weight:600; opacity:0.75;"));
+        panelLayout->addWidget(lbl);
+    };
+
+    addSectionTitle(QStringLiteral("过滤"));
     m_filterEdit = new QLineEdit(m_filterPanel);
     m_filterEdit->setObjectName(QStringLiteral("GraphFilterInput"));
-    m_filterEdit->setPlaceholderText(QStringLiteral("过滤"));
+    m_filterEdit->setPlaceholderText(QStringLiteral("过滤 (#tag / path:)"));
     m_filterEdit->setFixedHeight(22);
     panelLayout->addWidget(m_filterEdit);
 
-    m_orphanBox = new QCheckBox(QStringLiteral("孤立"), m_filterPanel);
+    m_orphanBox = new QCheckBox(QStringLiteral("孤立节点"), m_filterPanel);
     m_orphanBox->setObjectName(QStringLiteral("GraphToggle"));
     m_orphanBox->setChecked(true);
-    m_danglingBox = new QCheckBox(QStringLiteral("悬空"), m_filterPanel);
+    m_danglingBox = new QCheckBox(QStringLiteral("悬空引用"), m_filterPanel);
     m_danglingBox->setObjectName(QStringLiteral("GraphToggle"));
     m_danglingBox->setChecked(true);
-    m_arrowBox = new QCheckBox(QStringLiteral("箭头"), m_filterPanel);
-    m_arrowBox->setObjectName(QStringLiteral("GraphToggle"));
+    m_tagsBox = new QCheckBox(QStringLiteral("显示标签节点"), m_filterPanel);
+    m_tagsBox->setObjectName(QStringLiteral("GraphToggle"));
+    m_tagsBox->setChecked(false);
     panelLayout->addWidget(m_orphanBox);
     panelLayout->addWidget(m_danglingBox);
+    panelLayout->addWidget(m_tagsBox);
+
+    addSectionTitle(QStringLiteral("分组着色"));
+    m_colorGroupList = new QListWidget(m_filterPanel);
+    m_colorGroupList->setMaximumHeight(68);
+    panelLayout->addWidget(m_colorGroupList);
+    auto* groupBtns = new QHBoxLayout();
+    groupBtns->setContentsMargins(0, 0, 0, 0);
+    groupBtns->setSpacing(4);
+    auto* addGroupBtn = new QToolButton(m_filterPanel);
+    addGroupBtn->setObjectName(QStringLiteral("GraphPill"));
+    addGroupBtn->setText(QStringLiteral("+ 添加分组"));
+    auto* delGroupBtn = new QToolButton(m_filterPanel);
+    delGroupBtn->setObjectName(QStringLiteral("GraphPill"));
+    delGroupBtn->setText(QStringLiteral("移除"));
+    groupBtns->addWidget(addGroupBtn);
+    groupBtns->addWidget(delGroupBtn);
+    groupBtns->addStretch(1);
+    panelLayout->addLayout(groupBtns);
+
+    addSectionTitle(QStringLiteral("显示"));
+    m_arrowBox = new QCheckBox(QStringLiteral("显示方向箭头"), m_filterPanel);
+    m_arrowBox->setObjectName(QStringLiteral("GraphToggle"));
     panelLayout->addWidget(m_arrowBox);
+
+    auto makeSliderRow = [&](const QString& label, int minVal, int maxVal, int initVal) {
+        auto* row = new QHBoxLayout();
+        row->setContentsMargins(0, 0, 0, 0);
+        row->setSpacing(6);
+        auto* lbl = new QLabel(label, m_filterPanel);
+        lbl->setFixedWidth(56);
+        lbl->setStyleSheet(QStringLiteral("font-size:11px;"));
+        auto* slider = new QSlider(Qt::Horizontal, m_filterPanel);
+        slider->setRange(minVal, maxVal);
+        slider->setValue(initVal);
+        row->addWidget(lbl);
+        row->addWidget(slider, 1);
+        panelLayout->addLayout(row);
+        return slider;
+    };
+
+    m_nodeSizeSlider = makeSliderRow(QStringLiteral("节点大小"), 50, 220, 100);
+    m_linkThicknessSlider = makeSliderRow(QStringLiteral("连线粗细"), 40, 300, 100);
+    m_textFadeSlider = makeSliderRow(QStringLiteral("文字淡出"), 15, 120, 45);
+
+    addSectionTitle(QStringLiteral("受力"));
+    m_centerSlider = makeSliderRow(QStringLiteral("向心力"), 20, 300, 100);
+    m_repelSlider = makeSliderRow(QStringLiteral("斥力"), 30, 300, 100);
+    m_linkDistSlider = makeSliderRow(QStringLiteral("连线长度"), 40, 250, 100);
 
     m_filterPanel->hide();
     outer->addWidget(m_filterPanel);
@@ -460,12 +575,77 @@ void GraphView::buildOverlay()
     });
     connect(m_orphanBox, &QCheckBox::toggled, this, [this](bool) { updateOptionsFromOverlay(); });
     connect(m_danglingBox, &QCheckBox::toggled, this, [this](bool) { updateOptionsFromOverlay(); });
-    connect(m_arrowBox, &QCheckBox::toggled, this, [this](bool checked) {
-        m_showArrow = checked;
-        for (GraphEdgeItem* edge : m_edgeItems) {
-            edge->setShowArrow(checked);
+    connect(m_tagsBox, &QCheckBox::toggled, this, [this](bool) { updateOptionsFromOverlay(); });
+
+    connect(addGroupBtn, &QToolButton::clicked, this, [this]() {
+        bool ok = false;
+        const QString query = QInputDialog::getText(
+            this, QStringLiteral("添加配色分组"), QStringLiteral("匹配条件 (#标签 / path:目录 / 关键词):"),
+            QLineEdit::Normal, QString(), &ok).trimmed();
+        if (!ok || query.isEmpty()) {
+            return;
+        }
+        const QColor color = QColorDialog::getColor(QColor(0x7c, 0x3a, 0xed), this, QStringLiteral("选择节点颜色"));
+        if (!color.isValid()) {
+            return;
+        }
+        m_options.colorGroups.push_back(GraphColorGroup{query, color.name()});
+        rebuildColorGroupList();
+        applyVisualOptionsInPlace();
+        saveGraphConfig();
+    });
+    connect(delGroupBtn, &QToolButton::clicked, this, [this]() {
+        if (!m_colorGroupList) {
+            return;
+        }
+        const int row = m_colorGroupList->currentRow();
+        if (row >= 0 && row < m_options.colorGroups.size()) {
+            m_options.colorGroups.removeAt(row);
+            rebuildColorGroupList();
+            applyVisualOptionsInPlace();
+            saveGraphConfig();
         }
     });
+
+    connect(m_arrowBox, &QCheckBox::toggled, this, [this](bool checked) {
+        m_showArrow = checked;
+        applyVisualOptionsInPlace();
+        saveGraphConfig();
+    });
+    connect(m_nodeSizeSlider, &QSlider::valueChanged, this, [this](int val) {
+        m_options.nodeSizeScale = val / 100.0;
+        applyVisualOptionsInPlace();
+        saveGraphConfig();
+    });
+    connect(m_linkThicknessSlider, &QSlider::valueChanged, this, [this](int val) {
+        m_options.linkThickness = val / 100.0;
+        applyVisualOptionsInPlace();
+        saveGraphConfig();
+    });
+    connect(m_textFadeSlider, &QSlider::valueChanged, this, [this](int val) {
+        m_options.textFadeThreshold = val / 100.0;
+        updateLabelLod();
+        saveGraphConfig();
+    });
+
+    auto onForceChanged = [this](int) {
+        if (m_centerSlider) {
+            m_options.centerStrength = m_centerSlider->value() / 100.0;
+        }
+        if (m_repelSlider) {
+            m_options.repelStrength = m_repelSlider->value() / 100.0;
+        }
+        if (m_linkDistSlider) {
+            m_options.linkDistance = m_linkDistSlider->value() / 100.0;
+        }
+        saveGraphConfig();
+        if (m_filterDebounce) {
+            m_filterDebounce->start();
+        }
+    };
+    connect(m_centerSlider, &QSlider::valueChanged, this, onForceChanged);
+    connect(m_repelSlider, &QSlider::valueChanged, this, onForceChanged);
+    connect(m_linkDistSlider, &QSlider::valueChanged, this, onForceChanged);
 
     m_overlay->adjustSize();
     layoutOverlay();
@@ -504,6 +684,39 @@ void GraphView::syncOverlay()
         const QSignalBlocker blocker(m_danglingBox);
         m_danglingBox->setChecked(m_options.showDangling);
     }
+    if (m_tagsBox) {
+        const QSignalBlocker blocker(m_tagsBox);
+        m_tagsBox->setChecked(m_options.showTags);
+    }
+    if (m_arrowBox) {
+        const QSignalBlocker blocker(m_arrowBox);
+        m_arrowBox->setChecked(m_showArrow);
+    }
+    if (m_nodeSizeSlider) {
+        const QSignalBlocker blocker(m_nodeSizeSlider);
+        m_nodeSizeSlider->setValue(qRound(m_options.nodeSizeScale * 100.0));
+    }
+    if (m_linkThicknessSlider) {
+        const QSignalBlocker blocker(m_linkThicknessSlider);
+        m_linkThicknessSlider->setValue(qRound(m_options.linkThickness * 100.0));
+    }
+    if (m_textFadeSlider) {
+        const QSignalBlocker blocker(m_textFadeSlider);
+        m_textFadeSlider->setValue(qRound(m_options.textFadeThreshold * 100.0));
+    }
+    if (m_centerSlider) {
+        const QSignalBlocker blocker(m_centerSlider);
+        m_centerSlider->setValue(qRound(m_options.centerStrength * 100.0));
+    }
+    if (m_repelSlider) {
+        const QSignalBlocker blocker(m_repelSlider);
+        m_repelSlider->setValue(qRound(m_options.repelStrength * 100.0));
+    }
+    if (m_linkDistSlider) {
+        const QSignalBlocker blocker(m_linkDistSlider);
+        m_linkDistSlider->setValue(qRound(m_options.linkDistance * 100.0));
+    }
+    rebuildColorGroupList();
 }
 
 void GraphView::updateOptionsFromOverlay()
@@ -511,7 +724,11 @@ void GraphView::updateOptionsFromOverlay()
     const bool local = m_hopButtons.size() == 3
         && (m_hopButtons[0]->isChecked() || m_hopButtons[1]->isChecked()
             || m_hopButtons[2]->isChecked());
-    m_localMode = local && !m_activeRelPath.isEmpty();
+    const bool nextLocal = local && !m_activeRelPath.isEmpty();
+    if (nextLocal != m_localMode) {
+        m_fitPending = true;
+    }
+    m_localMode = nextLocal;
     m_options.centerRelPath = m_localMode ? m_activeRelPath : QString();
     if (m_localMode) {
         for (int i = 0; i < 3; ++i) {
@@ -529,9 +746,192 @@ void GraphView::updateOptionsFromOverlay()
     if (m_danglingBox) {
         m_options.showDangling = m_danglingBox->isChecked();
     }
+    if (m_tagsBox) {
+        m_options.showTags = m_tagsBox->isChecked();
+    }
     syncOverlay();
-    rebuild();
+    saveGraphConfig();
+    if (receivers(SIGNAL(graphOptionsChanged(miniobsidian::GraphFilterOptions))) == 0) {
+        rebuild();
+    }
     emit graphOptionsChanged(m_options);
+}
+
+void GraphView::applyVisualOptionsInPlace()
+{
+    for (auto it = m_nodeItems.cbegin(); it != m_nodeItems.cend(); ++it) {
+        if (GraphNodeItem* item = it.value()) {
+            item->setCustomColor(resolveNodeColor(item->node()));
+            item->setNodeScale(m_options.nodeSizeScale);
+        }
+    }
+    for (GraphEdgeItem* edge : m_edgeItems) {
+        if (edge) {
+            edge->setShowArrow(m_showArrow);
+            edge->setThicknessScale(m_options.linkThickness);
+        }
+    }
+    updateLabelLod();
+}
+
+QColor GraphView::resolveNodeColor(const GraphNode& node) const
+{
+    for (const GraphColorGroup& group : m_options.colorGroups) {
+        const QString q = group.query.trimmed();
+        if (q.isEmpty() || group.colorHex.trimmed().isEmpty()) {
+            continue;
+        }
+        bool matched = false;
+        if (q.startsWith(QLatin1Char('#'))) {
+            const QString tag = q.mid(1).trimmed();
+            matched = (!tag.isEmpty()
+                       && node.primaryTag.compare(tag, Qt::CaseInsensitive) == 0);
+        } else if (q.startsWith(QStringLiteral("path:"), Qt::CaseInsensitive)) {
+            const QString prefix = q.mid(5).trimmed();
+            matched = (!prefix.isEmpty()
+                       && node.relPath.startsWith(prefix, Qt::CaseInsensitive));
+        } else {
+            matched = node.title.contains(q, Qt::CaseInsensitive)
+                || node.relPath.contains(q, Qt::CaseInsensitive);
+        }
+        if (matched) {
+            const QColor c(group.colorHex);
+            if (c.isValid()) {
+                return c;
+            }
+        }
+    }
+    return QColor();
+}
+
+void GraphView::rebuildColorGroupList()
+{
+    if (!m_colorGroupList) {
+        return;
+    }
+    m_colorGroupList->clear();
+    for (const GraphColorGroup& group : m_options.colorGroups) {
+        auto* item = new QListWidgetItem(
+            QStringLiteral("● %1 (%2)").arg(group.query, group.colorHex),
+            m_colorGroupList);
+        const QColor c(group.colorHex);
+        if (c.isValid()) {
+            item->setForeground(c);
+        }
+    }
+}
+
+void GraphView::setVaultRoot(const QString& vaultRoot)
+{
+    if (m_vaultRoot == vaultRoot) {
+        return;
+    }
+    m_vaultRoot = vaultRoot;
+    loadGraphConfig();
+    syncOverlay();
+    applyVisualOptionsInPlace();
+}
+
+void GraphView::loadGraphConfig()
+{
+    if (m_vaultRoot.isEmpty()) {
+        return;
+    }
+    QFile f(QDir(m_vaultRoot).filePath(QStringLiteral(".obsidian/graph.json")));
+    if (!f.open(QIODevice::ReadOnly)) {
+        return;
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+    if (!doc.isObject()) {
+        return;
+    }
+    const QJsonObject obj = doc.object();
+    if (obj.contains(QStringLiteral("showTags"))) {
+        m_options.showTags = obj.value(QStringLiteral("showTags")).toBool(false);
+    }
+    if (obj.contains(QStringLiteral("showArrow"))) {
+        m_showArrow = obj.value(QStringLiteral("showArrow")).toBool(false);
+    }
+    if (obj.contains(QStringLiteral("textFadeMultiplier"))) {
+        m_options.textFadeThreshold =
+            qBound(0.15, obj.value(QStringLiteral("textFadeMultiplier")).toDouble(0.45), 1.5);
+    }
+    if (obj.contains(QStringLiteral("nodeSizeMultiplier"))) {
+        m_options.nodeSizeScale =
+            qBound(0.5, obj.value(QStringLiteral("nodeSizeMultiplier")).toDouble(1.0), 2.5);
+    }
+    if (obj.contains(QStringLiteral("lineSizeMultiplier"))) {
+        m_options.linkThickness =
+            qBound(0.4, obj.value(QStringLiteral("lineSizeMultiplier")).toDouble(1.0), 3.0);
+    }
+    if (obj.contains(QStringLiteral("centerStrength"))) {
+        m_options.centerStrength =
+            qBound(0.2, obj.value(QStringLiteral("centerStrength")).toDouble(1.0), 3.0);
+    }
+    if (obj.contains(QStringLiteral("repelStrength"))) {
+        m_options.repelStrength =
+            qBound(0.3, obj.value(QStringLiteral("repelStrength")).toDouble(1.0), 3.0);
+    }
+    if (obj.contains(QStringLiteral("linkDistance"))) {
+        m_options.linkDistance =
+            qBound(0.4, obj.value(QStringLiteral("linkDistance")).toDouble(1.0), 2.5);
+    }
+    if (obj.contains(QStringLiteral("colorGroups"))) {
+        m_options.colorGroups.clear();
+        const QJsonArray arr = obj.value(QStringLiteral("colorGroups")).toArray();
+        for (const QJsonValue& val : arr) {
+            const QJsonObject go = val.toObject();
+            const QString query = go.value(QStringLiteral("query")).toString().trimmed();
+            QString hex = go.value(QStringLiteral("colorHex")).toString().trimmed();
+            if (hex.isEmpty() && go.value(QStringLiteral("color")).isObject()) {
+                const int rgb = go.value(QStringLiteral("color")).toObject().value(QStringLiteral("rgb")).toInt(0);
+                if (rgb > 0) {
+                    hex = QColor::fromRgb(static_cast<QRgb>(rgb)).name();
+                }
+            }
+            if (!query.isEmpty() && !hex.isEmpty()) {
+                m_options.colorGroups.push_back(GraphColorGroup{query, hex});
+            }
+        }
+    }
+}
+
+void GraphView::saveGraphConfig() const
+{
+    if (m_vaultRoot.isEmpty()) {
+        return;
+    }
+    QJsonObject obj;
+    QFile rf(QDir(m_vaultRoot).filePath(QStringLiteral(".obsidian/graph.json")));
+    if (rf.open(QIODevice::ReadOnly)) {
+        const QJsonDocument doc = QJsonDocument::fromJson(rf.readAll());
+        if (doc.isObject()) {
+            obj = doc.object();
+        }
+        rf.close();
+    }
+    obj.insert(QStringLiteral("showTags"), m_options.showTags);
+    obj.insert(QStringLiteral("showArrow"), m_showArrow);
+    obj.insert(QStringLiteral("textFadeMultiplier"), m_options.textFadeThreshold);
+    obj.insert(QStringLiteral("nodeSizeMultiplier"), m_options.nodeSizeScale);
+    obj.insert(QStringLiteral("lineSizeMultiplier"), m_options.linkThickness);
+    obj.insert(QStringLiteral("centerStrength"), m_options.centerStrength);
+    obj.insert(QStringLiteral("repelStrength"), m_options.repelStrength);
+    obj.insert(QStringLiteral("linkDistance"), m_options.linkDistance);
+    QJsonArray groups;
+    for (const GraphColorGroup& g : m_options.colorGroups) {
+        QJsonObject go;
+        go.insert(QStringLiteral("query"), g.query);
+        go.insert(QStringLiteral("colorHex"), g.colorHex);
+        groups.append(go);
+    }
+    obj.insert(QStringLiteral("colorGroups"), groups);
+
+    QDir(m_vaultRoot).mkpath(QStringLiteral(".obsidian"));
+    QFile wf(QDir(m_vaultRoot).filePath(QStringLiteral(".obsidian/graph.json")));
+    if (wf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        wf.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
+    }
 }
 
 void GraphView::setTheme(const ThemeColors& colors)
@@ -543,7 +943,11 @@ void GraphView::setTheme(const ThemeColors& colors)
                                        colors.dark ? QColor(0x8e, 0x8e, 0x93)
                                                    : QColor(0x6b, 0x72, 0x80)));
     }
-    rebuild();
+    for (GraphNodeItem* item : m_nodeItems) {
+        if (item) {
+            item->setThemeColors(colors);
+        }
+    }
 }
 
 void GraphView::setGraphData(const GraphData& graphData)
@@ -569,20 +973,28 @@ void GraphView::setActiveNote(const QString& relPath)
     if (m_localMode) {
         m_options.centerRelPath = relPath;
         syncOverlay();
-        rebuild();
+        if (receivers(SIGNAL(graphOptionsChanged(miniobsidian::GraphFilterOptions))) == 0) {
+            rebuild();
+        }
         emit graphOptionsChanged(m_options);
     }
 }
 
 void GraphView::setLocalMode(bool local)
 {
-    m_localMode = local && !m_activeRelPath.isEmpty();
+    const bool nextLocal = local && !m_activeRelPath.isEmpty();
+    if (nextLocal != m_localMode) {
+        m_fitPending = true;
+    }
+    m_localMode = nextLocal;
     m_options.centerRelPath = m_localMode ? m_activeRelPath : QString();
     if (m_localMode && m_options.maxHops < 1) {
         m_options.maxHops = 1;
     }
     syncOverlay();
-    rebuild();
+    if (receivers(SIGNAL(graphOptionsChanged(miniobsidian::GraphFilterOptions))) == 0) {
+        rebuild();
+    }
     emit graphOptionsChanged(m_options);
 }
 
@@ -651,6 +1063,12 @@ bool GraphView::matchesFilter(const GraphNode& node) const
 
 void GraphView::rebuild()
 {
+    const bool hadItems = !m_nodeItems.isEmpty();
+    const QTransform savedTransform = transform();
+    const QPointF savedCenter = hadItems
+        ? mapToScene(viewport()->rect().center())
+        : QPointF();
+
     m_scene->clear();
     m_nodeItems.clear();
     m_edgeItems.clear();
@@ -679,6 +1097,8 @@ void GraphView::rebuild()
         }
 
         auto* item = new GraphNodeItem(node, m_colors);
+        item->setCustomColor(resolveNodeColor(node));
+        item->setNodeScale(m_options.nodeSizeScale);
         item->setActive(!m_activeRelPath.isEmpty() && node.relPath == m_activeRelPath);
         m_scene->addItem(item);
         m_nodeItems.insert(node.id, item);
@@ -686,7 +1106,7 @@ void GraphView::rebuild()
         item->setActivatedHandler([this, node]() {
             if (node.isDangling) {
                 emit wikilinkClicked(node.title);
-            } else {
+            } else if (!node.relPath.isEmpty()) {
                 emit noteSelected(node.relPath);
             }
         });
@@ -731,6 +1151,7 @@ void GraphView::rebuild()
         }
         auto* edgeItem = new GraphEdgeItem(source, target, edge.isDangling, m_colors);
         edgeItem->setShowArrow(m_showArrow);
+        edgeItem->setThicknessScale(m_options.linkThickness);
         m_scene->addItem(edgeItem);
         source->addEdge(edgeItem);
         target->addEdge(edgeItem);
@@ -745,10 +1166,16 @@ void GraphView::rebuild()
     const QRectF content = m_scene->itemsBoundingRect();
     m_scene->setSceneRect(content.adjusted(-600, -600, 600, 600));
 
-    resetTransform();
-    m_zoom = 1.0;
-    m_fitPending = true;
-    fitContent();
+    if (!hadItems || m_fitPending) {
+        resetTransform();
+        m_zoom = 1.0;
+        m_fitPending = true;
+        fitContent();
+    } else {
+        setTransform(savedTransform);
+        centerOn(savedCenter);
+        m_zoom = transform().m11();
+    }
 
     for (GraphNodeItem* item : m_nodeItems) {
         item->setOpacity(1.0);
@@ -780,9 +1207,10 @@ void GraphView::fitContent()
 void GraphView::updateLabelLod()
 {
     const qreal zoom = transform().m11();
+    const qreal threshold = qBound(0.15, m_options.textFadeThreshold, 1.5);
     for (GraphNodeItem* item : m_nodeItems) {
         qreal opacity = 1.0;
-        if (zoom < kLodZoomThreshold) {
+        if (zoom < threshold) {
             const int degree = item->degree();
             if (degree >= 6) {
                 opacity = 0.85;

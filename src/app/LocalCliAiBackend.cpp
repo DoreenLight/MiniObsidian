@@ -2,6 +2,9 @@
 
 #include <QDir>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
 #include <QStandardPaths>
@@ -195,7 +198,8 @@ QString LocalCliAiBackend::stripAnsiStreaming(const QString& chunk, QString& car
 LocalCliAiBackend::CliLaunchSpec LocalCliAiBackend::buildLaunchSpec(const AiConfig& config,
                                                                     const QString& prompt,
                                                                     const QString& sessionId,
-                                                                    bool resumeSession)
+                                                                    bool resumeSession,
+                                                                    bool enableStreamJson)
 {
     QString exe = config.cliExecutable.trimmed();
     if (exe.isEmpty()) {
@@ -247,6 +251,27 @@ LocalCliAiBackend::CliLaunchSpec LocalCliAiBackend::buildLaunchSpec(const AiConf
         && !args.contains(QStringLiteral("--skip-git-repo-check"))) {
         args.insert(1, QStringLiteral("--skip-git-repo-check"));
     }
+    bool streamJsonActive = false;
+    if (enableStreamJson) {
+        if (isClaude && !args.contains(QStringLiteral("--output-format"))) {
+            args.prepend(QStringLiteral("stream-json"));
+            args.prepend(QStringLiteral("--output-format"));
+            if (!args.contains(QStringLiteral("--verbose"))) {
+                args.prepend(QStringLiteral("--verbose"));
+            }
+            streamJsonActive = true;
+        } else if (isCodex && !args.contains(QStringLiteral("--json"))) {
+            const int dashIdx = args.lastIndexOf(QStringLiteral("-"));
+            if (dashIdx >= 0) {
+                args.insert(dashIdx, QStringLiteral("--json"));
+            } else {
+                args.append(QStringLiteral("--json"));
+            }
+            streamJsonActive = true;
+        } else if (args.contains(QStringLiteral("stream-json"))) {
+            streamJsonActive = true;
+        }
+    }
     if (isClaude && !sessionId.isEmpty() && !replacedSession
         && !args.contains(QStringLiteral("--resume"))
         && !args.contains(QStringLiteral("--session-id"))) {
@@ -281,7 +306,7 @@ LocalCliAiBackend::CliLaunchSpec LocalCliAiBackend::buildLaunchSpec(const AiConf
             }
             QStringList wrapped{QStringLiteral("/c"), siblingCmd};
             wrapped.append(args);
-            return CliLaunchSpec{QStringLiteral("cmd.exe"), wrapped, useStdin};
+            return CliLaunchSpec{QStringLiteral("cmd.exe"), wrapped, useStdin, streamJsonActive};
         }
         QStringList wrapped{
             QStringLiteral("-NoProfile"),
@@ -291,7 +316,7 @@ LocalCliAiBackend::CliLaunchSpec LocalCliAiBackend::buildLaunchSpec(const AiConf
             resolved
         };
         wrapped.append(args);
-        return CliLaunchSpec{QStringLiteral("powershell.exe"), wrapped, useStdin};
+        return CliLaunchSpec{QStringLiteral("powershell.exe"), wrapped, useStdin, streamJsonActive};
     }
 
     if (lower.endsWith(QStringLiteral(".cmd")) || lower.endsWith(QStringLiteral(".bat"))) {
@@ -300,10 +325,118 @@ LocalCliAiBackend::CliLaunchSpec LocalCliAiBackend::buildLaunchSpec(const AiConf
         }
         QStringList wrapped{QStringLiteral("/c"), resolved};
         wrapped.append(args);
-        return CliLaunchSpec{QStringLiteral("cmd.exe"), wrapped, useStdin};
+        return CliLaunchSpec{QStringLiteral("cmd.exe"), wrapped, useStdin, streamJsonActive};
     }
 
-    return CliLaunchSpec{resolved, args, useStdin};
+    return CliLaunchSpec{resolved, args, useStdin, streamJsonActive};
+}
+
+LocalCliAiBackend::StreamJsonDelta LocalCliAiBackend::parseStreamJsonLine(const QByteArray& rawLine)
+{
+    StreamJsonDelta out;
+    const QByteArray trimmed = rawLine.trimmed();
+    if (!trimmed.startsWith('{')) {
+        return out;
+    }
+    QJsonParseError err{};
+    const QJsonDocument doc = QJsonDocument::fromJson(trimmed, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        return out;
+    }
+    const QJsonObject root = doc.object();
+    const QString type = root.value(QStringLiteral("type")).toString();
+
+    auto summarizeInput = [](const QJsonObject& input) -> QString {
+        for (const QString& key : {QStringLiteral("file_path"), QStringLiteral("path"),
+                                   QStringLiteral("pattern"), QStringLiteral("command"),
+                                   QStringLiteral("query")}) {
+            if (input.contains(key)) {
+                return input.value(key).toString().simplified().left(80);
+            }
+        }
+        return QString::fromUtf8(QJsonDocument(input).toJson(QJsonDocument::Compact)).left(80);
+    };
+
+    if (type == QLatin1String("content_block_delta")) {
+        const QJsonObject delta = root.value(QStringLiteral("delta")).toObject();
+        const QString dType = delta.value(QStringLiteral("type")).toString();
+        if (dType == QLatin1String("text_delta")) {
+            out.textDelta = delta.value(QStringLiteral("text")).toString();
+        } else if (dType == QLatin1String("thinking_delta")) {
+            out.thinkingDelta = delta.value(QStringLiteral("thinking")).toString();
+        }
+        return out;
+    }
+
+    if (type == QLatin1String("assistant") || type == QLatin1String("user")) {
+        const QJsonObject msg = root.value(QStringLiteral("message")).toObject();
+        const QJsonArray content = msg.value(QStringLiteral("content")).toArray();
+        for (const QJsonValue& v : content) {
+            const QJsonObject block = v.toObject();
+            const QString bType = block.value(QStringLiteral("type")).toString();
+            if (bType == QLatin1String("text")) {
+                out.textDelta += block.value(QStringLiteral("text")).toString();
+            } else if (bType == QLatin1String("thinking")) {
+                out.thinkingDelta += block.value(QStringLiteral("thinking")).toString();
+            } else if (bType == QLatin1String("tool_use")) {
+                AiToolEvent ev;
+                ev.callId = block.value(QStringLiteral("id")).toString();
+                ev.toolName = block.value(QStringLiteral("name")).toString();
+                ev.summary = summarizeInput(block.value(QStringLiteral("input")).toObject());
+                ev.finished = false;
+                ev.ok = true;
+                out.toolEvents.push_back(std::move(ev));
+            } else if (bType == QLatin1String("tool_result")) {
+                AiToolEvent ev;
+                ev.callId = block.value(QStringLiteral("tool_use_id")).toString();
+                ev.finished = true;
+                ev.ok = !block.value(QStringLiteral("is_error")).toBool(false);
+                QString detailText;
+                if (block.value(QStringLiteral("content")).isString()) {
+                    detailText = block.value(QStringLiteral("content")).toString();
+                } else if (block.value(QStringLiteral("content")).isArray()) {
+                    const QJsonArray parts = block.value(QStringLiteral("content")).toArray();
+                    for (const QJsonValue& pv : parts) {
+                        if (pv.isObject()) {
+                            detailText += pv.toObject().value(QStringLiteral("text")).toString();
+                        }
+                    }
+                }
+                ev.summary = detailText.simplified().left(80);
+                ev.detail = detailText.left(600);
+                out.toolEvents.push_back(std::move(ev));
+            }
+        }
+        return out;
+    }
+
+    if (type == QLatin1String("item.completed")) {
+        const QJsonObject item = root.value(QStringLiteral("item")).toObject();
+        const QString itemType = item.value(QStringLiteral("type")).toString();
+        if (itemType == QLatin1String("agent_message") || itemType == QLatin1String("message")) {
+            out.textDelta = item.value(QStringLiteral("text")).toString();
+        } else if (itemType == QLatin1String("reasoning")) {
+            out.thinkingDelta = item.value(QStringLiteral("text")).toString();
+        } else if (itemType == QLatin1String("command_execution")
+                   || itemType == QLatin1String("mcp_tool_call")) {
+            AiToolEvent ev;
+            ev.callId = item.value(QStringLiteral("id")).toString();
+            ev.toolName = itemType == QLatin1String("command_execution")
+                ? QStringLiteral("Shell")
+                : item.value(QStringLiteral("tool")).toString();
+            ev.summary = item.value(QStringLiteral("command")).toString().simplified().left(80);
+            ev.detail = item.value(QStringLiteral("aggregated_output")).toString().left(600);
+            ev.finished = true;
+            ev.ok = (item.value(QStringLiteral("exit_code")).toInt(0) == 0);
+            out.toolEvents.push_back(std::move(ev));
+        }
+        return out;
+    }
+
+    if (type == QLatin1String("result")) {
+        out.finalResultText = root.value(QStringLiteral("result")).toString();
+    }
+    return out;
 }
 
 QString LocalCliAiBackend::buildVaultAwarePrompt(const AiRequest& request, bool includeHistory)
@@ -381,13 +514,16 @@ void LocalCliAiBackend::sendRequest(const AiRequest& request, const AiConfig& co
     m_activeRequest = request;
     m_activeConfig = config;
     m_retriedWithoutSession = false;
+    m_retriedWithoutStreamJson = false;
 
-    startProcess(true);
+    startProcess(true, !m_streamJsonUnsupported);
 }
 
-void LocalCliAiBackend::startProcess(bool allowSessionFlags)
+void LocalCliAiBackend::startProcess(bool allowSessionFlags, bool allowStreamJson)
 {
     m_accumulatedText.clear();
+    m_streamJsonFinalResult.clear();
+    m_jsonLineBuffer.clear();
     m_stderrText.clear();
     m_ansiCarry.clear();
 
@@ -416,7 +552,9 @@ void LocalCliAiBackend::startProcess(bool allowSessionFlags)
         m_activeConfig,
         fullPrompt,
         useSessionFlags ? m_conversationSessionId : QString(),
-        resumeSession);
+        resumeSession,
+        allowStreamJson && !m_streamJsonUnsupported);
+    m_activeStreamJson = spec.streamJson;
     if (spec.program.isEmpty()) {
         emit errorOccurred(QStringLiteral("未配置本地 CLI 可执行程序"));
         return;
@@ -460,15 +598,55 @@ void LocalCliAiBackend::cancel()
     emit statusChanged(QStringLiteral("已停止"));
 }
 
+void LocalCliAiBackend::consumeStreamJsonLines(bool flushRemainder)
+{
+    auto handleLine = [this](const QByteArray& line) {
+        const StreamJsonDelta delta = parseStreamJsonLine(line);
+        if (!delta.thinkingDelta.isEmpty()) {
+            emit thinkingChunkReceived(delta.thinkingDelta);
+        }
+        for (const AiToolEvent& ev : delta.toolEvents) {
+            emit toolEventReceived(ev);
+        }
+        if (!delta.textDelta.isEmpty()) {
+            m_accumulatedText.append(delta.textDelta);
+            emit chunkReceived(delta.textDelta);
+        }
+        if (!delta.finalResultText.isEmpty()) {
+            m_streamJsonFinalResult = delta.finalResultText;
+        }
+    };
+
+    while (true) {
+        const qsizetype nl = m_jsonLineBuffer.indexOf('\n');
+        if (nl < 0) {
+            break;
+        }
+        const QByteArray line = m_jsonLineBuffer.left(nl);
+        m_jsonLineBuffer.remove(0, nl + 1);
+        handleLine(line);
+    }
+    if (flushRemainder && !m_jsonLineBuffer.trimmed().isEmpty()) {
+        handleLine(m_jsonLineBuffer);
+        m_jsonLineBuffer.clear();
+    }
+}
+
 void LocalCliAiBackend::onReadyReadStdout()
 {
     if (m_cancelled) {
         return;
     }
-    const QString raw = QString::fromUtf8(m_process.readAllStandardOutput());
-    if (raw.isEmpty()) {
+    const QByteArray rawBytes = m_process.readAllStandardOutput();
+    if (rawBytes.isEmpty()) {
         return;
     }
+    if (m_activeStreamJson) {
+        m_jsonLineBuffer.append(rawBytes);
+        consumeStreamJsonLines(false);
+        return;
+    }
+    const QString raw = QString::fromUtf8(rawBytes);
     const QString cleaned = stripAnsiStreaming(raw, m_ansiCarry);
     if (!cleaned.isEmpty()) {
         m_accumulatedText.append(cleaned);
@@ -498,6 +676,9 @@ void LocalCliAiBackend::onProcessError(QProcess::ProcessError error)
 void LocalCliAiBackend::onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus)
 {
     onReadyReadStdout();
+    if (m_activeStreamJson) {
+        consumeStreamJsonLines(true);
+    }
     onReadyReadStderr();
     m_ansiCarry.clear();
 
@@ -506,11 +687,22 @@ void LocalCliAiBackend::onProcessFinished(int exitCode, QProcess::ExitStatus exi
     }
 
     if (exitStatus != QProcess::NormalExit || exitCode != 0) {
+        const QString lowerErr = m_stderrText.toLower();
+        if (m_activeStreamJson && !m_retriedWithoutStreamJson
+            && (lowerErr.contains(QStringLiteral("output-format"))
+                || lowerErr.contains(QStringLiteral("stream-json"))
+                || lowerErr.contains(QStringLiteral("unknown option"))
+                || lowerErr.contains(QStringLiteral("--json")))) {
+            m_streamJsonUnsupported = true;
+            m_retriedWithoutStreamJson = true;
+            emit statusChanged(QStringLiteral("流式 JSON 不可用，正回退纯文本模式重试…"));
+            startProcess(m_activeUsedSessionFlag, false);
+            return;
+        }
         if (m_activeUsedSessionFlag && !m_retriedWithoutSession) {
             if (!m_activeSessionKey.isEmpty()) {
                 m_establishedSessions.remove(m_activeSessionKey);
             }
-            const QString lowerErr = m_stderrText.toLower();
             if (lowerErr.contains(QStringLiteral("unknown option"))
                 || lowerErr.contains(QStringLiteral("unrecognized"))
                 || lowerErr.contains(QStringLiteral("invalid option"))
@@ -519,7 +711,7 @@ void LocalCliAiBackend::onProcessFinished(int exitCode, QProcess::ExitStatus exi
             }
             m_retriedWithoutSession = true;
             emit statusChanged(QStringLiteral("会话续聊不可用，正以历史上下文重试…"));
-            startProcess(false);
+            startProcess(false, !m_streamJsonUnsupported);
             return;
         }
 
@@ -537,6 +729,11 @@ void LocalCliAiBackend::onProcessFinished(int exitCode, QProcess::ExitStatus exi
         emit statusChanged(QStringLiteral("CLI 执行失败"));
         emit errorOccurred(detail);
         return;
+    }
+
+    if (m_accumulatedText.isEmpty() && !m_streamJsonFinalResult.isEmpty()) {
+        m_accumulatedText = m_streamJsonFinalResult;
+        emit chunkReceived(m_streamJsonFinalResult);
     }
 
     if (m_activeUsedSessionFlag && !m_activeSessionKey.isEmpty()) {

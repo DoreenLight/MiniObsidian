@@ -125,6 +125,9 @@ private slots:
                                       const QStringList& extraRelPaths);
     void onAiNewConversationRequested();
     void onAiSelectConversationRequested(const QString& sessionId);
+    void onAiRenameConversationRequested(const QString& sessionId, const QString& newTitle);
+    void onAiDeleteConversationRequested(const QString& sessionId);
+    void onAiExportConversationRequested();
     void onAiRegenerateRequested();
     void onAiTestConnectionRequested(const miniobsidian::AiConfig& config);
     void cancelAiConnectionTest();
@@ -148,6 +151,10 @@ private:
 
     void connectWindowSignals();
     void connectAiBackendSignals(IAiBackend* backend);
+    QString executeAiToolCall(const QString& toolName,
+                              const QJsonObject& args,
+                              QVector<AiFileAction>* proposedActions) const;
+    QString sessionsStoragePath() const;
     IAiBackend* activeAiBackend() const;
     AiConversation& ensureActiveAiConversation();
     void syncAiConversationsToWindow();

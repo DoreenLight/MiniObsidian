@@ -75,8 +75,9 @@ public slots:
     void showAiActions(const QVector<miniobsidian::AiFileAction>& actions);
     void setTemplates(const QStringList& templateRelPaths);
     void setAiTestResult(bool ok, const QString& message);
-    // Claudian v2.1 additions (non-breaking).
+    // Claudian v2.1 / v3.0 additions (non-breaking).
     void appendAiThinkingChunk(const QString& delta);
+    void appendAiToolEvent(const miniobsidian::AiToolEvent& event);
     void setAiConversationList(const QVector<QPair<QString, QString>>& sessions,
                                const QString& activeSessionId);
     void loadAiConversationMessages(const QVector<miniobsidian::AiMessage>& messages);
@@ -128,6 +129,9 @@ signals:
                                     const QStringList& extraRelPaths);
     void aiNewConversationRequested();
     void aiSelectConversationRequested(const QString& sessionId);
+    void aiRenameConversationRequested(const QString& sessionId, const QString& newTitle);
+    void aiDeleteConversationRequested(const QString& sessionId);
+    void aiExportConversationRequested();
     void aiRegenerateRequested();
     void aiCancelRequested();
     void aiUndoRequested();

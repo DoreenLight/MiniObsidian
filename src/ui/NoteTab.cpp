@@ -1823,10 +1823,10 @@ void NoteTab::setLivePreviewMarkdown(const QString& previewMarkdown)
     refreshPreview();
 }
 
-void NoteTab::setHoverPreviewData(const HoverPreviewData& data)
+void NoteTab::setHoverPreviewData(const HoverPreviewData& preview)
 {
-    m_hoverCache.insert(data.targetTitle, data);
-    if (m_hoverTarget == data.targetTitle && m_hoverCard->isVisible()) {
+    m_hoverCache.insert(preview.targetTitle, preview);
+    if (m_hoverTarget == preview.targetTitle && m_hoverCard->isVisible()) {
         showHoverCard(m_hoverTarget, m_hoverDangling);
     }
 }

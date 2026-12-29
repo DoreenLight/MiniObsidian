@@ -183,6 +183,12 @@ AppController::AppController(std::unique_ptr<INoteRepository> repo,
     });
 
     connectWindowSignals();
+    if (auto* http = qobject_cast<HttpApiAiBackend*>(m_httpBackend.get())) {
+        http->setToolExecutor([this](const QString& toolName, const QJsonObject& args,
+                                     QVector<AiFileAction>* proposed) {
+            return executeAiToolCall(toolName, args, proposed);
+        });
+    }
     connectAiBackendSignals(m_httpBackend.get());
     connectAiBackendSignals(m_cliBackend.get());
     loadAiConversations();
@@ -256,6 +262,12 @@ void AppController::connectWindowSignals()
             this, &AppController::onAiNewConversationRequested);
     connect(m_window, &MainWindow::aiSelectConversationRequested,
             this, &AppController::onAiSelectConversationRequested);
+    connect(m_window, &MainWindow::aiRenameConversationRequested,
+            this, &AppController::onAiRenameConversationRequested);
+    connect(m_window, &MainWindow::aiDeleteConversationRequested,
+            this, &AppController::onAiDeleteConversationRequested);
+    connect(m_window, &MainWindow::aiExportConversationRequested,
+            this, &AppController::onAiExportConversationRequested);
     connect(m_window, &MainWindow::aiRegenerateRequested,
             this, &AppController::onAiRegenerateRequested);
     connect(m_window, &MainWindow::aiActionApplyRequested,
@@ -311,6 +323,43 @@ void AppController::connectAiBackendSignals(IAiBackend* backend)
                     }
                 });
     }
+    if (auto* cli = qobject_cast<LocalCliAiBackend*>(backend)) {
+        connect(cli, &LocalCliAiBackend::thinkingChunkReceived,
+                this, [this](const QString& delta) {
+                    if (m_window) {
+                        m_window->appendAiThinkingChunk(delta);
+                    }
+                });
+    }
+
+    connect(backend, &IAiBackend::toolEventReceived,
+            this, [this](const AiToolEvent& ev) {
+                if (m_window) {
+                    m_window->appendAiToolEvent(ev);
+                }
+            });
+
+    connect(backend, &IAiBackend::actionProposed,
+            this, [this](const AiFileAction& action) {
+                emit aiActionsReady({action});
+                if (m_aiConfig.autoApply) {
+                    onAiActionApplyRequested(action);
+                    if (m_window) {
+                        m_window->setAiStatus(QStringLiteral("已自动应用修改"));
+                    }
+                } else if (m_window) {
+                    QString existingContent;
+                    if (m_repo && m_repo->isOpen()) {
+                        const QString normPath = sanitizeRelativeNotePath(action.targetRelPath);
+                        if (!normPath.isEmpty()) {
+                            if (const auto doc = m_repo->readNote(normPath); doc.has_value()) {
+                                existingContent = doc->content;
+                            }
+                        }
+                    }
+                    m_window->showAiActionDiff(action, existingContent);
+                }
+            });
 
     connect(backend, &IAiBackend::chunkReceived,
             this, [this](const QString& delta) {
@@ -576,6 +625,21 @@ void AppController::onOpenVaultRequested(const QString& vaultRootPath)
     invalidateVaultRenderCache(vaultRootPath);
     if (m_window) {
         m_window->setVaultPath(vaultRootPath);
+    }
+
+    m_aiConversations.clear();
+    m_activeAiSessionId.clear();
+    loadAiConversations();
+    syncAiConversationsToWindow();
+    if (m_window) {
+        QVector<AiMessage> activeMsgs;
+        for (const AiConversation& conv : m_aiConversations) {
+            if (conv.id == m_activeAiSessionId) {
+                activeMsgs = conv.messages;
+                break;
+            }
+        }
+        m_window->loadAiConversationMessages(activeMsgs);
     }
 
     syncVaultFromDisk(false);
@@ -1511,18 +1575,31 @@ void AppController::syncAiConversationsToWindow()
     m_window->setAiConversationList(list, m_activeAiSessionId);
 }
 
-void AppController::loadAiConversations()
+QString AppController::sessionsStoragePath() const
 {
-    if (QStandardPaths::isTestModeEnabled()
-        || qEnvironmentVariableIsSet("MINIOBSIDIAN_DISABLE_SESSION_STORE")
-        || QCoreApplication::applicationName().startsWith(QLatin1String("test_"))) {
-        return;
+    if (m_repo && m_repo->isOpen() && !m_repo->vaultRootPath().isEmpty()) {
+        return QDir(m_repo->vaultRootPath()).filePath(QStringLiteral(".miniobsidian/claudian_sessions.json"));
     }
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     if (dir.isEmpty()) {
+        return {};
+    }
+    return QDir(dir).filePath(QStringLiteral("claudian_sessions.json"));
+}
+
+void AppController::loadAiConversations()
+{
+    if (!qEnvironmentVariableIsSet("MINIOBSIDIAN_FORCE_SESSION_STORE")
+        && (QStandardPaths::isTestModeEnabled()
+            || qEnvironmentVariableIsSet("MINIOBSIDIAN_DISABLE_SESSION_STORE")
+            || QCoreApplication::applicationName().startsWith(QLatin1String("test_")))) {
         return;
     }
-    QFile f(QDir(dir).filePath(QStringLiteral("claudian_sessions.json")));
+    const QString filePath = sessionsStoragePath();
+    if (filePath.isEmpty()) {
+        return;
+    }
+    QFile f(filePath);
     if (!f.open(QIODevice::ReadOnly)) {
         return;
     }
@@ -1560,16 +1637,17 @@ void AppController::loadAiConversations()
 
 void AppController::saveAiConversations() const
 {
-    if (QStandardPaths::isTestModeEnabled()
-        || qEnvironmentVariableIsSet("MINIOBSIDIAN_DISABLE_SESSION_STORE")
-        || QCoreApplication::applicationName().startsWith(QLatin1String("test_"))) {
+    if (!qEnvironmentVariableIsSet("MINIOBSIDIAN_FORCE_SESSION_STORE")
+        && (QStandardPaths::isTestModeEnabled()
+            || qEnvironmentVariableIsSet("MINIOBSIDIAN_DISABLE_SESSION_STORE")
+            || QCoreApplication::applicationName().startsWith(QLatin1String("test_")))) {
         return;
     }
-    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-    if (dir.isEmpty()) {
+    const QString filePath = sessionsStoragePath();
+    if (filePath.isEmpty()) {
         return;
     }
-    QDir().mkpath(dir);
+    QDir().mkpath(QFileInfo(filePath).absolutePath());
     QJsonArray arr;
     for (const AiConversation& conv : m_aiConversations) {
         if (conv.messages.isEmpty()) {
@@ -1592,7 +1670,7 @@ void AppController::saveAiConversations() const
     QJsonObject root;
     root.insert(QStringLiteral("activeId"), m_activeAiSessionId);
     root.insert(QStringLiteral("sessions"), arr);
-    QFile f(QDir(dir).filePath(QStringLiteral("claudian_sessions.json")));
+    QFile f(filePath);
     if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         f.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
     }
@@ -1634,6 +1712,175 @@ void AppController::onAiSelectConversationRequested(const QString& sessionId)
             return;
         }
     }
+}
+
+void AppController::onAiRenameConversationRequested(const QString& sessionId, const QString& newTitle)
+{
+    const QString clean = newTitle.trimmed();
+    if (sessionId.isEmpty() || clean.isEmpty()) {
+        return;
+    }
+    for (AiConversation& conv : m_aiConversations) {
+        if (conv.id == sessionId) {
+            conv.title = clean;
+            saveAiConversations();
+            syncAiConversationsToWindow();
+            return;
+        }
+    }
+}
+
+void AppController::onAiDeleteConversationRequested(const QString& sessionId)
+{
+    for (int i = 0; i < m_aiConversations.size(); ++i) {
+        if (m_aiConversations.at(i).id == sessionId) {
+            m_aiConversations.removeAt(i);
+            break;
+        }
+    }
+    if (m_activeAiSessionId == sessionId) {
+        m_activeAiSessionId = m_aiConversations.isEmpty() ? QString() : m_aiConversations.first().id;
+        if (m_window) {
+            m_window->loadAiConversationMessages(
+                m_aiConversations.isEmpty() ? QVector<AiMessage>{} : m_aiConversations.first().messages);
+        }
+    }
+    saveAiConversations();
+    syncAiConversationsToWindow();
+}
+
+void AppController::onAiExportConversationRequested()
+{
+    if (!m_repo || !m_repo->isOpen() || !m_engine) {
+        return;
+    }
+    const AiConversation& conv = ensureActiveAiConversation();
+    if (conv.messages.isEmpty()) {
+        return;
+    }
+    QStringList mdLines;
+    const QString title = conv.title.isEmpty() ? QStringLiteral("Claudian 对话记录") : conv.title;
+    mdLines << QStringLiteral("# %1\n").arg(title);
+    for (const AiMessage& msg : conv.messages) {
+        const QString heading = (msg.role == QLatin1String("user"))
+            ? QStringLiteral("## 用户")
+            : QStringLiteral("## Claudian");
+        mdLines << heading << msg.content.trimmed() << QString();
+    }
+    const QString relPath = QStringLiteral("Claudian导出/%1-%2.md")
+                                .arg(title.left(24).remove(QRegularExpression(QStringLiteral("[\\\\/:*?\"<>|]"))))
+                                .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss")));
+    const QString body = mdLines.join(QLatin1Char('\n'));
+    QString err;
+    suppressWatcherTemporarily(600);
+    const ParsedNote parsed = m_engine->parseNote(relPath, body);
+    if (!m_repo->createNote(relPath, body, parsed, &err)) {
+        emit errorOccurred(err);
+        return;
+    }
+    refreshVaultViews(true, false);
+    openAndRenderNote(relPath);
+}
+
+QString AppController::executeAiToolCall(const QString& toolName,
+                                         const QJsonObject& args,
+                                         QVector<AiFileAction>* proposedActions) const
+{
+    if (!m_repo || !m_repo->isOpen()) {
+        return QStringLiteral("{\"error\":\"当前未打开知识库\"}");
+    }
+
+    if (toolName == QLatin1String("search_notes")) {
+        const QString q = args.value(QStringLiteral("query")).toString().trimmed();
+        const SearchQuerySpec spec = m_engine ? m_engine->parseSearchQuery(q) : SearchQuerySpec{q, {q}};
+        const QVector<SearchHit> hits = m_repo->searchNotesAdvanced(spec);
+        QJsonArray arr;
+        const int limit = qMin<int>(12, hits.size());
+        for (int i = 0; i < limit; ++i) {
+            QJsonObject item;
+            item.insert(QStringLiteral("relPath"), hits.at(i).relPath);
+            item.insert(QStringLiteral("title"), hits.at(i).title);
+            item.insert(QStringLiteral("snippet"), hits.at(i).snippet);
+            arr.append(item);
+        }
+        return QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact));
+    }
+
+    if (toolName == QLatin1String("read_note")) {
+        const QString relPath = sanitizeRelativeNotePath(args.value(QStringLiteral("relPath")).toString());
+        if (relPath.isEmpty()) {
+            return QStringLiteral("{\"error\":\"无效的笔记路径\"}");
+        }
+        const auto doc = m_repo->readNote(relPath);
+        if (!doc.has_value()) {
+            return QStringLiteral("{\"error\":\"笔记不存在: %1\"}").arg(relPath);
+        }
+        return doc->content.left(6000);
+    }
+
+    if (toolName == QLatin1String("list_notes")) {
+        const QString prefix = args.value(QStringLiteral("folderPrefix")).toString().trimmed();
+        const QVector<NoteMeta> all = m_repo->listAllNotes();
+        QJsonArray paths;
+        for (const NoteMeta& meta : all) {
+            if (!prefix.isEmpty() && !meta.relPath.startsWith(prefix, Qt::CaseInsensitive)) {
+                continue;
+            }
+            paths.append(meta.relPath);
+            if (paths.size() >= 60) {
+                break;
+            }
+        }
+        return QString::fromUtf8(QJsonDocument(paths).toJson(QJsonDocument::Compact));
+    }
+
+    if (toolName == QLatin1String("get_backlinks")) {
+        const QString relPath = sanitizeRelativeNotePath(args.value(QStringLiteral("relPath")).toString());
+        if (relPath.isEmpty()) {
+            return QStringLiteral("{\"error\":\"无效的笔记路径\"}");
+        }
+        const QVector<NoteLink> incoming = m_repo->getBacklinks(relPath);
+        QJsonArray backlinks;
+        for (const NoteLink& link : incoming) {
+            QJsonObject obj;
+            obj.insert(QStringLiteral("sourcePath"), link.sourcePath);
+            obj.insert(QStringLiteral("context"), link.contextSnippet);
+            backlinks.append(obj);
+            if (backlinks.size() >= 25) {
+                break;
+            }
+        }
+        return QString::fromUtf8(QJsonDocument(backlinks).toJson(QJsonDocument::Compact));
+    }
+
+    if (toolName == QLatin1String("propose_file_action")) {
+        const QString typeStr = args.value(QStringLiteral("type")).toString().trimmed().toLower();
+        const QString target = sanitizeRelativeNotePath(args.value(QStringLiteral("targetRelPath")).toString());
+        const QString content = args.value(QStringLiteral("content")).toString();
+        const QString desc = args.value(QStringLiteral("description")).toString();
+        if (target.isEmpty()) {
+            return QStringLiteral("{\"error\":\"无效的 targetRelPath\"}");
+        }
+        AiFileAction act;
+        act.targetRelPath = target;
+        act.content = content;
+        act.description = desc.isEmpty() ? QStringLiteral("AI 建议修改 %1").arg(target) : desc;
+        if (typeStr == QLatin1String("replace")) {
+            act.type = AiActionType::ReplaceNote;
+        } else if (typeStr == QLatin1String("append")) {
+            act.type = AiActionType::AppendNote;
+        } else if (typeStr == QLatin1String("insert_links")) {
+            act.type = AiActionType::InsertLinks;
+        } else {
+            act.type = AiActionType::CreateNote;
+        }
+        if (proposedActions) {
+            proposedActions->push_back(act);
+        }
+        return QStringLiteral("{\"status\":\"proposed\",\"target\":\"%1\"}").arg(target);
+    }
+
+    return QStringLiteral("{\"error\":\"未知工具: %1\"}").arg(toolName);
 }
 
 void AppController::onAiRegenerateRequested()

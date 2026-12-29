@@ -18,6 +18,8 @@ class QGraphicsScene;
 class QGraphicsSimpleTextItem;
 class QLabel;
 class QLineEdit;
+class QListWidget;
+class QSlider;
 class QTimer;
 class QToolButton;
 
@@ -40,6 +42,9 @@ public:
     void setDragHandler(std::function<void(bool)> handler);
     void setActive(bool active);
     void setLabelOpacity(qreal opacity);
+    void setCustomColor(const QColor& color);
+    void setNodeScale(qreal scale);
+    void setThemeColors(const ThemeColors& colors);
 
 protected:
     QVariant itemChange(GraphicsItemChange change, const QVariant& value) override;
@@ -62,6 +67,8 @@ private:
     std::function<void(bool)> m_dragHandler;
     QGraphicsSimpleTextItem* m_label = nullptr;
     ThemeColors m_colors;
+    QColor m_customColor;
+    qreal m_nodeScale = 1.0;
     bool m_active = false;
     bool m_hovered = false;
 };
@@ -77,6 +84,7 @@ public:
 
     void updateGeometry();
     void setShowArrow(bool show);
+    void setThicknessScale(qreal scale);
     QString sourceId() const;
     QString targetId() const;
     GraphNodeItem* sourceItem() const { return m_source; }
@@ -93,6 +101,7 @@ private:
     GraphNodeItem* m_target = nullptr;
     bool m_dangling = false;
     bool m_showArrow = false;
+    qreal m_thicknessScale = 1.0;
     QLineF m_line;
     ThemeColors m_colors;
 };
@@ -111,6 +120,7 @@ public:
     void setActiveNote(const QString& relPath);
     void setLocalMode(bool local);
     void setOptions(const GraphFilterOptions& options);
+    void setVaultRoot(const QString& vaultRoot);
     GraphFilterOptions options() const { return m_options; }
     void setLoading(bool loading);
 
@@ -132,6 +142,11 @@ private:
     void layoutOverlay();
     void syncOverlay();
     void updateOptionsFromOverlay();
+    void applyVisualOptionsInPlace();
+    void loadGraphConfig();
+    void saveGraphConfig() const;
+    QColor resolveNodeColor(const GraphNode& node) const;
+    void rebuildColorGroupList();
     void updateLabelLod();
     void startPhysics();
     void stepPhysics();
@@ -158,8 +173,17 @@ private:
     QLineEdit* m_filterEdit = nullptr;
     QCheckBox* m_orphanBox = nullptr;
     QCheckBox* m_danglingBox = nullptr;
+    QCheckBox* m_tagsBox = nullptr;
     QCheckBox* m_arrowBox = nullptr;
+    QListWidget* m_colorGroupList = nullptr;
+    QSlider* m_nodeSizeSlider = nullptr;
+    QSlider* m_linkThicknessSlider = nullptr;
+    QSlider* m_textFadeSlider = nullptr;
+    QSlider* m_centerSlider = nullptr;
+    QSlider* m_repelSlider = nullptr;
+    QSlider* m_linkDistSlider = nullptr;
     QLabel* m_loadingLabel = nullptr;
+    QString m_vaultRoot;
 
     QTimer* m_physicsTimer = nullptr;
     QTimer* m_filterDebounce = nullptr;

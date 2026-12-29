@@ -22,6 +22,7 @@ signals:
     void chunkReceived(const QString& delta);
     void statusChanged(const QString& status);
     void actionProposed(const miniobsidian::AiFileAction& action);
+    void toolEventReceived(const miniobsidian::AiToolEvent& event);
     void finished(const QString& fullText);
     void errorOccurred(const QString& errorMessage);
 };

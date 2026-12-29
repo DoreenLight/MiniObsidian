@@ -5,6 +5,7 @@
 #include "contracts/IAiBackend.h"
 #include "core/DefaultKnowledgeEngine.h"
 #include "data/SqliteNoteRepository.h"
+#include "ui/GraphView.h"
 #include "ui/MainWindow.h"
 #include "ui/MarkdownRenderer.h"
 #include "ui/NoteTab.h"
@@ -2087,6 +2088,113 @@ private slots:
         window.openPeriodicNote(QStringLiteral("weekly"));
         QCoreApplication::processEvents();
         QVERIFY(controller.activeRelPath().contains(QStringLiteral("-W")));
+    }
+
+    void testPhase4ClaudianAndGraph()
+    {
+        // 1. LocalCliAiBackend stream-json parsing & launch flags
+        miniobsidian::AiConfig cliCfg;
+        cliCfg.cliExecutable = QStringLiteral("claude.exe");
+        cliCfg.cliArgsTemplate = QStringLiteral("-p {prompt}");
+        const auto sjSpec = miniobsidian::LocalCliAiBackend::buildLaunchSpec(
+            cliCfg, QStringLiteral("查询全库"), QStringLiteral("s-1"), false, true);
+        QVERIFY(sjSpec.streamJson);
+        QVERIFY(sjSpec.arguments.contains(QStringLiteral("--output-format")));
+        QVERIFY(sjSpec.arguments.contains(QStringLiteral("stream-json")));
+
+        const auto thinkDelta = miniobsidian::LocalCliAiBackend::parseStreamJsonLine(
+            R"({"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"先检索笔记"}})");
+        QCOMPARE(thinkDelta.thinkingDelta, QStringLiteral("先检索笔记"));
+
+        const auto toolStart = miniobsidian::LocalCliAiBackend::parseStreamJsonLine(
+            R"({"type":"assistant","message":{"content":[{"type":"tool_use","id":"call_1","name":"Grep","input":{"pattern":"图谱"}}]}})");
+        QCOMPARE(toolStart.toolEvents.size(), 1);
+        QCOMPARE(toolStart.toolEvents.first().toolName, QStringLiteral("Grep"));
+        QVERIFY(!toolStart.toolEvents.first().finished);
+
+        const auto toolDone = miniobsidian::LocalCliAiBackend::parseStreamJsonLine(
+            R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call_1","content":"命中 3 处","is_error":false}]}})");
+        QCOMPARE(toolDone.toolEvents.size(), 1);
+        QVERIFY(toolDone.toolEvents.first().finished);
+        QVERIFY(toolDone.toolEvents.first().ok);
+
+        // 2. Per-vault Claudian session isolation & tool card rendering + GraphView .obsidian/graph.json
+        QTemporaryDir dirA;
+        QTemporaryDir dirB;
+        QVERIFY(dirA.isValid() && dirB.isValid());
+        {
+            QDir(dirA.path()).mkpath(QStringLiteral(".obsidian"));
+            QFile a1(dirA.path() + QStringLiteral("/笔记A.md"));
+            QVERIFY(a1.open(QIODevice::WriteOnly));
+            a1.write("# 笔记A\n#标签A\n");
+            QFile gf(dirA.path() + QStringLiteral("/.obsidian/graph.json"));
+            QVERIFY(gf.open(QIODevice::WriteOnly));
+            gf.write("{\"showTags\":true,\"repelStrength\":1.5,\"colorGroups\":[{\"query\":\"#标签A\",\"colorHex\":\"#7c3aed\"}]}");
+        }
+        {
+            QFile b1(dirB.path() + QStringLiteral("/笔记B.md"));
+            QVERIFY(b1.open(QIODevice::WriteOnly));
+            b1.write("# 笔记B\n");
+        }
+
+        qputenv("MINIOBSIDIAN_FORCE_SESSION_STORE", "1");
+        auto repoPtr = std::make_unique<miniobsidian::SqliteNoteRepository>();
+        auto enginePtr = std::make_unique<miniobsidian::DefaultKnowledgeEngine>();
+        miniobsidian::MainWindow window;
+        miniobsidian::AppController controller(std::move(repoPtr), std::move(enginePtr), &window);
+        auto stubBackend = std::make_unique<miniobsidian::HttpApiAiBackend>();
+        Q_UNUSED(stubBackend);
+
+        emit window.openVaultRequested(dirA.path());
+        QCoreApplication::processEvents();
+
+        // Append tool progress card event
+        window.appendAiToolEvent(miniobsidian::AiToolEvent{
+            QStringLiteral("t1"), QStringLiteral("search_notes"), QStringLiteral("笔记A"),
+            QStringLiteral("[{\"relPath\":\"笔记A.md\"}]"), true, true});
+        QVERIFY(window.findChild<QWidget*>(QStringLiteral("AiToolsContainer")) != nullptr);
+
+        // Save conversation into Vault A's .miniobsidian/claudian_sessions.json
+        emit window.aiNewConversationRequested();
+        QCoreApplication::processEvents();
+        QSignalSpy errSpy(&controller, &miniobsidian::AppController::errorOccurred);
+        // Directly trigger rename on active empty/populated session via controller helper
+        // Trigger a chat message through a quick stub backend
+        class ReplyStub final : public miniobsidian::IAiBackend {
+        public:
+            miniobsidian::AiBackendType backendType() const override { return miniobsidian::AiBackendType::HttpApi; }
+            void sendRequest(const miniobsidian::AiRequest&, const miniobsidian::AiConfig&) override {
+                emit chunkReceived(QStringLiteral("来自 Vault A 的回复"));
+                emit statusChanged(QStringLiteral("完成"));
+                emit finished(QStringLiteral("来自 Vault A 的回复"));
+            }
+            void cancel() override {}
+        };
+        controller.setAiBackend(std::make_unique<ReplyStub>());
+        emit window.aiSendRequested(QStringLiteral("你好 Vault A"), false);
+        QCoreApplication::processEvents();
+        QVERIFY(QFileInfo::exists(dirA.path() + QStringLiteral("/.miniobsidian/claudian_sessions.json")));
+
+        // Export conversation to a Markdown note
+        emit window.aiExportConversationRequested();
+        QCoreApplication::processEvents();
+        QVERIFY(controller.activeRelPath().startsWith(QStringLiteral("Claudian导出/")));
+
+        // Switch to Vault B -> Vault A's sessions must not leak into Vault B
+        emit window.openVaultRequested(dirB.path());
+        QCoreApplication::processEvents();
+        QVERIFY(!QFileInfo::exists(dirB.path() + QStringLiteral("/.miniobsidian/claudian_sessions.json")));
+
+        // GraphView reads .obsidian/graph.json cleanly
+        miniobsidian::GraphView graphView;
+        graphView.setVaultRoot(dirA.path());
+        QVERIFY(graphView.options().showTags);
+        QCOMPARE(graphView.options().colorGroups.size(), 1);
+        QCOMPARE(graphView.options().colorGroups.first().query, QStringLiteral("#标签A"));
+        QVERIFY(qAbs(graphView.options().repelStrength - 1.5) < 0.01);
+
+        qunsetenv("MINIOBSIDIAN_FORCE_SESSION_STORE");
+        Q_UNUSED(errSpy);
     }
 };
 

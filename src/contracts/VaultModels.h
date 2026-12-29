@@ -122,12 +122,34 @@ struct UnlinkedMention {
     QString contextSnippet = {};
 };
 
+struct GraphColorGroup {
+    QString query = {};
+    QString colorHex = {};
+};
+
 struct GraphFilterOptions {
     QString centerRelPath = {}; // empty = global graph; non-empty = local subgraph center
     int maxHops = 1;            // 1..3 for local graph
     bool showDangling = true;
     bool showOrphans = true;
     QString searchFilter = {};  // filter nodes by title / path / #tag
+    bool showTags = false;
+    QVector<GraphColorGroup> colorGroups = {};
+    double textFadeThreshold = 0.45;
+    double nodeSizeScale = 1.0;
+    double linkThickness = 1.0;
+    double centerStrength = 1.0;
+    double repelStrength = 1.0;
+    double linkDistance = 1.0;
+};
+
+struct AiToolEvent {
+    QString callId = {};
+    QString toolName = {};
+    QString summary = {};
+    QString detail = {};
+    bool finished = false;
+    bool ok = true;
 };
 
 struct HoverPreviewData {
@@ -209,7 +231,9 @@ void registerContractMetaTypes();
 } // namespace miniobsidian
 
 Q_DECLARE_METATYPE(miniobsidian::AiFileAction)
+Q_DECLARE_METATYPE(miniobsidian::AiToolEvent)
 Q_DECLARE_METATYPE(miniobsidian::BaseTableResult)
+Q_DECLARE_METATYPE(miniobsidian::GraphColorGroup)
 Q_DECLARE_METATYPE(miniobsidian::GraphData)
 Q_DECLARE_METATYPE(miniobsidian::GraphFilterOptions)
 Q_DECLARE_METATYPE(miniobsidian::HoverPreviewData)

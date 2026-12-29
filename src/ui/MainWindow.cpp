@@ -1691,6 +1691,32 @@ QWidget* MainWindow::createAiPage()
                 });
             }
         }
+        if (!m_aiActiveSessionId.isEmpty()) {
+            menu.addSeparator();
+            QAction* renameAct = menu.addAction(QStringLiteral("重命名当前对话…"));
+            QAction* deleteAct = menu.addAction(QStringLiteral("删除当前对话"));
+            QAction* exportAct = menu.addAction(QStringLiteral("将当前对话导出为笔记"));
+            connect(renameAct, &QAction::triggered, this, [this]() {
+                bool ok = false;
+                QString currentTitle;
+                for (const auto& s : m_aiSessions) {
+                    if (s.first == m_aiActiveSessionId) {
+                        currentTitle = s.second;
+                        break;
+                    }
+                }
+                const QString next = QInputDialog::getText(
+                    this, QStringLiteral("重命名对话"), QStringLiteral("新标题:"),
+                    QLineEdit::Normal, currentTitle, &ok).trimmed();
+                if (ok && !next.isEmpty()) {
+                    emit aiRenameConversationRequested(m_aiActiveSessionId, next);
+                }
+            });
+            connect(deleteAct, &QAction::triggered, this, [this]() {
+                emit aiDeleteConversationRequested(m_aiActiveSessionId);
+            });
+            connect(exportAct, &QAction::triggered, this, &MainWindow::aiExportConversationRequested);
+        }
         menu.exec(QCursor::pos());
     });
 
@@ -2295,6 +2321,10 @@ void MainWindow::createGraphTab()
     m_graphView->setTheme(m_colors);
     m_graphView->setActiveNote(m_activeRelPath);
     m_graphView->setOptions(m_graphOptions);
+    if (!m_vaultRoot.isEmpty()) {
+        m_graphView->setVaultRoot(m_vaultRoot);
+        m_graphOptions = m_graphView->options();
+    }
     m_graphView->setLoading(m_graphLoading);
     layout->addWidget(m_graphView);
 
@@ -2313,6 +2343,11 @@ void MainWindow::createGraphTab()
 
     if (!m_graphData.nodes.isEmpty()) {
         m_graphView->setGraphData(m_graphData);
+    }
+    if (m_graphOptions.showTags || !qFuzzyCompare(m_graphOptions.centerStrength, 1.0)
+        || !qFuzzyCompare(m_graphOptions.repelStrength, 1.0)
+        || !qFuzzyCompare(m_graphOptions.linkDistance, 1.0)) {
+        emit graphOptionsChanged(m_graphOptions);
     }
 }
 
@@ -4087,6 +4122,9 @@ void MainWindow::setVaultPath(const QString& vaultRootPath)
     setWindowTitle(QStringLiteral("%1 — MiniObsidian").arg(name));
     loadObsidianThemeFonts(vaultRootPath);
     loadBookmarksFromVault();
+    if (m_graphView) {
+        m_graphView->setVaultRoot(vaultRootPath);
+    }
     auto& tm = ThemeManager::instance();
     tm.scanObsidianVaultThemes(vaultRootPath);
     QString wantedTheme = tm.preferredVaultThemeId(vaultRootPath);
@@ -5132,11 +5170,21 @@ QFrame* MainWindow::ensureAiStreamBubbleWidget()
 
     bubbleLayout->addWidget(thinkToggle);
     bubbleLayout->addWidget(thinkBody);
+
+    auto* toolsContainer = new QWidget(bubble);
+    toolsContainer->setObjectName(QStringLiteral("AiToolsContainer"));
+    auto* toolsLayout = new QVBoxLayout(toolsContainer);
+    toolsLayout->setContentsMargins(0, 0, 0, 0);
+    toolsLayout->setSpacing(2);
+    toolsContainer->hide();
+    bubbleLayout->addWidget(toolsContainer);
+
     bubbleLayout->addWidget(browser);
     bubbleLayout->addLayout(actionBar);
 
     bubble->setProperty("thinkToggle", QVariant::fromValue(static_cast<QObject*>(thinkToggle)));
     bubble->setProperty("thinkBody", QVariant::fromValue(static_cast<QObject*>(thinkBody)));
+    bubble->setProperty("toolsContainer", QVariant::fromValue(static_cast<QObject*>(toolsContainer)));
     bubble->setProperty("browser", QVariant::fromValue(static_cast<QObject*>(browser)));
 
     m_aiChatLayout->insertWidget(m_aiChatLayout->count() - 1, bubble);
@@ -5392,6 +5440,84 @@ void MainWindow::appendAiThinkingChunk(const QString& delta)
     if (thinkToggle && thinkBody) {
         thinkToggle->show();
         thinkBody->setText(m_aiStreamThinking);
+    }
+    scrollAiToBottom();
+}
+
+void MainWindow::appendAiToolEvent(const AiToolEvent& event)
+{
+    if (!m_aiChatLayout) {
+        return;
+    }
+    QFrame* bubble = ensureAiStreamBubbleWidget();
+    if (!bubble) {
+        return;
+    }
+    auto* toolsContainer = qobject_cast<QWidget*>(
+        bubble->property("toolsContainer").value<QObject*>());
+    if (!toolsContainer || !toolsContainer->layout()) {
+        return;
+    }
+    toolsContainer->show();
+
+    const QString key = event.callId.isEmpty() ? event.toolName : event.callId;
+    QWidget* row = nullptr;
+    for (QWidget* child : toolsContainer->findChildren<QWidget*>(QStringLiteral("AiToolRow"), Qt::FindDirectChildrenOnly)) {
+        if (child->property("toolCallKey").toString() == key) {
+            row = child;
+            break;
+        }
+    }
+    if (!row) {
+        row = new QWidget(toolsContainer);
+        row->setObjectName(QStringLiteral("AiToolRow"));
+        row->setProperty("toolCallKey", key);
+        auto* rowVbox = new QVBoxLayout(row);
+        rowVbox->setContentsMargins(0, 0, 0, 0);
+        rowVbox->setSpacing(1);
+
+        auto* headerBtn = new QToolButton(row);
+        headerBtn->setObjectName(QStringLiteral("AiThinkToggle"));
+        headerBtn->setCheckable(true);
+        headerBtn->setChecked(false);
+        headerBtn->setCursor(Qt::PointingHandCursor);
+        auto* detailLbl = new QLabel(row);
+        detailLbl->setObjectName(QStringLiteral("AiThinkBody"));
+        detailLbl->setWordWrap(true);
+        detailLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        detailLbl->hide();
+        connect(headerBtn, &QToolButton::toggled, this, [detailLbl](bool open) {
+            detailLbl->setVisible(open && !detailLbl->text().isEmpty());
+        });
+
+        row->setProperty("headerBtn", QVariant::fromValue(static_cast<QObject*>(headerBtn)));
+        row->setProperty("detailLbl", QVariant::fromValue(static_cast<QObject*>(detailLbl)));
+        rowVbox->addWidget(headerBtn);
+        rowVbox->addWidget(detailLbl);
+        toolsContainer->layout()->addWidget(row);
+    }
+
+    auto* headerBtn = qobject_cast<QToolButton*>(row->property("headerBtn").value<QObject*>());
+    auto* detailLbl = qobject_cast<QLabel*>(row->property("detailLbl").value<QObject*>());
+    if (headerBtn) {
+        const QString icon = event.finished ? (event.ok ? QStringLiteral("✓") : QStringLiteral("✗"))
+                                            : QStringLiteral("⏳");
+        const QString name = event.toolName.isEmpty() ? headerBtn->property("toolName").toString()
+                                                      : event.toolName;
+        if (!name.isEmpty()) {
+            headerBtn->setProperty("toolName", name);
+        }
+        headerBtn->setText(QStringLiteral("%1 %2%3")
+                               .arg(icon,
+                                    name.isEmpty() ? QStringLiteral("tool") : name,
+                                    event.summary.isEmpty() ? QString()
+                                                            : (QStringLiteral(" · ") + event.summary)));
+    }
+    if (detailLbl && !event.detail.isEmpty()) {
+        detailLbl->setText(event.detail);
+        if (headerBtn && headerBtn->isChecked()) {
+            detailLbl->show();
+        }
     }
     scrollAiToBottom();
 }

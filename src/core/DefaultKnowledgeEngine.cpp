@@ -1838,6 +1838,41 @@ GraphData DefaultKnowledgeEngine::computeGraphLayoutEx(const QVector<NoteMeta>& 
         graph.nodes = keptNodes;
     }
 
+    // 3.5) Optional virtual tag cluster nodes (tag:<name>)
+    if (options.showTags) {
+        QHash<QString, QStringList> noteTagsByPath;
+        noteTagsByPath.reserve(notes.size());
+        for (const NoteMeta& meta : notes) {
+            if (!meta.relPath.isEmpty() && !meta.tags.isEmpty()) {
+                noteTagsByPath.insert(meta.relPath, meta.tags);
+            }
+        }
+        QHash<QString, int> tagNodeIdx;
+        const QVector<GraphNode> noteSnapshot = graph.nodes;
+        for (const GraphNode& node : noteSnapshot) {
+            if (node.isDangling || node.relPath.isEmpty()) {
+                continue;
+            }
+            for (const QString& rawTag : noteTagsByPath.value(node.relPath)) {
+                const QString tag = rawTag.trimmed();
+                if (tag.isEmpty()) {
+                    continue;
+                }
+                const QString tagId = QStringLiteral("tag:") + tag;
+                if (!tagNodeIdx.contains(tagId)) {
+                    GraphNode tagNode;
+                    tagNode.id = tagId;
+                    tagNode.title = QLatin1Char('#') + tag;
+                    tagNode.primaryTag = tag;
+                    tagNode.isDangling = false;
+                    tagNodeIdx.insert(tagId, graph.nodes.size());
+                    graph.nodes.push_back(tagNode);
+                }
+                graph.edges.push_back(GraphEdge{node.id, tagId, false});
+            }
+        }
+    }
+
     // 4) Local 1..3-hop subgraph around centerRelPath.
     cropLocalSubgraph(graph, options.centerRelPath, options.maxHops);
     refreshDegrees();
@@ -1864,11 +1899,14 @@ GraphData DefaultKnowledgeEngine::computeGraphLayoutEx(const QVector<NoteMeta>& 
     }
 
     // Unbounded adaptive scale centered at (0, 0): no 1000x700 clipping wall.
+    const double distScale = qBound(0.3, options.linkDistance, 3.0);
+    const double repelScale = qBound(0.2, options.repelStrength, 4.0);
+    const double centerScale = qBound(0.1, options.centerStrength, 5.0);
     const double minDist = 60.0;
-    const double idealLen = 110.0 + 8.0 * std::sqrt(double(count));
-    const double repulsion = idealLen * idealLen * 0.75;
+    const double idealLen = (110.0 + 8.0 * std::sqrt(double(count))) * distScale;
+    const double repulsion = idealLen * idealLen * 0.75 * repelScale;
     const double spring = 0.055;
-    const double gravity = 0.0035;
+    const double gravity = 0.0035 * centerScale;
     const double damping = 0.78;
     const bool localMode = !options.centerRelPath.isEmpty();
     const int pinned = localMode ? indexOf.value(options.centerRelPath, -1) : -1;

@@ -873,6 +873,43 @@ private slots:
         QVERIFY(captureRes.content.contains(QStringLiteral("# 测试采集")));
         QVERIFY(!captureRes.content.contains(QStringLiteral("---\n\n# 测试采集")));
     }
+
+    void graphShowTagsAndForceTuning()
+    {
+        DefaultKnowledgeEngine engine;
+        NoteMeta n1;
+        n1.relPath = QStringLiteral("a.md");
+        n1.title = QStringLiteral("A");
+        n1.tags = {QStringLiteral("项目"), QStringLiteral("Qt")};
+        NoteMeta n2;
+        n2.relPath = QStringLiteral("b.md");
+        n2.title = QStringLiteral("B");
+        n2.tags = {QStringLiteral("Qt")};
+
+        GraphFilterOptions withoutTags;
+        withoutTags.showTags = false;
+        const GraphData g0 = engine.computeGraphLayoutEx({n1, n2}, {}, withoutTags);
+        QCOMPARE(g0.nodes.size(), 2);
+        QCOMPARE(g0.edges.size(), 0);
+
+        GraphFilterOptions withTags;
+        withTags.showTags = true;
+        withTags.linkDistance = 1.6;
+        withTags.repelStrength = 1.8;
+        withTags.centerStrength = 0.8;
+        const GraphData g1 = engine.computeGraphLayoutEx({n1, n2}, {}, withTags);
+        QCOMPARE(g1.nodes.size(), 4);
+        QCOMPARE(g1.edges.size(), 3);
+        bool hasQtTagNode = false;
+        for (const GraphNode& node : g1.nodes) {
+            if (node.id == QLatin1String("tag:Qt")) {
+                hasQtTagNode = true;
+                QCOMPARE(node.title, QStringLiteral("#Qt"));
+                QCOMPARE(node.degree, 2);
+            }
+        }
+        QVERIFY(hasQtTagNode);
+    }
 };
 
 QTEST_GUILESS_MAIN(TestCore)

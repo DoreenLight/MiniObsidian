@@ -11,6 +11,7 @@
 | 黄曲月 | `hqy-1` | 核心组 | `src/core/`（双链/标签解析、Note Refactor、模板、图谱布局、AI 上下文） |
 | 焦怡煖 | `Jiao-Yixuan18` | 数据/测试组 | `src/data/`、`tests/`（SQLite + FTS5 索引、文件扫描、测试 Vault、缺陷表） |
 
+
 ## 快速构建与测试（Windows 11 + Qt 6.8 + MinGW 13.1.0）
 
 脚本会自动探测本机 Qt 6.8 路径，并锁定配套的 MinGW 13.1.0（防止误抓其他版本编译器）：

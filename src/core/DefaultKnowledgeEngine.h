@@ -36,6 +36,23 @@ public:
 
     QString buildApiSystemPrompt(const AiRequest& request) const override;
     QVector<AiFileAction> parseAiFileActions(const QString& aiResponseText) const override;
+
+    // --- [v2.0] Query syntax, unbounded Barnes-Hut graph, anchors & hover preview ---
+    SearchQuerySpec parseSearchQuery(const QString& rawQuery,
+                                     const QString& extraTagFilter = {}) const override;
+
+    GraphData computeGraphLayoutEx(const QVector<NoteMeta>& notes,
+                                   const QVector<NoteLink>& links,
+                                   const GraphFilterOptions& options) const override;
+
+    QString linkMentionInMarkdown(const QString& rawMarkdown,
+                                  const UnlinkedMention& mention,
+                                  const QString& targetTitle) const override;
+
+    QString toHoverPreviewMarkdown(
+        const QString& rawMarkdown,
+        const std::function<QString(const QString&)>& resolveTarget,
+        int maxChars = 500) const override;
 };
 
 } // namespace miniobsidian

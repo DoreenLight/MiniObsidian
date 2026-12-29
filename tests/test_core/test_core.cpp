@@ -1,7 +1,9 @@
 #include "core/DefaultKnowledgeEngine.h"
 
+#include <QElapsedTimer>
 #include <QTest>
 
+#include <algorithm>
 #include <cmath>
 
 using namespace miniobsidian;
@@ -66,14 +68,23 @@ private slots:
         QVERIFY(parsed.summary.size() <= 150);
         QVERIFY(parsed.summary.startsWith(QStringLiteral("# 算法")));
 
-        QCOMPARE(parsed.outgoingLinks.size(), 3);
+        // [v2.0] outgoingLinks keeps every occurrence (no target-based dedup).
+        QCOMPARE(parsed.outgoingLinks.size(), 4);
         QCOMPARE(parsed.outgoingLinks[0].targetTitle, QStringLiteral("入门"));
         QVERIFY(parsed.outgoingLinks[0].alias.isEmpty());
         QCOMPARE(parsed.outgoingLinks[0].sourcePath, QStringLiteral("算法/入门.md"));
+        QCOMPARE(parsed.outgoingLinks[0].lineNumber, 5);
+        QVERIFY(parsed.outgoingLinks[0].contextSnippet.contains(QStringLiteral("[[入门]]")));
         QCOMPARE(parsed.outgoingLinks[1].targetTitle, QStringLiteral("二分查找"));
         QCOMPARE(parsed.outgoingLinks[1].alias, QStringLiteral("查找算法"));
-        QCOMPARE(parsed.outgoingLinks[2].targetTitle, QStringLiteral("未建笔记"));
-        QCOMPARE(parsed.outgoingLinks[2].alias, QStringLiteral("别名"));
+        QCOMPARE(parsed.outgoingLinks[1].lineNumber, 6);
+        QCOMPARE(parsed.outgoingLinks[2].targetTitle, QStringLiteral("二分查找"));
+        QVERIFY(parsed.outgoingLinks[2].alias.isEmpty());
+        QCOMPARE(parsed.outgoingLinks[2].lineNumber, 6);
+        QCOMPARE(parsed.outgoingLinks[3].targetTitle, QStringLiteral("未建笔记"));
+        QCOMPARE(parsed.outgoingLinks[3].anchor, QStringLiteral("小节"));
+        QCOMPARE(parsed.outgoingLinks[3].alias, QStringLiteral("别名"));
+        QCOMPARE(parsed.outgoingLinks[3].lineNumber, 6);
 
         QVERIFY(parsed.tags.contains(QStringLiteral("数据结构")));
         QVERIFY(parsed.tags.contains(QStringLiteral("算法/查找")));
@@ -251,11 +262,12 @@ private slots:
             "#标签 与 # Hello World\n");
         const ParsedNote parsed = engine.parseNote(QStringLiteral("Notes/Hello World.MD"), md);
         QCOMPARE(parsed.title, QStringLiteral("Hello World"));
-        QCOMPARE(parsed.outgoingLinks.size(), 3);
+        QCOMPARE(parsed.outgoingLinks.size(), 4);
         QCOMPARE(parsed.outgoingLinks[0].targetTitle, QStringLiteral("Hello World"));
-        QCOMPARE(parsed.outgoingLinks[1].targetTitle, QStringLiteral("hello world"));
-        QCOMPARE(parsed.outgoingLinks[2].targetTitle, QStringLiteral("Mixed Case Note"));
-        QCOMPARE(parsed.outgoingLinks[2].alias, QStringLiteral("别名"));
+        QCOMPARE(parsed.outgoingLinks[1].targetTitle, QStringLiteral("Hello World"));
+        QCOMPARE(parsed.outgoingLinks[2].targetTitle, QStringLiteral("hello world"));
+        QCOMPARE(parsed.outgoingLinks[3].targetTitle, QStringLiteral("Mixed Case Note"));
+        QCOMPARE(parsed.outgoingLinks[3].alias, QStringLiteral("别名"));
         QCOMPARE(parsed.tags, QStringList({QStringLiteral("标签")}));
     }
 
@@ -500,6 +512,291 @@ private slots:
                     QStringLiteral("```vault-action\n```json\n{not json\n```\n```"))
                     .isEmpty());
         QVERIFY(engine.parseAiFileActions(QStringLiteral("```vault-action\n")).isEmpty());
+    }
+
+    void testParseNoteV2AliasesHeadingsAndAnchors()
+    {
+        DefaultKnowledgeEngine engine;
+        const QString md = QStringLiteral(
+            "---\n"
+            "title: 主笔记\n"
+            "aliases: [AI, 人工智能]\n"
+            "tags: [技术]\n"
+            "---\n"
+            "# 第一节\n"
+            "提到 [[目标#小节|别名]] 与 [[目标#小节]] 和 [[#第三节]]。\n"
+            "```cpp\n"
+            "# 假标题\n"
+            "[[假链接#假小节]]\n"
+            "```\n"
+            "## 第二节\n"
+            "行内代码 `# 假标题二` 和 `[[假链接二]]` 忽略。\n"
+            "### 第三节 #\n");
+
+        const ParsedNote parsed = engine.parseNote(QStringLiteral("目录/主笔记.md"), md);
+        QCOMPARE(parsed.aliases, QStringList({QStringLiteral("AI"), QStringLiteral("人工智能")}));
+        QCOMPARE(parsed.headings.size(), 3);
+        QCOMPARE(parsed.headings[0].first, 5);
+        QCOMPARE(parsed.headings[0].second, QStringLiteral("第一节"));
+        QCOMPARE(parsed.headings[1].first, 11);
+        QCOMPARE(parsed.headings[1].second, QStringLiteral("第二节"));
+        QCOMPARE(parsed.headings[2].first, 13);
+        QCOMPARE(parsed.headings[2].second, QStringLiteral("第三节"));
+
+        QCOMPARE(parsed.outgoingLinks.size(), 3);
+        QCOMPARE(parsed.outgoingLinks[0].targetTitle, QStringLiteral("目标"));
+        QCOMPARE(parsed.outgoingLinks[0].anchor, QStringLiteral("小节"));
+        QCOMPARE(parsed.outgoingLinks[0].alias, QStringLiteral("别名"));
+        QCOMPARE(parsed.outgoingLinks[0].lineNumber, 6);
+        QVERIFY(parsed.outgoingLinks[0].contextSnippet.contains(QStringLiteral("[[目标#小节|别名]]")));
+        QVERIFY(parsed.outgoingLinks[0].contextSnippet.size() <= 120);
+        QCOMPARE(parsed.outgoingLinks[1].targetTitle, QStringLiteral("目标"));
+        QCOMPARE(parsed.outgoingLinks[1].anchor, QStringLiteral("小节"));
+        QVERIFY(parsed.outgoingLinks[1].alias.isEmpty());
+        QCOMPARE(parsed.outgoingLinks[1].lineNumber, 6);
+        QCOMPARE(parsed.outgoingLinks[2].targetTitle, QStringLiteral("主笔记"));
+        QCOMPARE(parsed.outgoingLinks[2].anchor, QStringLiteral("第三节"));
+        QVERIFY(parsed.outgoingLinks[2].alias.isEmpty());
+        QCOMPARE(parsed.outgoingLinks[2].lineNumber, 6);
+
+        const QString blockAliases = QStringLiteral(
+            "---\naliases:\n  - 别名一\n  - 别名二\n---\n正文\n");
+        const ParsedNote p2 = engine.parseNote(QStringLiteral("B.md"), blockAliases);
+        QCOMPARE(p2.aliases, QStringList({QStringLiteral("别名一"), QStringLiteral("别名二")}));
+        QVERIFY(p2.headings.isEmpty());
+    }
+
+    void testParseSearchQueryOperators()
+    {
+        DefaultKnowledgeEngine engine;
+        const QString raw = QStringLiteral(
+            "\"并行 计算\" 图算法 -过时 -\"旧版本\" tag:#算法/图 path:docs/ title:入门 #笔记 #笔记");
+        const SearchQuerySpec spec = engine.parseSearchQuery(raw, QStringLiteral("#核心"));
+        QCOMPARE(spec.rawQuery, raw);
+        QCOMPARE(spec.includeTerms,
+                 QStringList({QStringLiteral("并行 计算"), QStringLiteral("图算法")}));
+        QCOMPARE(spec.excludeTerms,
+                 QStringList({QStringLiteral("过时"), QStringLiteral("旧版本")}));
+        QCOMPARE(spec.tagFilters,
+                 QStringList({QStringLiteral("算法/图"), QStringLiteral("笔记"),
+                              QStringLiteral("核心")}));
+        QCOMPARE(spec.pathPrefix, QStringLiteral("docs/"));
+        QCOMPARE(spec.titleFilter, QStringLiteral("入门"));
+        QVERIFY(!spec.caseSensitive);
+
+        const SearchQuerySpec messy = engine.parseSearchQuery(
+            QStringLiteral("- \"空短语\" - tag: path: title: extra"), QStringLiteral("  "));
+        QCOMPARE(messy.includeTerms,
+                 QStringList({QStringLiteral("空短语"), QStringLiteral("extra")}));
+        QVERIFY(messy.excludeTerms.isEmpty());
+        QVERIFY(messy.tagFilters.isEmpty());
+        QVERIFY(messy.pathPrefix.isEmpty());
+        QVERIFY(messy.titleFilter.isEmpty());
+    }
+
+    void testComputeGraphLayoutExFiltersAndLocalHops()
+    {
+        DefaultKnowledgeEngine engine;
+        NoteMeta metaA = makeMeta(QStringLiteral("A.md"), {QStringLiteral("算法")});
+        metaA.aliases = {QStringLiteral("核心索引")};
+        const QVector<NoteMeta> notes{
+            metaA, makeMeta(QStringLiteral("B.md")), makeMeta(QStringLiteral("C.md")),
+            makeMeta(QStringLiteral("D.md")), makeMeta(QStringLiteral("ISO.md")),
+        };
+        const QVector<NoteLink> links{
+            makeLink(QStringLiteral("A.md"), QStringLiteral("B"), true, QStringLiteral("B.md")),
+            makeLink(QStringLiteral("B.md"), QStringLiteral("C"), true, QStringLiteral("C.md")),
+            makeLink(QStringLiteral("C.md"), QStringLiteral("D"), true, QStringLiteral("D.md")),
+            makeLink(QStringLiteral("A.md"), QStringLiteral("幽灵"), false),
+            makeLink(QStringLiteral("A.md"), QStringLiteral("B"), true, QStringLiteral("B.md")),
+        };
+
+        GraphFilterOptions options;
+        options.showDangling = false;
+        const GraphData noDangling = engine.computeGraphLayoutEx(notes, links, options);
+        QCOMPARE(noDangling.nodes.size(), 5);
+        QCOMPARE(noDangling.edges.size(), 3);
+
+        options.showOrphans = false;
+        const GraphData noOrphans = engine.computeGraphLayoutEx(notes, links, options);
+        QCOMPARE(noOrphans.nodes.size(), 4);
+        for (const GraphNode& node : noOrphans.nodes) {
+            QVERIFY(node.id != QStringLiteral("ISO.md"));
+            QVERIFY(!node.isDangling);
+        }
+
+        options = GraphFilterOptions{};
+        options.searchFilter = QStringLiteral("核心索引"); // YAML alias match
+        const GraphData filtered = engine.computeGraphLayoutEx(notes, links, options);
+        QCOMPARE(filtered.nodes.size(), 1);
+        QCOMPARE(filtered.nodes[0].id, QStringLiteral("A.md"));
+        QVERIFY(filtered.edges.isEmpty());
+
+        options = GraphFilterOptions{};
+        options.centerRelPath = QStringLiteral("A.md");
+        options.maxHops = 1;
+        const GraphData hop1 = engine.computeGraphLayoutEx(notes, links, options);
+        QCOMPARE(hop1.nodes.size(), 3);
+        QCOMPARE(hop1.edges.size(), 2);
+        for (const GraphNode& node : hop1.nodes) {
+            if (node.id == QStringLiteral("A.md")) {
+                QVERIFY(std::abs(node.x) < 1e-6 && std::abs(node.y) < 1e-6);
+            }
+        }
+
+        options.maxHops = 2;
+        const GraphData hop2 = engine.computeGraphLayoutEx(notes, links, options);
+        QCOMPARE(hop2.nodes.size(), 4);
+        options.maxHops = 3;
+        const GraphData hop3 = engine.computeGraphLayoutEx(notes, links, options);
+        QCOMPARE(hop3.nodes.size(), 5);
+
+        options.maxHops = 0; // clamped to 1
+        const GraphData hopDefault = engine.computeGraphLayoutEx(notes, links, options);
+        QCOMPARE(hopDefault.nodes.size(), 3);
+
+        options.maxHops = 3;
+        const GraphData hop3Again = engine.computeGraphLayoutEx(notes, links, options);
+        QCOMPARE(hop3Again.nodes.size(), hop3.nodes.size());
+        for (int i = 0; i < hop3.nodes.size(); ++i) {
+            QCOMPARE(hop3Again.nodes[i].id, hop3.nodes[i].id);
+            QCOMPARE(hop3Again.nodes[i].x, hop3.nodes[i].x);
+            QCOMPARE(hop3Again.nodes[i].y, hop3.nodes[i].y);
+        }
+    }
+
+    void testComputeGraphLayoutEx500NodesBarnesHutPerformance()
+    {
+        DefaultKnowledgeEngine engine;
+        const int n = 500;
+        QVector<NoteMeta> notes;
+        QVector<NoteLink> links;
+        notes.reserve(n);
+        links.reserve(n * 3);
+        for (int i = 0; i < n; ++i) {
+            notes.push_back(makeMeta(QStringLiteral("N%1.md").arg(i, 3, 10, QChar(u'0'))));
+        }
+        for (int i = 0; i < n; ++i) {
+            for (int k = 1; k <= 3; ++k) {
+                const int j = (i + k * 7) % n;
+                links.push_back(makeLink(notes[i].relPath,
+                                         notes[j].title, true, notes[j].relPath));
+            }
+        }
+
+        const GraphFilterOptions options;
+        QElapsedTimer timer;
+        timer.start();
+        const GraphData graph = engine.computeGraphLayoutEx(notes, links, options);
+        const qint64 elapsedMs = timer.elapsed();
+        QVERIFY2(elapsedMs < 150,
+                 qPrintable(QStringLiteral("500-node layout took %1 ms (limit 150 ms)")
+                                .arg(elapsedMs)));
+        QCOMPARE(graph.nodes.size(), n);
+        QVERIFY(graph.edges.size() > 1000);
+
+        double minPairDistance = 1e9;
+        bool outsideLegacyBox = false;
+        for (int i = 0; i < graph.nodes.size(); ++i) {
+            const GraphNode& a = graph.nodes[i];
+            if (a.x < 0.0 || a.x > 1000.0 || a.y < 0.0 || a.y > 700.0) {
+                outsideLegacyBox = true;
+            }
+            for (int j = i + 1; j < graph.nodes.size(); ++j) {
+                minPairDistance = std::min(minPairDistance, distance(a, graph.nodes[j]));
+            }
+        }
+        QVERIFY2(outsideLegacyBox, "Unbounded layout should not be clipped to 1000x700");
+        QVERIFY2(minPairDistance >= 55.0,
+                 qPrintable(QStringLiteral("Minimum node distance was %1").arg(minPairDistance)));
+
+        const GraphData again = engine.computeGraphLayoutEx(notes, links, options);
+        QCOMPARE(again.nodes.size(), graph.nodes.size());
+        for (int i = 0; i < graph.nodes.size(); ++i) {
+            QCOMPARE(again.nodes[i].id, graph.nodes[i].id);
+            QCOMPARE(again.nodes[i].x, graph.nodes[i].x);
+            QCOMPARE(again.nodes[i].y, graph.nodes[i].y);
+        }
+    }
+
+    void testLinkMentionInMarkdownAndHoverPreview()
+    {
+        DefaultKnowledgeEngine engine;
+        const QString md = QStringLiteral(
+            "---\ntitle: 源笔记\n---\n"
+            "今天见到人工智能与 AI 的发展。\n"
+            "```\n"
+            "人工智能\n"
+            "```\n"
+            "行内代码 `人工智能` 与已有 [[人工智能]]。\n");
+        const QStringList lines = md.split(QChar(u'\n'));
+
+        UnlinkedMention mention;
+        mention.lineNumber = 3;
+        mention.matchStart = lines[3].indexOf(QStringLiteral("人工智能"));
+        mention.matchLength = 4;
+        mention.matchedTerm = QStringLiteral("人工智能");
+        const QString titleLinked = engine.linkMentionInMarkdown(md, mention,
+                                                                 QStringLiteral("人工智能"));
+        QVERIFY(titleLinked.contains(QStringLiteral("今天见到[[人工智能]]与 AI 的发展。")));
+
+        UnlinkedMention aliasMention = mention;
+        aliasMention.matchStart = lines[3].indexOf(QStringLiteral("AI"));
+        aliasMention.matchLength = 2;
+        aliasMention.matchedTerm = QStringLiteral("AI");
+        const QString aliasLinked = engine.linkMentionInMarkdown(md, aliasMention,
+                                                                 QStringLiteral("人工智能"));
+        QVERIFY(aliasLinked.contains(QStringLiteral("[[人工智能|AI]]")));
+
+        UnlinkedMention codeMention;
+        codeMention.lineNumber = 5;
+        codeMention.matchStart = 0;
+        codeMention.matchLength = 4;
+        codeMention.matchedTerm = QStringLiteral("人工智能");
+        QCOMPARE(engine.linkMentionInMarkdown(md, codeMention, QStringLiteral("人工智能")), md);
+
+        UnlinkedMention inlineCodeMention;
+        inlineCodeMention.lineNumber = 7;
+        inlineCodeMention.matchStart = lines[7].indexOf(QStringLiteral("人工智能"));
+        inlineCodeMention.matchLength = 4;
+        inlineCodeMention.matchedTerm = QStringLiteral("人工智能");
+        QCOMPARE(engine.linkMentionInMarkdown(md, inlineCodeMention, QStringLiteral("人工智能")),
+                 md);
+
+        UnlinkedMention existingLinkMention;
+        existingLinkMention.lineNumber = 7;
+        existingLinkMention.matchStart = lines[7].lastIndexOf(QStringLiteral("人工智能"));
+        existingLinkMention.matchLength = 4;
+        existingLinkMention.matchedTerm = QStringLiteral("人工智能");
+        QCOMPARE(engine.linkMentionInMarkdown(md, existingLinkMention, QStringLiteral("人工智能")),
+                 md);
+
+        UnlinkedMention invalidMention = mention;
+        invalidMention.lineNumber = 999;
+        QCOMPARE(engine.linkMentionInMarkdown(md, invalidMention, QStringLiteral("人工智能")), md);
+        UnlinkedMention mismatchedMention = mention;
+        mismatchedMention.matchedTerm = QStringLiteral("其他词");
+        QCOMPARE(engine.linkMentionInMarkdown(md, mismatchedMention, QStringLiteral("人工智能")),
+                 md);
+
+        auto resolve = [](const QString& target) -> QString {
+            return target == QStringLiteral("已存在") ? QStringLiteral("已存在.md") : QString();
+        };
+        const QString hoverSource = QStringLiteral(
+            "---\ntitle: 卡片\n---\n"
+            "第一段 [[已存在|显示]] 与文字。\n"
+            "```\n"
+            "这是代码块里的文字不应被劈开\n"
+            "```\n"
+            "第二段 [[悬空]] 后面的内容足够长用于触发安全截断逻辑。\n");
+        const QString hover = engine.toHoverPreviewMarkdown(hoverSource, resolve, 45);
+        QVERIFY(!hover.contains(QStringLiteral("title: 卡片")));
+        QVERIFY(hover.contains(QStringLiteral("[显示](wikilink://已存在)")));
+        QCOMPARE(hover.count(QStringLiteral("```")) % 2, 0);
+        QVERIFY(!hover.contains(QStringLiteral("[[已存在")));
+        const QString fullHover = engine.toHoverPreviewMarkdown(
+            QStringLiteral("短正文 [[已存在]]"), resolve, 500);
+        QCOMPARE(fullHover, QStringLiteral("短正文 [已存在](wikilink://已存在)"));
     }
 };
 

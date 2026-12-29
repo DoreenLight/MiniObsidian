@@ -1,188 +1,511 @@
 #include "data/SqliteNoteRepository.h"
 
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QSaveFile>
+#include <QSqlError>
+#include <QSqlQuery>
+#include <QUuid>
+
 namespace miniobsidian {
+namespace {
+bool fail(QString* error, const QString& message)
+{
+    if (error)
+        *error = message;
+    return false;
+}
+
+// Reject aliases and links before creating directories or opening files.
+QString checkedPath(const QString& root, const QString& rel, bool templ = false)
+{
+    if (root.isEmpty() || !rel.endsWith(".md", Qt::CaseInsensitive)
+        || rel.contains('\\') || rel.contains(':') || rel.contains(QChar::Null)
+        || templ != rel.startsWith("_templates/"))
+        return {};
+    QString path = root;
+    for (const auto& part : rel.split('/')) {
+        if (part.isEmpty() || part.endsWith('.') || part.endsWith(' ')
+            || !part.compare(".miniobsidian", Qt::CaseInsensitive)
+            || (!templ && !part.compare("_templates", Qt::CaseInsensitive)))
+            return {};
+        path = QDir(path).filePath(part);
+        QFileInfo info(path);
+        if (info.isSymLink() || info.isJunction())
+            return {};
+    }
+    return path;
+}
+
+QString folder(const QString& path)
+{
+    return path.contains('/') ? path.left(path.lastIndexOf('/')) : QStringLiteral("");
+}
+
+QSqlQuery query(const QSqlDatabase& db, const QString& sql, const QVariantList& args = {})
+{
+    QSqlQuery q(db);
+    if (q.prepare(sql)) {
+        for (const auto& arg : args)
+            q.addBindValue(arg);
+        if (q.exec())
+            return q;
+    }
+    qWarning() << q.lastError().text();
+    return q;
+}
+
+template<class Operation>
+bool transaction(QSqlDatabase db, QString* error, Operation op)
+{
+    if (!db.transaction())
+        return fail(error, db.lastError().text());
+    auto exec = [&](const QString& sql, const QVariantList& args = {}) {
+        auto q = query(db, sql, args);
+        return q.isActive() || fail(error, q.lastError().text());
+    };
+    if (op(exec)) {
+        if (db.commit())
+            return true;
+        fail(error, db.lastError().text());
+    }
+    db.rollback();
+    return false;
+}
+
+QStringList tagsFor(const QSqlDatabase& db, const QString& path)
+{
+    QStringList tags;
+    auto q = query(db, "SELECT tag FROM tags WHERE path=? ORDER BY rowid", {path});
+    while (q.next())
+        tags << q.value(0).toString();
+    return tags;
+}
+
+QVector<NoteMeta> metadata(const QSqlDatabase& db, const QString& where = {},
+                           const QVariantList& args = {})
+{
+    QVector<NoteMeta> result;
+    auto q = query(db, "SELECT path,title,mtime,summary,"
+                       "(SELECT COUNT(DISTINCT source) FROM links WHERE target_path=n.path) "
+                       "FROM notes n " + where + " ORDER BY path", args);
+    while (q.next()) {
+        const auto path = q.value(0).toString();
+        result.append(NoteMeta{path, q.value(1).toString(), folder(path), q.value(2).toLongLong(),
+                               q.value(3).toString(), q.value(4).toInt(), tagsFor(db, path)});
+    }
+    return result;
+}
+
+QVector<NoteLink> linksFor(const QSqlDatabase& db, const QString& where = {},
+                           const QVariantList& args = {})
+{
+    QVector<NoteLink> result;
+    auto q = query(db, "SELECT source,target,target_path,alias FROM links " + where
+                       + " ORDER BY source,rowid", args);
+    while (q.next())
+        result.append(NoteLink{q.value(0).toString(), q.value(1).toString(), q.value(2).toString(),
+                               q.value(3).toString(), !q.isNull(2)});
+    return result;
+}
+
+QString linkKey(QString title)
+{
+    title = title.trimmed();
+    if (title.startsWith("[[") && title.endsWith("]]"))
+        title = title.mid(2, title.size() - 4).section('|', 0, 0).trimmed();
+    if (title.endsWith(".md", Qt::CaseInsensitive))
+        title.chop(3);
+    return title;
+}
+} // namespace
 
 SqliteNoteRepository::~SqliteNoteRepository()
 {
     closeVault();
 }
 
-bool SqliteNoteRepository::openVault(const QString& vaultRootPath, QString* errorMsg)
+bool SqliteNoteRepository::openVault(const QString& path, QString* error)
 {
-    Q_UNUSED(errorMsg);
-    m_vaultRootPath = vaultRootPath;
-    m_open = !vaultRootPath.isEmpty();
-    return m_open;
+    closeVault();
+    if (path.isEmpty() || !QFileInfo(path).isDir())
+        return fail(error, "Vault directory does not exist");
+    QDir root(QFileInfo(path).canonicalFilePath());
+    QFileInfo cache(root.filePath(".miniobsidian"));
+    QFileInfo index(root.filePath(".miniobsidian/index.db"));
+    if (cache.isSymLink() || cache.isJunction() || index.isSymLink()
+        || !root.mkpath(".miniobsidian"))
+        return fail(error, "Invalid vault cache directory");
+
+    m_db = QSqlDatabase::addDatabase("QSQLITE", QUuid::createUuid().toString());
+    m_db.setDatabaseName(index.absoluteFilePath());
+    if (!m_db.open()) {
+        fail(error, m_db.lastError().text());
+        closeVault();
+        return false;
+    }
+    const QStringList schema = {
+        "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY,path TEXT UNIQUE,title TEXT,mtime INTEGER,summary TEXT)",
+        "CREATE INDEX IF NOT EXISTS titles ON notes(title)",
+        "CREATE TABLE IF NOT EXISTS links(source TEXT,target TEXT,target_path TEXT,alias TEXT,key_title TEXT)",
+        "CREATE INDEX IF NOT EXISTS sources ON links(source)",
+        "CREATE INDEX IF NOT EXISTS targets ON links(target_path)",
+        "CREATE INDEX IF NOT EXISTS link_titles ON links(key_title)",
+        "CREATE TABLE IF NOT EXISTS tags(path TEXT,tag TEXT,PRIMARY KEY(path,tag))",
+        "CREATE INDEX IF NOT EXISTS tag_names ON tags(tag)",
+        "CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(title,body,tokenize='trigram')"
+    };
+    if (!transaction(m_db, error, [&](auto exec) {
+            for (const auto& sql : schema)
+                if (!exec(sql))
+                    return false;
+            return true;
+        })) {
+        closeVault();
+        return false;
+    }
+    m_vaultRootPath = root.absolutePath();
+    return true;
 }
 
 void SqliteNoteRepository::closeVault()
 {
-    m_open = false;
     m_vaultRootPath.clear();
+    if (!m_db.isValid())
+        return;
+    const auto name = m_db.connectionName();
+    m_db.close();
+    m_db = QSqlDatabase();
+    QSqlDatabase::removeDatabase(name);
 }
 
-bool SqliteNoteRepository::isOpen() const
-{
-    return m_open;
-}
-
-QString SqliteNoteRepository::vaultRootPath() const
-{
-    return m_vaultRootPath;
-}
+bool SqliteNoteRepository::isOpen() const { return m_db.isOpen(); }
+QString SqliteNoteRepository::vaultRootPath() const { return m_vaultRootPath; }
 
 QVector<VaultFileEntry> SqliteNoteRepository::scanDiskChanges() const
 {
-    return {};
+    QVector<VaultFileEntry> changes;
+    if (!isOpen())
+        return changes;
+    QMap<QString, qint64> indexed;
+    auto q = query(m_db, "SELECT path,mtime FROM notes");
+    while (q.next())
+        indexed.insert(q.value(0).toString(), q.value(1).toLongLong());
+
+    QStringList dirs{""};
+    while (!dirs.isEmpty()) {
+        const auto prefix = dirs.takeLast();
+        QDir dir(QDir(m_vaultRootPath).filePath(prefix));
+        for (const auto& info : dir.entryInfoList(QDir::AllEntries | QDir::Hidden
+                                                 | QDir::NoDotAndDotDot | QDir::NoSymLinks)) {
+            const auto name = info.fileName();
+            if (info.isJunction() || !name.compare("_templates", Qt::CaseInsensitive)
+                || !name.compare(".miniobsidian", Qt::CaseInsensitive))
+                continue;
+            const auto path = prefix + name;
+            if (info.isDir()) {
+                dirs << path + "/";
+            } else if (name.endsWith(".md", Qt::CaseInsensitive)) {
+                const auto time = info.lastModified().toMSecsSinceEpoch();
+                if (!indexed.contains(path) || indexed.value(path) != time)
+                    changes.append(VaultFileEntry{path, time, false});
+                indexed.remove(path);
+            }
+        }
+    }
+    for (auto it = indexed.cbegin(); it != indexed.cend(); ++it)
+        changes.append(VaultFileEntry{it.key(), 0, true});
+    return changes;
 }
 
-bool SqliteNoteRepository::upsertNoteIndex(const NoteDocument& doc,
-                                           const ParsedNote& parsed,
-                                           QString* errorMsg)
+QString SqliteNoteRepository::resolveLinkTarget(const QString& title, const QString& from) const
 {
-    Q_UNUSED(doc);
-    Q_UNUSED(parsed);
-    Q_UNUSED(errorMsg);
-    return true;
+    if (!isOpen())
+        return {};
+    const auto key = linkKey(title);
+    if (key.contains('/')) {
+        auto q = query(m_db, "SELECT path FROM notes WHERE path=?", {key + ".md"});
+        return q.next() ? q.value(0).toString() : QString();
+    }
+    // Prefer a sibling, then the root note, then stable lexical order.
+    const auto dir = folder(from);
+    const auto local = dir.isEmpty() ? key + ".md" : dir + "/" + key + ".md";
+    auto q = query(m_db, "SELECT path FROM notes WHERE title=? "
+                         "ORDER BY path=? DESC,path=? DESC,path LIMIT 1", {key, local, key + ".md"});
+    return q.next() ? q.value(0).toString() : QString();
 }
 
-bool SqliteNoteRepository::removeNoteIndex(const QString& relPath, QString* errorMsg)
+// One transaction also covers both sides of a rename. Disk sync calls never rewrite Markdown.
+bool SqliteNoteRepository::updateIndex(const QString& oldPath, const NoteDocument* doc,
+                                       const ParsedNote* parsed, QString* error)
 {
-    Q_UNUSED(relPath);
-    Q_UNUSED(errorMsg);
-    return true;
+    const auto path = doc ? doc->meta.relPath : oldPath;
+    if (checkedPath(m_vaultRootPath, path).isEmpty()
+        || (!oldPath.isEmpty() && checkedPath(m_vaultRootPath, oldPath).isEmpty()))
+        return fail(error, "Invalid note path or closed vault");
+    return transaction(m_db, error, [&](auto exec) {
+        QStringList affected;
+        QStringList paths{path};
+        if (!oldPath.isEmpty() && oldPath != path)
+            paths << oldPath;
+        for (const auto& p : paths) {
+            affected << QFileInfo(p).completeBaseName();
+            if (!exec("DELETE FROM notes_fts WHERE rowid=(SELECT rowid FROM notes WHERE path=?)", {p})
+                || !exec("DELETE FROM tags WHERE path=?", {p})
+                || !exec("DELETE FROM links WHERE source=?", {p})
+                || !exec("DELETE FROM notes WHERE path=?", {p}))
+                return false;
+        }
+        if (doc) {
+            const auto title = QFileInfo(path).completeBaseName();
+            if (!exec("INSERT INTO notes(path,title,mtime,summary) VALUES(?,?,?,?)",
+                      {path, title, doc->meta.mtimeMs, parsed->summary})
+                || !exec("INSERT INTO notes_fts(rowid,title,body) "
+                         "SELECT rowid,title,? FROM notes WHERE path=?", {doc->content, path}))
+                return false;
+            for (const auto& tag : parsed->tags)
+                if (!tag.isEmpty() && !exec("INSERT OR IGNORE INTO tags VALUES(?,?)", {path, tag}))
+                    return false;
+            for (const auto& link : parsed->outgoingLinks) {
+                const auto target = link.targetTitle;
+                const auto resolved = resolveLinkTarget(target, path);
+                if (!exec("INSERT INTO links VALUES(?,?,?,?,?)",
+                          {path, target, resolved.isEmpty() ? QVariant() : QVariant(resolved), link.alias,
+                           linkKey(target).section('/', -1)}))
+                    return false;
+            }
+        }
+        // A new/deleted sibling can change resolution even for previously resolved links.
+        affected.removeDuplicates();
+        for (const auto& title : affected) {
+            auto q = query(m_db, "SELECT rowid,source,target FROM links WHERE key_title=?", {title});
+            if (!q.isActive())
+                return fail(error, q.lastError().text());
+            while (q.next()) {
+                const auto resolved = resolveLinkTarget(q.value(2).toString(), q.value(1).toString());
+                if (!exec("UPDATE links SET target_path=? WHERE rowid=?", {resolved.isEmpty() ? QVariant() : QVariant(resolved), q.value(0)}))
+                    return false;
+            }
+        }
+        return true;
+    });
+}
+
+bool SqliteNoteRepository::upsertNoteIndex(const NoteDocument& doc, const ParsedNote& parsed,
+                                           QString* error)
+{
+    return updateIndex({}, &doc, &parsed, error);
+}
+
+bool SqliteNoteRepository::removeNoteIndex(const QString& path, QString* error)
+{
+    return updateIndex(path, nullptr, nullptr, error);
 }
 
 QVector<NoteMeta> SqliteNoteRepository::listAllNotes() const
 {
-    return {};
+    return isOpen() ? metadata(m_db) : QVector<NoteMeta>{};
 }
 
 QHash<QString, int> SqliteNoteRepository::folderNoteCounts() const
 {
-    return {};
+    QHash<QString, int> counts;
+    if (isOpen()) {
+        auto q = query(m_db, "SELECT path FROM notes");
+        while (q.next())
+            ++counts[folder(q.value(0).toString())];
+    }
+    return counts;
 }
 
-std::optional<NoteDocument> SqliteNoteRepository::readNote(const QString& relPath,
-                                                           QString* errorMsg) const
+qint64 SqliteNoteRepository::getDiskMtimeMs(const QString& path) const
 {
-    Q_UNUSED(relPath);
-    Q_UNUSED(errorMsg);
-    return std::nullopt;
+    const auto full = checkedPath(m_vaultRootPath, path);
+    if (full.isEmpty())
+        return 0;
+    const QFileInfo file(full);
+    return file.isFile() ? file.lastModified().toMSecsSinceEpoch() : 0;
 }
 
-bool SqliteNoteRepository::saveNote(const QString& relPath,
-                                    const QString& content,
-                                    const ParsedNote& parsed,
-                                    QString* errorMsg)
+std::optional<NoteDocument> SqliteNoteRepository::readNote(const QString& path, QString* error) const
 {
-    Q_UNUSED(relPath);
-    Q_UNUSED(content);
-    Q_UNUSED(parsed);
-    Q_UNUSED(errorMsg);
-    return false;
+    QFile file(checkedPath(m_vaultRootPath, path));
+    if (file.fileName().isEmpty() || !file.open(QIODevice::ReadOnly)) {
+        fail(error, "Cannot read note: " + path);
+        return std::nullopt;
+    }
+    auto meta = metadata(m_db, "WHERE path=?", {path}).value(0);
+    meta.relPath = path;
+    meta.title = QFileInfo(path).completeBaseName();
+    meta.folderPath = folder(path);
+    meta.mtimeMs = getDiskMtimeMs(path);
+    const auto bytes = file.readAll();
+    if (file.error() != QFileDevice::NoError) {
+        fail(error, file.errorString());
+        return std::nullopt;
+    }
+    return NoteDocument{meta, QString::fromUtf8(bytes)};
 }
 
-bool SqliteNoteRepository::createNote(const QString& relPath,
-                                      const QString& initialContent,
-                                      const ParsedNote& parsed,
-                                      QString* errorMsg)
+bool SqliteNoteRepository::saveNote(const QString& path, const QString& content,
+                                    const ParsedNote& parsed, QString* error)
 {
-    Q_UNUSED(relPath);
-    Q_UNUSED(initialContent);
-    Q_UNUSED(parsed);
-    Q_UNUSED(errorMsg);
-    return false;
+    const auto full = checkedPath(m_vaultRootPath, path);
+    if (full.isEmpty() || !QDir().mkpath(QFileInfo(full).absolutePath()))
+        return fail(error, "Invalid or inaccessible note path");
+    QSaveFile file(full);
+    const auto bytes = content.toUtf8();
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
+        return fail(error, file.errorString());
+
+    // Disk is authoritative. A failed index commit is recoverable by the next scan.
+    NoteDocument doc;
+    doc.meta.relPath = path;
+    doc.meta.mtimeMs = getDiskMtimeMs(path);
+    doc.content = content;
+    return upsertNoteIndex(doc, parsed, error);
 }
 
-bool SqliteNoteRepository::renameNote(const QString& oldRelPath,
-                                      const QString& newRelPath,
-                                      const ParsedNote& parsed,
-                                      QString* errorMsg)
+bool SqliteNoteRepository::createNote(const QString& path, const QString& content,
+                                      const ParsedNote& parsed, QString* error)
 {
-    Q_UNUSED(oldRelPath);
-    Q_UNUSED(newRelPath);
-    Q_UNUSED(parsed);
-    Q_UNUSED(errorMsg);
-    return false;
+    const auto full = checkedPath(m_vaultRootPath, path);
+    if (full.isEmpty() || !QDir().mkpath(QFileInfo(full).absolutePath()))
+        return fail(error, "Invalid or inaccessible note path");
+    QFile file(full);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+        return fail(error, file.errorString());
+    const auto bytes = content.toUtf8();
+    if (file.write(bytes) != bytes.size() || !file.flush()) {
+        fail(error, file.errorString());
+        file.remove();
+        return false;
+    }
+    file.close();
+    NoteDocument doc;
+    doc.meta.relPath = path;
+    doc.meta.mtimeMs = getDiskMtimeMs(path);
+    doc.content = content;
+    return upsertNoteIndex(doc, parsed, error);
 }
 
-bool SqliteNoteRepository::deleteNote(const QString& relPath, QString* errorMsg)
+bool SqliteNoteRepository::renameNote(const QString& oldPath, const QString& path,
+                                      const ParsedNote& parsed, QString* error)
 {
-    Q_UNUSED(relPath);
-    Q_UNUSED(errorMsg);
-    return false;
+    const auto src = checkedPath(m_vaultRootPath, oldPath);
+    const auto dst = checkedPath(m_vaultRootPath, path);
+    if (src.isEmpty() || !QFileInfo(src).isFile() || dst.isEmpty() || QFileInfo::exists(dst)
+        || !QDir().mkpath(QFileInfo(dst).absolutePath()) || !QFile::rename(src, dst))
+        return fail(error, "Cannot rename note to " + path);
+    const auto doc = readNote(path, error);
+    return doc && updateIndex(oldPath, &*doc, &parsed, error);
 }
 
-qint64 SqliteNoteRepository::getDiskMtimeMs(const QString& relPath) const
+bool SqliteNoteRepository::deleteNote(const QString& path, QString* error)
 {
-    Q_UNUSED(relPath);
-    return 0;
+    const auto full = checkedPath(m_vaultRootPath, path);
+    if (full.isEmpty() || !QFile::remove(full))
+        return fail(error, "Cannot delete note: " + path);
+    return removeNoteIndex(path, error);
 }
 
-QString SqliteNoteRepository::resolveLinkTarget(const QString& targetTitle,
-                                                  const QString& fromRelPath) const
+QVector<NoteLink> SqliteNoteRepository::getOutgoingLinks(const QString& path) const
 {
-    Q_UNUSED(targetTitle);
-    Q_UNUSED(fromRelPath);
-    return {};
+    return isOpen() ? linksFor(m_db, "WHERE source=?", {path}) : QVector<NoteLink>{};
 }
 
-QVector<NoteLink> SqliteNoteRepository::getOutgoingLinks(const QString& relPath) const
+QVector<NoteLink> SqliteNoteRepository::getBacklinks(const QString& path) const
 {
-    Q_UNUSED(relPath);
-    return {};
-}
-
-QVector<NoteLink> SqliteNoteRepository::getBacklinks(const QString& relPath) const
-{
-    Q_UNUSED(relPath);
-    return {};
+    return isOpen() ? linksFor(m_db, "WHERE target_path=?", {path}) : QVector<NoteLink>{};
 }
 
 QVector<NoteLink> SqliteNoteRepository::getAllLinks() const
 {
-    return {};
+    return isOpen() ? linksFor(m_db) : QVector<NoteLink>{};
 }
 
 QVector<TagStat> SqliteNoteRepository::listTagStats() const
 {
-    return {};
+    QVector<TagStat> stats;
+    if (isOpen()) {
+        auto q = query(m_db, "SELECT tag,COUNT(*) FROM tags GROUP BY tag ORDER BY tag");
+        while (q.next())
+            stats.append(TagStat{q.value(0).toString(), q.value(1).toInt()});
+    }
+    return stats;
 }
 
-QVector<NoteMeta> SqliteNoteRepository::getNotesByTag(const QString& tagName) const
+QVector<NoteMeta> SqliteNoteRepository::getNotesByTag(const QString& tag) const
 {
-    Q_UNUSED(tagName);
-    return {};
+    return isOpen() ? metadata(m_db, "WHERE path IN (SELECT path FROM tags WHERE tag=?)", {tag})
+                    : QVector<NoteMeta>{};
 }
 
-int SqliteNoteRepository::renameTagAcrossVault(const QString& oldTag,
-                                               const QString& newTag,
-                                               QString* errorMsg)
+int SqliteNoteRepository::renameTagAcrossVault(const QString&, const QString&, QString* error)
 {
-    Q_UNUSED(oldTag);
-    Q_UNUSED(newTag);
-    Q_UNUSED(errorMsg);
+    fail(error, "Bulk tag editing requires Markdown re-parsing and is outside M1");
     return 0;
 }
 
 QStringList SqliteNoteRepository::listTemplates() const
 {
-    return {};
+    QStringList result;
+    if (!isOpen())
+        return result;
+    const QFileInfo templates(QDir(m_vaultRootPath).filePath("_templates"));
+    if (!templates.isDir() || templates.isSymLink() || templates.isJunction())
+        return result;
+    QDir dir(templates.absoluteFilePath());
+    for (const auto& name : dir.entryList({"*.md"}, QDir::Files | QDir::NoSymLinks, QDir::Name))
+        result << "_templates/" + name;
+    return result;
 }
 
-std::optional<QString> SqliteNoteRepository::readTemplate(const QString& templateRelPath) const
+std::optional<QString> SqliteNoteRepository::readTemplate(const QString& path) const
 {
-    Q_UNUSED(templateRelPath);
-    return std::nullopt;
+    QFile file(checkedPath(m_vaultRootPath, path, true));
+    if (file.fileName().isEmpty() || !file.open(QIODevice::ReadOnly))
+        return std::nullopt;
+    return QString::fromUtf8(file.readAll());
 }
 
-QVector<SearchHit> SqliteNoteRepository::searchNotes(const QString& query,
-                                                     const QString& tagFilter) const
+QVector<SearchHit> SqliteNoteRepository::searchNotes(const QString& input, const QString& tag) const
 {
-    Q_UNUSED(query);
-    Q_UNUSED(tagFilter);
-    return {};
+    QVector<SearchHit> hits;
+    const auto term = input.trimmed();
+    if (!isOpen() || term.isEmpty())
+        return hits;
+    const bool fts = term.toUcs4().size() >= 3;
+    QString sql = "SELECT n.path,n.title,body,";
+    sql += fts ? "-rank" : "1.0";
+    sql += " FROM notes_fts JOIN notes n ON n.id=notes_fts.rowid WHERE ";
+    QVariantList args;
+    if (fts) {
+        sql += "notes_fts MATCH ?";
+        args << "\"" + QString(term).replace("\"", "\"\"") + "\"";
+    } else {
+        sql += "(n.title LIKE ? ESCAPE '!' OR body LIKE ? ESCAPE '!')";
+        const auto pattern = "%" + QString(term).replace("!", "!!").replace("%", "!%")
+                                               .replace("_", "!_") + "%";
+        args << pattern << pattern;
+    }
+    if (!tag.isEmpty()) {
+        sql += " AND n.path IN (SELECT path FROM tags WHERE tag=?)";
+        args << tag;
+    }
+    auto q = query(m_db, sql + " ORDER BY 4 DESC,n.path", args);
+    while (q.next()) {
+        const auto path = q.value(0).toString();
+        const auto title = q.value(1).toString();
+        const auto body = q.value(2).toString();
+        const auto at = body.indexOf(term, 0, Qt::CaseInsensitive);
+        const auto start = qMax<qsizetype>(0, at - 36);
+        const auto end = at + term.size() + 54;
+        const auto snippet = at < 0 ? title : (start ? "…" : QString())
+            + body.mid(start, end - start).simplified() + (end < body.size() ? "…" : "");
+        hits.append(SearchHit{path, title, snippet, tagsFor(m_db, path), q.value(3).toDouble()});
+    }
+    return hits;
 }
-
 } // namespace miniobsidian

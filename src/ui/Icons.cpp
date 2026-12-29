@@ -153,6 +153,37 @@ void paintGeometry(QPainter& painter, UiIcon icon)
         painter.drawLine(QPointF(7, 17), QPointF(12, 12.5));
         painter.drawLine(QPointF(12, 12.5), QPointF(17, 17));
         break;
+    case UiIcon::Settings:
+        painter.drawEllipse(QPointF(12, 12), 3.2, 3.2);
+        painter.drawEllipse(QPointF(12, 12), 6.4, 6.4);
+        painter.drawLine(QPointF(12, 2.6), QPointF(12, 5.4));
+        painter.drawLine(QPointF(12, 18.6), QPointF(12, 21.4));
+        painter.drawLine(QPointF(2.6, 12), QPointF(5.4, 12));
+        painter.drawLine(QPointF(18.6, 12), QPointF(21.4, 12));
+        painter.drawLine(QPointF(5.4, 5.4), QPointF(7.4, 7.4));
+        painter.drawLine(QPointF(16.6, 16.6), QPointF(18.6, 18.6));
+        painter.drawLine(QPointF(18.6, 5.4), QPointF(16.6, 7.4));
+        painter.drawLine(QPointF(7.4, 16.6), QPointF(5.4, 18.6));
+        break;
+    case UiIcon::Undo:
+        painter.drawArc(QRectF(5.0, 7.6, 14.0, 11.0), 0, 180 * 16);
+        painter.drawLine(QPointF(5.0, 13.1), QPointF(8.2, 10.0));
+        painter.drawLine(QPointF(5.0, 13.1), QPointF(8.2, 16.2));
+        break;
+    case UiIcon::Send: {
+        QPainterPath path;
+        path.moveTo(3.5, 11.6);
+        path.lineTo(20.5, 3.8);
+        path.lineTo(13.6, 20.4);
+        path.lineTo(10.6, 13.0);
+        path.closeSubpath();
+        painter.drawPath(path);
+        painter.drawLine(QPointF(10.6, 13.0), QPointF(20.5, 3.8));
+        break;
+    }
+    case UiIcon::Stop:
+        painter.drawRoundedRect(QRectF(8.0, 8.0, 8.0, 8.0), 2, 2);
+        break;
     }
 }
 

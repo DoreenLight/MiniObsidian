@@ -24,6 +24,9 @@ public:
     void sendRequest(const AiRequest& request, const AiConfig& config) override;
     void cancel() override;
 
+    void setTransferTimeoutMs(int ms);
+    QString sessionId() const;
+
     static QUrl buildEndpointUrl(const QString& baseUrl);
     static QString parseSseLine(const QByteArray& rawLine, bool* isDone = nullptr);
     static QString parseNonStreamResponse(const QByteArray& body);
@@ -38,8 +41,10 @@ private:
     const IKnowledgeEngine* m_engine = nullptr;
     QNetworkAccessManager m_nam;
     QPointer<QNetworkReply> m_reply;
+    QString m_sessionId;
     QByteArray m_sseBuffer;
     QString m_accumulatedText;
+    int m_transferTimeoutMs = 60000;
     bool m_cancelled = false;
     bool m_seenDone = false;
 };

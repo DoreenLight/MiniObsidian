@@ -4,6 +4,7 @@
 #include "contracts/IKnowledgeEngine.h"
 #include "contracts/INoteRepository.h"
 
+#include <QElapsedTimer>
 #include <QHash>
 #include <QObject>
 #include <QSet>
@@ -102,6 +103,8 @@ private slots:
                              const QString& newTitle);
     void onReloadExternalRequested(const QString& relPath);
     void onAiSendRequested(const QString& prompt, bool includeLinkedNotes);
+    void onAiTestConnectionRequested(const miniobsidian::AiConfig& config);
+    void cancelAiConnectionTest();
     void onAiActionApplyRequested(const miniobsidian::AiFileAction& action);
     void onRenameTagRequested(const QString& oldTag, const QString& newTag);
     void executePendingSearch();
@@ -133,6 +136,9 @@ private:
     std::unique_ptr<IAiBackend> m_httpBackend;
     std::unique_ptr<IAiBackend> m_cliBackend;
     std::unique_ptr<IAiBackend> m_customBackend;
+    std::unique_ptr<IAiBackend> m_testBackend;
+    QTimer m_testTimeoutTimer;
+    QElapsedTimer m_testElapsedTimer;
     MainWindow* m_window = nullptr;
 
     AiConfig m_aiConfig;

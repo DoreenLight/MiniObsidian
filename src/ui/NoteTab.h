@@ -167,7 +167,7 @@ private:
     int m_backlinkCount = 0;
     bool m_loading = false;
     Mode m_mode = Mode::Edit;
-    ThemeColors m_colors = ThemeColors::darkTheme();
+    ThemeColors m_colors = ThemeColors::lightTheme();
 
     QWidget* m_banner = nullptr;
     QWidget* m_topBar = nullptr;

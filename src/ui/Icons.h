@@ -19,7 +19,12 @@ enum class UiIcon {
     Reload,
     Plus,
     Trash,
-    Close
+    Close,
+    Daily,
+    Sun,
+    Moon,
+    More,
+    Collapse
 };
 
 QIcon makeIcon(UiIcon icon, const QColor& color = QColor(0x9a, 0x9a, 0x9f));

@@ -7,6 +7,7 @@ add_library(miniobsidian_ui STATIC
     GraphView.cpp
     Icons.h
     Icons.cpp
+    Theme.h
 )
 
 target_include_directories(miniobsidian_ui PUBLIC

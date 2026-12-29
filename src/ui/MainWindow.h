@@ -1,9 +1,12 @@
 #pragma once
 
 #include "contracts/VaultModels.h"
+#include "ui/Theme.h"
 
 #include <QMainWindow>
+#include <QSet>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 class QLabel;
@@ -12,8 +15,10 @@ class QListWidget;
 class QPoint;
 class QSplitter;
 class QStackedWidget;
+class QTabBar;
 class QTabWidget;
 class QTextEdit;
+class QTimer;
 class QToolButton;
 class QTreeWidget;
 class QTreeWidgetItem;
@@ -22,10 +27,11 @@ namespace miniobsidian {
 
 class GraphView;
 class NoteTab;
+struct OutlineEntry;
 
 // Owned by 王婷 (UI module).
-// M1: ribbon + swappable sidebars, multi-tab edit/preview workspace,
-// outgoing/backlink rail and an interactive graph canvas.
+// M2: dual themes, folder-count tree, template/daily entries, editor key habits,
+// backlink pill, status bar, graph focus modes and the outline rail.
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
@@ -62,10 +68,13 @@ signals:
     void reloadExternalRequested(const QString& relPath);
     void aiSendRequested(const QString& prompt, bool includeLinkedNotes);
     void aiActionApplyRequested(const miniobsidian::AiFileAction& action);
+    // M2 addition (new, non-conflicting): rename requested from the tab / tree menu.
+    void renameNoteRequested(const QString& relPath, const QString& newTitle);
 
 private:
     void setupUi();
-    void applyObsidianDarkTheme();
+    void applyTheme();
+    void toggleTheme();
 
     QWidget* createRibbon();
     QWidget* createLeftSidebar();
@@ -76,6 +85,7 @@ private:
     QWidget* createCenterTabs();
     QWidget* createWelcomeTab();
     void createGraphTab();
+    void setupShortcuts();
 
     void showLeftPanel(int page);
     void showGraphTab();
@@ -83,9 +93,27 @@ private:
     void showTreeContextMenu(const QPoint& pos);
     void createNoteInFolder(const QString& folder);
     void deleteNoteAt(const QString& relPath);
+    void renameNoteAt(const QString& relPath);
+    void openDailyNote();
     void closeTab(int index);
     void attachTabCloseButton(int index);
+    void refreshRibbonIcons();
+
+    void openQuickSwitcher();
+    void navigateHistory(int delta);
+    void recordHistory(const QString& relPath);
+    void createNoteInFolderShortcut();
+    void saveCurrentNote();
+    void goBack();
+    void goForward();
+
+    void updateStatusBar();
+    void refreshOutline();
+    void refreshActiveNote();
+    void showRightPage(int page);
+    bool hasNoteTabs() const;
     NoteTab* noteTabAt(const QString& relPath) const;
+    NoteTab* currentNoteTab() const;
 
     QTabWidget* m_centerTabs = nullptr;
     QSplitter* m_mainSplitter = nullptr;
@@ -95,7 +123,10 @@ private:
     QListWidget* m_tagList = nullptr;
     QListWidget* m_outgoingList = nullptr;
     QListWidget* m_backlinkList = nullptr;
+    QListWidget* m_outlineList = nullptr;
     QStackedWidget* m_leftSidebarStack = nullptr;
+    QTabBar* m_rightTabBar = nullptr;
+    QStackedWidget* m_rightStack = nullptr;
     QWidget* m_leftSidebar = nullptr;
     QWidget* m_rightPanel = nullptr;
     QWidget* m_welcomePage = nullptr;
@@ -103,10 +134,27 @@ private:
     GraphView* m_graphView = nullptr;
     QLabel* m_vaultLabel = nullptr;
     QLabel* m_aiStatusLabel = nullptr;
+    QLabel* m_statusLabel = nullptr;
     QTextEdit* m_aiTranscript = nullptr;
+    QTimer* m_searchDebounce = nullptr;
+    QToolButton* m_themeButton = nullptr;
+    QVector<QPair<QToolButton*, int>> m_iconButtons;
     QVector<QToolButton*> m_panelButtons;
-    QString m_vaultRoot;
+    QVector<NoteMeta> m_allNotes;
+    QHash<QString, int> m_folderCounts;
+    QVector<SearchHit> m_lastHits;
+    QVector<TagStat> m_lastTags;
     GraphData m_graphData;
+    QString m_vaultRoot;
+    QString m_activeRelPath;
+    QString m_tagFilter;
+    QSet<QString> m_knownNotes;
+    QStringList m_history;
+    int m_historyIndex = -1;
+    int m_outgoingCount = 0;
+    int m_incomingCount = 0;
+    int m_charCount = 0;
+    ThemeColors m_colors = ThemeColors::darkTheme();
 };
 
 } // namespace miniobsidian

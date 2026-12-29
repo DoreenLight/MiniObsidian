@@ -55,7 +55,7 @@ const char* kStyleTemplate = R"(
 QMainWindow, QWidget {
     background-color: @editor@;
     color: @text@;
-    font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+    font-family: "iA Writer Quattro S", "Microsoft YaHei UI", "Segoe UI", sans-serif;
     font-size: 13px;
 }
 QLabel { background: transparent; }
@@ -250,6 +250,22 @@ QToolButton#AiSendButton { background-color: @accent@; border: none; border-radi
 QToolButton#AiSendButton:hover { background-color: @link@; }
 QDialog#AiSettingsDialog { background-color: @panel@; }
 QDialog#AiSettingsDialog QLabel { color: @muted@; font-size: 12px; }
+QDialog#AiSettingsDialog QLabel#AiTestStatus { font-size: 12px; padding: 2px 0; }
+QDialog#AiSettingsDialog QComboBox {
+    background-color: @surface@;
+    border: 1px solid @border@;
+    border-radius: 4px;
+    padding: 4px 7px;
+    color: @text@;
+    font-size: 12px;
+}
+QDialog#AiSettingsDialog QComboBox QAbstractItemView {
+    background-color: @menuBg@;
+    border: 1px solid @border@;
+    color: @text@;
+    selection-background-color: @hover@;
+    outline: 0;
+}
 QDialog#AiSettingsDialog QLineEdit {
     background-color: @surface@;
     border: 1px solid @border@;
@@ -1182,25 +1198,25 @@ void MainWindow::setupShortcuts()
 void MainWindow::applyTheme()
 {
     const ThemeColors& colors = m_colors;
-    const QColor hover = colors.dark ? QColor(0x23, 0x23, 0x26) : QColor(0xe7, 0xe4, 0xdd);
-    const QColor selected = colors.dark ? QColor(0x2c, 0x2c, 0x34) : QColor(0xde, 0xd9, 0xcf);
-    const QColor badgeBg = colors.dark ? QColor(0x2b, 0x27, 0x40) : QColor(0xe8, 0xe2, 0xf8);
-    const QColor badgeText = colors.dark ? QColor(0xc4, 0xb5, 0xfd) : QColor(0x6d, 0x28, 0xd9);
-    const QColor bannerBg = colors.dark ? QColor(0x2a, 0x26, 0x20) : QColor(0xf7, 0xf1, 0xe3);
-    const QColor bannerBorder = colors.dark ? QColor(0x3a, 0x33, 0x27) : QColor(0xe4, 0xd8, 0xbe);
-    const QColor bannerText = colors.dark ? QColor(0xcf, 0xc4, 0xad) : QColor(0x7a, 0x62, 0x3a);
-    const QColor bannerAction = colors.dark ? QColor(0xc3, 0xb4, 0x8d) : QColor(0x8a, 0x6d, 0x3b);
-    const QColor menuBg = colors.dark ? QColor(0x1f, 0x1f, 0x22) : QColor(0xff, 0xff, 0xff);
-    const QColor aiUserBg = colors.dark ? QColor(0x2b, 0x27, 0x40) : QColor(0xe8, 0xe2, 0xf8);
-    const QColor aiUserText = colors.dark ? QColor(0xd8, 0xd4, 0xea) : QColor(0x3b, 0x2a, 0x66);
-    const QColor aiAssistantBg = colors.dark ? QColor(0x23, 0x23, 0x26) : QColor(0xff, 0xff, 0xff);
-    const QColor aiAssistantBorder = colors.dark ? QColor(0x2d, 0x2d, 0x31) : QColor(0xe2, 0xdf, 0xd8);
-    const QColor aiCardBg = colors.dark ? QColor(0x21, 0x21, 0x24) : QColor(0xfb, 0xfa, 0xf7);
-    const QColor aiChipBg = colors.dark ? QColor(0x23, 0x23, 0x26) : QColor(0xfb, 0xfa, 0xf7);
-    const QColor aiChipBorder = colors.dark ? QColor(0x34, 0x34, 0x3a) : QColor(0xe2, 0xdf, 0xd8);
-    const QColor aiChipHover = colors.dark ? QColor(0x2e, 0x2e, 0x34) : QColor(0xf0, 0xed, 0xe6);
-    const QColor aiBadgeBg = colors.dark ? QColor(0x2b, 0x27, 0x40) : QColor(0xec, 0xe7, 0xfb);
-    const QColor aiBadgeText = colors.dark ? QColor(0xc4, 0xb5, 0xfd) : QColor(0x6d, 0x28, 0xd9);
+    const QColor hover = colors.dark ? QColor(0x32, 0x2d, 0x28) : QColor(0xd9, 0xd0, 0xbd);
+    const QColor selected = colors.dark ? QColor(0x41, 0x3a, 0x33) : QColor(0xcf, 0xc5, 0xb0);
+    const QColor badgeBg = colors.dark ? QColor(0x35, 0x2e, 0x47) : QColor(0xe6, 0xdf, 0xf2);
+    const QColor badgeText = colors.dark ? QColor(0xb8, 0xa3, 0xe0) : QColor(0x69, 0x56, 0xac);
+    const QColor bannerBg = colors.dark ? QColor(0x33, 0x2c, 0x22) : QColor(0xf4, 0xeb, 0xd4);
+    const QColor bannerBorder = colors.dark ? QColor(0x4a, 0x40, 0x32) : QColor(0xda, 0xcc, 0xaf);
+    const QColor bannerText = colors.dark ? QColor(0xcf, 0xc4, 0xad) : QColor(0x70, 0x58, 0x34);
+    const QColor bannerAction = colors.dark ? QColor(0xd1, 0xc0, 0x99) : QColor(0x7f, 0x62, 0x35);
+    const QColor menuBg = colors.dark ? QColor(0x2d, 0x29, 0x25) : QColor(0xf8, 0xf2, 0xe3);
+    const QColor aiUserBg = colors.dark ? QColor(0x36, 0x2f, 0x48) : QColor(0xe5, 0xdd, 0xf0);
+    const QColor aiUserText = colors.dark ? QColor(0xe2, 0xdc, 0xf0) : QColor(0x36, 0x27, 0x5e);
+    const QColor aiAssistantBg = colors.dark ? QColor(0x2d, 0x29, 0x25) : QColor(0xf5, 0xee, 0xdc);
+    const QColor aiAssistantBorder = colors.dark ? QColor(0x40, 0x3a, 0x34) : QColor(0xd8, 0xcf, 0xbc);
+    const QColor aiCardBg = colors.dark ? QColor(0x2c, 0x28, 0x24) : QColor(0xf3, 0xeb, 0xd7);
+    const QColor aiChipBg = colors.dark ? QColor(0x2f, 0x2a, 0x26) : QColor(0xf4, 0xec, 0xd8);
+    const QColor aiChipBorder = colors.dark ? QColor(0x44, 0x3e, 0x37) : QColor(0xd3, 0xc9, 0xb5);
+    const QColor aiChipHover = colors.dark ? QColor(0x3a, 0x34, 0x2e) : QColor(0xe8, 0xdf, 0xcb);
+    const QColor aiBadgeBg = colors.dark ? QColor(0x35, 0x2e, 0x47) : QColor(0xe6, 0xdf, 0xf2);
+    const QColor aiBadgeText = colors.dark ? QColor(0xb8, 0xa3, 0xe0) : QColor(0x69, 0x56, 0xac);
 
     QString style = QString::fromUtf8(kStyleTemplate);
     const QVector<QPair<QString, QColor>> tokens = {
@@ -2304,7 +2320,7 @@ void MainWindow::openAiSettings()
         auto* dialog = new QDialog(this);
         dialog->setObjectName(QStringLiteral("AiSettingsDialog"));
         dialog->setWindowTitle(QStringLiteral("Claudian 设置"));
-        dialog->setMinimumWidth(360);
+        dialog->setMinimumWidth(400);
 
         auto* layout = new QVBoxLayout(dialog);
         layout->setContentsMargins(14, 12, 14, 12);
@@ -2323,11 +2339,16 @@ void MainWindow::openAiSettings()
             }
             return edit;
         };
+        m_aiSettingsModeCombo = new QComboBox(dialog);
+        m_aiSettingsModeCombo->addItem(QStringLiteral("HTTP API（OpenAI 兼容）"),
+                                       static_cast<int>(AiBackendType::HttpApi));
+        m_aiSettingsModeCombo->addItem(QStringLiteral("本地 CLI（Claude / Codex）"),
+                                       static_cast<int>(AiBackendType::LocalCli));
         m_aiBaseUrlEdit = makeField(QStringLiteral("https://api.openai.com/v1"), false);
         m_aiApiKeyEdit = makeField(QStringLiteral("sk-…"), true);
         m_aiModelEdit = makeField(QStringLiteral("gpt-4o-mini"), false);
         m_aiCliPathEdit = makeField(QStringLiteral("claude / codex"), false);
-        m_aiArgsEdit = makeField(QStringLiteral("-p {prompt} 或 exec -"), false);
+        m_aiArgsEdit = makeField(QStringLiteral("-p {prompt} 或 exec --skip-git-repo-check -"), false);
 
         auto* keyRow = new QWidget(dialog);
         auto* keyLayout = new QHBoxLayout(keyRow);
@@ -2356,6 +2377,7 @@ void MainWindow::openAiSettings()
         claudePreset->setFixedHeight(20);
         claudePreset->setCursor(Qt::PointingHandCursor);
         connect(claudePreset, &QToolButton::clicked, this, [this]() {
+            m_aiSettingsModeCombo->setCurrentIndex(1);
             m_aiCliPathEdit->setText(QStringLiteral("claude"));
             m_aiArgsEdit->setText(QStringLiteral("-p {prompt}"));
         });
@@ -2365,13 +2387,15 @@ void MainWindow::openAiSettings()
         codexPreset->setFixedHeight(20);
         codexPreset->setCursor(Qt::PointingHandCursor);
         connect(codexPreset, &QToolButton::clicked, this, [this]() {
+            m_aiSettingsModeCombo->setCurrentIndex(1);
             m_aiCliPathEdit->setText(QStringLiteral("codex"));
-            m_aiArgsEdit->setText(QStringLiteral("exec -"));
+            m_aiArgsEdit->setText(QStringLiteral("exec --skip-git-repo-check -"));
         });
         presetLayout->addWidget(claudePreset);
         presetLayout->addWidget(codexPreset);
         presetLayout->addStretch();
 
+        form->addRow(QStringLiteral("后端模式"), m_aiSettingsModeCombo);
         form->addRow(QStringLiteral("Base URL"), m_aiBaseUrlEdit);
         form->addRow(QStringLiteral("API Key"), keyRow);
         form->addRow(QStringLiteral("Model"), m_aiModelEdit);
@@ -2380,9 +2404,22 @@ void MainWindow::openAiSettings()
         form->addRow(QString(), presetRow);
         layout->addLayout(form);
 
+        m_aiTestStatusLabel = new QLabel(dialog);
+        m_aiTestStatusLabel->setObjectName(QStringLiteral("AiTestStatus"));
+        m_aiTestStatusLabel->setWordWrap(true);
+        m_aiTestStatusLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        m_aiTestStatusLabel->hide();
+        layout->addWidget(m_aiTestStatusLabel);
+
         auto* buttonRow = new QHBoxLayout();
         buttonRow->setContentsMargins(0, 0, 0, 0);
         buttonRow->setSpacing(6);
+        m_aiTestButton = new QToolButton(dialog);
+        m_aiTestButton->setObjectName(QStringLiteral("AiActionDiscard"));
+        m_aiTestButton->setText(QStringLiteral("测试连接"));
+        m_aiTestButton->setFixedHeight(24);
+        m_aiTestButton->setCursor(Qt::PointingHandCursor);
+        buttonRow->addWidget(m_aiTestButton);
         buttonRow->addStretch();
         auto* cancelButton = new QToolButton(dialog);
         cancelButton->setObjectName(QStringLiteral("AiActionDiscard"));
@@ -2398,25 +2435,81 @@ void MainWindow::openAiSettings()
         buttonRow->addWidget(saveButton);
         layout->addLayout(buttonRow);
 
+        auto collectDraftConfig = [this]() {
+            AiConfig draft = m_aiConfig;
+            if (m_aiSettingsModeCombo) {
+                draft.backendType = static_cast<AiBackendType>(
+                    m_aiSettingsModeCombo->currentData().toInt());
+            }
+            draft.apiBaseUrl = m_aiBaseUrlEdit->text().trimmed();
+            draft.apiKey = m_aiApiKeyEdit->text().trimmed();
+            draft.apiModel = m_aiModelEdit->text().trimmed();
+            draft.cliExecutable = m_aiCliPathEdit->text().trimmed();
+            draft.cliArgsTemplate = m_aiArgsEdit->text().trimmed();
+            return draft;
+        };
+
+        connect(m_aiTestButton, &QToolButton::clicked, this, [this, collectDraftConfig]() {
+            m_aiTestButton->setEnabled(false);
+            m_aiTestButton->setText(QStringLiteral("测试中…"));
+            m_aiTestStatusLabel->setStyleSheet(
+                QStringLiteral("color: %1;").arg(m_colors.muted.name()));
+            m_aiTestStatusLabel->setText(QStringLiteral("正在测试连接…"));
+            m_aiTestStatusLabel->show();
+            emit aiTestConnectionRequested(collectDraftConfig());
+        });
         connect(cancelButton, &QToolButton::clicked, dialog, &QDialog::reject);
-        connect(saveButton, &QToolButton::clicked, this, [this, dialog]() {
-            m_aiConfig.apiBaseUrl = m_aiBaseUrlEdit->text().trimmed();
-            m_aiConfig.apiKey = m_aiApiKeyEdit->text().trimmed();
-            m_aiConfig.apiModel = m_aiModelEdit->text().trimmed();
-            m_aiConfig.cliExecutable = m_aiCliPathEdit->text().trimmed();
-            m_aiConfig.cliArgsTemplate = m_aiArgsEdit->text().trimmed();
+        connect(saveButton, &QToolButton::clicked, this, [this, dialog, collectDraftConfig]() {
+            m_aiConfig = collectDraftConfig();
+            applyAiConfigToWidgets();
             emit aiConfigChanged(m_aiConfig);
             dialog->accept();
+        });
+        connect(dialog, &QDialog::finished, this, [this](int) {
+            emit aiTestCancelRequested();
+            if (m_aiTestButton) {
+                m_aiTestButton->setEnabled(true);
+                m_aiTestButton->setText(QStringLiteral("测试连接"));
+            }
         });
         m_aiSettingsDialog = dialog;
     }
 
+    if (m_aiSettingsModeCombo) {
+        m_aiSettingsModeCombo->setCurrentIndex(
+            m_aiConfig.backendType == AiBackendType::LocalCli ? 1 : 0);
+    }
     m_aiBaseUrlEdit->setText(m_aiConfig.apiBaseUrl);
     m_aiApiKeyEdit->setText(m_aiConfig.apiKey);
     m_aiModelEdit->setText(m_aiConfig.apiModel);
     m_aiCliPathEdit->setText(m_aiConfig.cliExecutable);
     m_aiArgsEdit->setText(m_aiConfig.cliArgsTemplate);
+    if (m_aiTestButton) {
+        m_aiTestButton->setEnabled(true);
+        m_aiTestButton->setText(QStringLiteral("测试连接"));
+    }
+    if (m_aiTestStatusLabel) {
+        m_aiTestStatusLabel->clear();
+        m_aiTestStatusLabel->hide();
+    }
     m_aiSettingsDialog->exec();
+}
+
+void MainWindow::setAiTestResult(bool ok, const QString& message)
+{
+    if (m_aiTestButton) {
+        m_aiTestButton->setEnabled(true);
+        m_aiTestButton->setText(QStringLiteral("测试连接"));
+    }
+    if (!m_aiTestStatusLabel) {
+        return;
+    }
+    const QString colorHex = ok
+        ? (m_colors.dark ? QStringLiteral("#66bb6a") : QStringLiteral("#2e7d32"))
+        : (m_colors.dark ? QStringLiteral("#ef5350") : QStringLiteral("#c62828"));
+    m_aiTestStatusLabel->setStyleSheet(QStringLiteral("color: %1;").arg(colorHex));
+    m_aiTestStatusLabel->setText(message);
+    m_aiTestStatusLabel->show();
 }
 
 void MainWindow::scrollAiToBottom()

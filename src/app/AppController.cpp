@@ -144,6 +144,18 @@ AppController::AppController(std::unique_ptr<INoteRepository> repo,
     connect(&m_graphDebounceTimer, &QTimer::timeout,
             this, &AppController::dispatchAsyncGraphRecompute);
 
+    m_testTimeoutTimer.setSingleShot(true);
+    connect(&m_testTimeoutTimer, &QTimer::timeout, this, [this]() {
+        const qint64 elapsed = m_testElapsedTimer.isValid() ? m_testElapsedTimer.elapsed() : 0;
+        cancelAiConnectionTest();
+        if (m_window) {
+            m_window->setAiTestResult(
+                false,
+                QStringLiteral("连接失败（%1 ms）：请求超时，请检查网络代理或服务地址。")
+                    .arg(elapsed));
+        }
+    });
+
     connectWindowSignals();
     connectAiBackendSignals(m_httpBackend.get());
     connectAiBackendSignals(m_cliBackend.get());
@@ -151,6 +163,7 @@ AppController::AppController(std::unique_ptr<INoteRepository> repo,
 
 AppController::~AppController()
 {
+    cancelAiConnectionTest();
     m_saveDebounceTimer.stop();
     m_searchDebounceTimer.stop();
     m_graphDebounceTimer.stop();
@@ -198,6 +211,10 @@ void AppController::connectWindowSignals()
             this, [this](const AiConfig& config) {
                 setAiConfig(config, true);
             });
+    connect(m_window, &MainWindow::aiTestConnectionRequested,
+            this, &AppController::onAiTestConnectionRequested);
+    connect(m_window, &MainWindow::aiTestCancelRequested,
+            this, &AppController::cancelAiConnectionTest);
     connect(m_window, &MainWindow::aiCancelRequested,
             this, &AppController::cancelAiRequest);
     connect(m_window, &MainWindow::aiUndoRequested,
@@ -1136,6 +1153,76 @@ void AppController::onAiSendRequested(const QString& prompt, bool includeLinkedN
     }
 
     backend->sendRequest(request, m_aiConfig);
+}
+
+void AppController::cancelAiConnectionTest()
+{
+    m_testTimeoutTimer.stop();
+    if (!m_testBackend) {
+        return;
+    }
+    IAiBackend* raw = m_testBackend.release();
+    disconnect(raw, nullptr, this, nullptr);
+    raw->cancel();
+    raw->deleteLater();
+}
+
+void AppController::onAiTestConnectionRequested(const AiConfig& config)
+{
+    cancelAiConnectionTest();
+
+    std::unique_ptr<IAiBackend> backend;
+    if (config.backendType == AiBackendType::LocalCli) {
+        backend = std::make_unique<LocalCliAiBackend>(this);
+    } else {
+        auto http = std::make_unique<HttpApiAiBackend>(nullptr, this);
+        http->setTransferTimeoutMs(18000);
+        backend = std::move(http);
+    }
+
+    IAiBackend* rawBackend = backend.get();
+    m_testBackend = std::move(backend);
+
+    connect(rawBackend, &IAiBackend::finished,
+            this, [this, rawBackend](const QString& fullText) {
+                if (m_testBackend.get() != rawBackend) {
+                    return;
+                }
+                const qint64 elapsed = m_testElapsedTimer.isValid() ? m_testElapsedTimer.elapsed() : 0;
+                cancelAiConnectionTest();
+                QString preview = fullText.trimmed().simplified();
+                if (preview.size() > 80) {
+                    preview = preview.left(80) + QStringLiteral("…");
+                }
+                if (preview.isEmpty()) {
+                    preview = QStringLiteral("（无文本内容）");
+                }
+                if (m_window) {
+                    m_window->setAiTestResult(
+                        true,
+                        QStringLiteral("连接成功（%1 ms）：%2").arg(elapsed).arg(preview));
+                }
+            });
+
+    connect(rawBackend, &IAiBackend::errorOccurred,
+            this, [this, rawBackend](const QString& err) {
+                if (m_testBackend.get() != rawBackend) {
+                    return;
+                }
+                const qint64 elapsed = m_testElapsedTimer.isValid() ? m_testElapsedTimer.elapsed() : 0;
+                cancelAiConnectionTest();
+                if (m_window) {
+                    m_window->setAiTestResult(
+                        false,
+                        QStringLiteral("连接失败（%1 ms）：%2").arg(elapsed).arg(err));
+                }
+            });
+
+    AiRequest testReq;
+    testReq.userPrompt = QStringLiteral("Reply with OK only.");
+    m_testElapsedTimer.restart();
+    m_testTimeoutTimer.start(config.backendType == AiBackendType::LocalCli ? 25000 : 20000);
+    rawBackend->sendRequest(testReq, config);
 }
 
 void AppController::onAiActionApplyRequested(const AiFileAction& action)

@@ -1192,14 +1192,25 @@ private slots:
 
     void testClaudianErrorGuardsAndStdinMode()
     {
-        // 1. CLI launch spec: codex exec - uses stdin; claude -p {prompt} does not
+        // 1. CLI launch spec: codex auto-injects --skip-git-repo-check and uses stdin;
+        // claude -p {prompt} does not
         miniobsidian::AiConfig codexCfg;
         codexCfg.cliExecutable = QStringLiteral("C:/tools/codex.exe");
         codexCfg.cliArgsTemplate = QStringLiteral("exec -");
         const auto codexSpec = miniobsidian::LocalCliAiBackend::buildLaunchSpec(
             codexCfg, QStringLiteral("第一行\n第二行"));
         QVERIFY(codexSpec.useStdin);
-        QCOMPARE(codexSpec.arguments, QStringList({QStringLiteral("exec"), QStringLiteral("-")}));
+        QCOMPARE(codexSpec.arguments,
+                 QStringList({QStringLiteral("exec"),
+                              QStringLiteral("--skip-git-repo-check"),
+                              QStringLiteral("-")}));
+
+        miniobsidian::AiConfig codexEmptyCfg;
+        codexEmptyCfg.cliExecutable = QStringLiteral("codex");
+        const auto codexDefaultSpec = miniobsidian::LocalCliAiBackend::buildLaunchSpec(
+            codexEmptyCfg, QStringLiteral("检查"));
+        QVERIFY(codexDefaultSpec.useStdin);
+        QVERIFY(codexDefaultSpec.arguments.contains(QStringLiteral("--skip-git-repo-check")));
 
         miniobsidian::AiConfig claudeCfg;
         claudeCfg.cliExecutable = QStringLiteral("C:/tools/claude.exe");
@@ -1209,9 +1220,25 @@ private slots:
         QVERIFY(!claudeSpec.useStdin);
         QCOMPARE(claudeSpec.arguments, QStringList({QStringLiteral("-p"), QStringLiteral("总结")}));
 
-        // 2. HttpApiAiBackend rejects URL accidentally pasted into apiKey
+        // 2. HttpApiAiBackend session ID + SSE reasoning/content parsing + URL-in-key guard
         miniobsidian::DefaultKnowledgeEngine engine;
         miniobsidian::HttpApiAiBackend httpBackend(&engine);
+        QVERIFY(!httpBackend.sessionId().isEmpty());
+
+        bool sseDone = false;
+        QCOMPARE(miniobsidian::HttpApiAiBackend::parseSseLine(
+                     "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"thinking\"}}]}",
+                     &sseDone),
+                 QString());
+        QVERIFY(!sseDone);
+        QCOMPARE(miniobsidian::HttpApiAiBackend::parseSseLine(
+                     "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"OK\"}}]}",
+                     &sseDone),
+                 QStringLiteral("OK"));
+        QVERIFY(!sseDone);
+        QCOMPARE(miniobsidian::HttpApiAiBackend::parseSseLine("data: [DONE]", &sseDone), QString());
+        QVERIFY(sseDone);
+
         QSignalSpy httpStatusSpy(&httpBackend, &miniobsidian::HttpApiAiBackend::statusChanged);
         QSignalSpy httpErrorSpy(&httpBackend, &miniobsidian::HttpApiAiBackend::errorOccurred);
 
@@ -1237,6 +1264,11 @@ private slots:
         emit window.aiSendRequested(QStringLiteral("测试无库提问"), false);
         QCOMPARE(ctrlErrorSpy.count(), 1);
         QVERIFY(ctrlErrorSpy.at(0).at(0).toString().contains(QStringLiteral("API Key")));
+
+        // 4. Connection test signal triggers clean result feedback without crashing or polluting errors
+        emit window.aiTestConnectionRequested(badKeyCfg);
+        QCOMPARE(ctrlErrorSpy.count(), 1);
+        emit window.aiTestCancelRequested();
     }
 };
 

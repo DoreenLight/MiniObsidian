@@ -65,6 +65,7 @@ public slots:
     void setAiConfig(const miniobsidian::AiConfig& config);
     void showAiActions(const QVector<miniobsidian::AiFileAction>& actions);
     void setTemplates(const QStringList& templateRelPaths);
+    void setAiTestResult(bool ok, const QString& message);
     // v2.0 additions (see docs/V2_ARCHITECTURE.md section 4).
     void openNoteAtLine(const QString& relPath, int lineNumber, const QString& highlightTerm = {});
     void setLivePreviewMarkdown(const QString& relPath, const QString& previewMarkdown);
@@ -94,6 +95,8 @@ signals:
     // M3 additions (new, non-conflicting): Claudian settings / cancel / undo and
     // the tag rename entry point inside the tag overview rail.
     void aiConfigChanged(const miniobsidian::AiConfig& config);
+    void aiTestConnectionRequested(const miniobsidian::AiConfig& config);
+    void aiTestCancelRequested();
     void aiCancelRequested();
     void aiUndoRequested();
     void renameTagRequested(const QString& oldTag, const QString& newTag);
@@ -215,11 +218,14 @@ private:
     QTextEdit* m_aiInput = nullptr;
     QLabel* m_aiStreamLabel = nullptr;
     QDialog* m_aiSettingsDialog = nullptr;
+    QComboBox* m_aiSettingsModeCombo = nullptr;
     QLineEdit* m_aiBaseUrlEdit = nullptr;
     QLineEdit* m_aiApiKeyEdit = nullptr;
     QLineEdit* m_aiModelEdit = nullptr;
     QLineEdit* m_aiCliPathEdit = nullptr;
     QLineEdit* m_aiArgsEdit = nullptr;
+    QToolButton* m_aiTestButton = nullptr;
+    QLabel* m_aiTestStatusLabel = nullptr;
     QVector<QToolButton*> m_aiChips;
     QTimer* m_searchDebounce = nullptr;
     QToolButton* m_themeButton = nullptr;
@@ -252,7 +258,7 @@ private:
     int m_outgoingCount = 0;
     int m_incomingCount = 0;
     int m_charCount = 0;
-    ThemeColors m_colors = ThemeColors::darkTheme();
+    ThemeColors m_colors = ThemeColors::lightTheme();
 };
 
 } // namespace miniobsidian

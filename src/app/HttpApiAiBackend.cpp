@@ -6,14 +6,26 @@
 #include <QNetworkProxyFactory>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QUuid>
 
 namespace miniobsidian {
 
 HttpApiAiBackend::HttpApiAiBackend(const IKnowledgeEngine* engine, QObject* parent)
     : IAiBackend(parent)
     , m_engine(engine)
+    , m_sessionId(QUuid::createUuid().toString(QUuid::WithoutBraces))
 {
     QNetworkProxyFactory::setUseSystemConfiguration(true);
+}
+
+void HttpApiAiBackend::setTransferTimeoutMs(int ms)
+{
+    m_transferTimeoutMs = ms;
+}
+
+QString HttpApiAiBackend::sessionId() const
+{
+    return m_sessionId;
 }
 
 HttpApiAiBackend::~HttpApiAiBackend()
@@ -183,6 +195,14 @@ void HttpApiAiBackend::sendRequest(const AiRequest& request, const AiConfig& con
     QNetworkRequest netReq(endpoint);
     netReq.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     netReq.setRawHeader("Accept", "text/event-stream");
+    netReq.setRawHeader("User-Agent", "MiniObsidian/2.0");
+    if (host.contains(QStringLiteral("commandcode"), Qt::CaseInsensitive)
+        || config.apiBaseUrl.contains(QStringLiteral("commandcode"), Qt::CaseInsensitive)) {
+        netReq.setRawHeader("CommandCode-Session-Id", m_sessionId.toUtf8());
+    }
+    if (m_transferTimeoutMs > 0) {
+        netReq.setTransferTimeout(m_transferTimeoutMs);
+    }
     if (!config.apiKey.trimmed().isEmpty()) {
         netReq.setRawHeader("Authorization",
                             QStringLiteral("Bearer %1").arg(config.apiKey.trimmed()).toUtf8());
@@ -210,7 +230,10 @@ void HttpApiAiBackend::onReadyRead()
         return;
     }
     m_sseBuffer.append(m_reply->readAll());
-    consumeSseBuffer(false);
+    const int httpStatus = m_reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    if (httpStatus < 400) {
+        consumeSseBuffer(false);
+    }
 }
 
 void HttpApiAiBackend::consumeSseBuffer(bool flushRemainder)
@@ -272,13 +295,21 @@ void HttpApiAiBackend::onReplyFinished()
         const QString rawBody = QString::fromUtf8(m_sseBuffer).trimmed();
         const QJsonDocument errDoc = QJsonDocument::fromJson(m_sseBuffer.trimmed());
         if (errDoc.isObject()) {
-            const QString apiMsg = errDoc.object()
-                                       .value(QStringLiteral("error"))
-                                       .toObject()
-                                       .value(QStringLiteral("message"))
-                                       .toString();
+            const QJsonObject root = errDoc.object();
+            QString apiMsg = root.value(QStringLiteral("error"))
+                                 .toObject()
+                                 .value(QStringLiteral("message"))
+                                 .toString();
+            if (apiMsg.isEmpty()) {
+                apiMsg = root.value(QStringLiteral("message")).toString();
+            }
+            if (apiMsg.isEmpty()) {
+                apiMsg = root.value(QStringLiteral("detail")).toString();
+            }
             if (!apiMsg.isEmpty()) {
                 errMsg = apiMsg;
+            } else if (!rawBody.isEmpty()) {
+                errMsg = rawBody.left(300);
             }
         } else if (!rawBody.isEmpty()) {
             errMsg = rawBody.left(300);
@@ -304,6 +335,11 @@ void HttpApiAiBackend::onReplyFinished()
     }
 
     reply->deleteLater();
+    if (m_accumulatedText.isEmpty()) {
+        emit statusChanged(QStringLiteral("请求失败"));
+        emit errorOccurred(QStringLiteral("接口返回了空响应，请检查模型名称或服务端日志。"));
+        return;
+    }
     emit statusChanged(QStringLiteral("完成"));
     emit finished(m_accumulatedText);
 }

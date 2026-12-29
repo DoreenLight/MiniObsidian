@@ -9,7 +9,7 @@ namespace miniobsidian {
 MarkdownHighlighter::MarkdownHighlighter(QTextDocument* document)
     : QSyntaxHighlighter(document)
 {
-    setTheme(ThemeColors::darkTheme());
+    setTheme(ThemeColors::lightTheme());
 }
 
 void MarkdownHighlighter::setTheme(const ThemeColors& colors)
@@ -44,8 +44,10 @@ void MarkdownHighlighter::setTheme(const ThemeColors& colors)
     m_task.setFontWeight(QFont::Bold);
 
     m_code = QTextCharFormat();
-    m_code.setForeground(colors.dark ? QColor(0xde, 0xd3, 0xff) : QColor(0x5b, 0x21, 0xb6));
-    m_code.setBackground(colors.dark ? QColor(0x27, 0x27, 0x2b) : QColor(0xef, 0xec, 0xe6));
+    m_code.setForeground(colors.codeText.isValid() ? colors.codeText
+                                                   : (colors.dark ? QColor(0xde, 0xd3, 0xff) : QColor(0x5b, 0x21, 0xb6)));
+    m_code.setBackground(colors.codeBg.isValid() ? colors.codeBg
+                                                 : (colors.dark ? QColor(0x27, 0x27, 0x2b) : QColor(0xef, 0xec, 0xe6)));
 
     m_fence = m_code;
     m_fence.setForeground(colors.muted);
@@ -55,7 +57,7 @@ void MarkdownHighlighter::setTheme(const ThemeColors& colors)
     m_tag.setFontWeight(QFont::DemiBold);
 
     m_link = QTextCharFormat();
-    m_link.setForeground(colors.dark ? QColor(0xc4, 0xb5, 0xfd) : colors.accent);
+    m_link.setForeground(colors.link);
 
     m_dangling = QTextCharFormat();
     m_dangling.setForeground(colors.danglingLink);

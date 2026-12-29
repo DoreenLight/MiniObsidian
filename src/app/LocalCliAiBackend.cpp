@@ -99,9 +99,10 @@ LocalCliAiBackend::CliLaunchSpec LocalCliAiBackend::buildLaunchSpec(const AiConf
     }
 
     QString argsTemplate = config.cliArgsTemplate.trimmed();
+    const bool isCodex = exe.contains(QStringLiteral("codex"), Qt::CaseInsensitive);
     if (argsTemplate.isEmpty()) {
-        argsTemplate = exe.contains(QStringLiteral("codex"), Qt::CaseInsensitive)
-            ? QStringLiteral("exec -")
+        argsTemplate = isCodex
+            ? QStringLiteral("exec --skip-git-repo-check -")
             : QStringLiteral("-p {prompt}");
     }
 
@@ -123,9 +124,13 @@ LocalCliAiBackend::CliLaunchSpec LocalCliAiBackend::buildLaunchSpec(const AiConf
         }
         args.push_back(tok);
     }
+    if (isCodex && !args.isEmpty()
+        && args.first().compare(QStringLiteral("exec"), Qt::CaseInsensitive) == 0
+        && !args.contains(QStringLiteral("--skip-git-repo-check"))) {
+        args.insert(1, QStringLiteral("--skip-git-repo-check"));
+    }
     if (!replacedPrompt && !useStdin) {
-        if (exe.contains(QStringLiteral("codex"), Qt::CaseInsensitive)
-            && !args.isEmpty() && args.last() == QLatin1String("-")) {
+        if (isCodex && !args.isEmpty() && args.last() == QLatin1String("-")) {
             useStdin = true;
         } else {
             args.push_back(prompt);

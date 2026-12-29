@@ -6,11 +6,13 @@
 #include "ui/Theme.h"
 
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QMainWindow>
 #include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QVector>
+#include <functional>
 
 class QCheckBox;
 class QComboBox;
@@ -38,7 +40,9 @@ class QVBoxLayout;
 
 namespace miniobsidian {
 
+class BaseViewWidget;
 class GraphView;
+class WorkspaceArea;
 
 // Owned by 王婷 (UI module).
 // M2: dual themes, folder-count tree, template/daily entries, editor key habits,
@@ -53,6 +57,13 @@ class MainWindow : public QMainWindow {
 public:
     explicit MainWindow(QWidget* parent = nullptr);
     ~MainWindow() override = default;
+
+    int splitPaneCount() const;
+    QJsonObject exportWorkspaceJson() const;
+    bool restoreWorkspaceJson(
+        const QJsonObject& json,
+        const std::function<bool(const QString&, NoteDocument*, QString*)>& loadNoteFn,
+        const std::function<bool(const QString&, const QString&, BaseTableResult*)>& loadBaseFn);
 
 public slots:
     void setVaultPath(const QString& vaultRootPath);
@@ -100,6 +111,8 @@ public slots:
     void openBaseTableTab(const miniobsidian::BaseTableResult& result);
     void togglePinCurrentTab();
     void splitCurrentTabRight();
+    void splitCurrentTabDown();
+    void clearWorkspaceTabs(bool addWelcome = true);
     void toggleBookmarkForNote(const QString& relPath);
     bool isNoteBookmarked(const QString& relPath) const;
     void openPeriodicNote(const QString& period);
@@ -228,10 +241,20 @@ private:
     void attachTabCloseButton(int index);
     void attachTabCloseButton(QTabWidget* tabs, int index);
     void configureTabWidget(QTabWidget* tabs);
+    QTabWidget* primaryTabs() const;
     QTabWidget* activeTabs() const;
+    QVector<QTabWidget*> allPanes() const;
     QTabWidget* paneForWidget(QWidget* page) const;
+    void consumeWelcomePageInPane(QTabWidget* pane);
     void showTabContextMenu(QTabWidget* tabs, const QPoint& pos);
     void moveTabToPane(QTabWidget* source, int index, Qt::Orientation orientation);
+    void moveTabToPrimaryPane(QTabWidget* source, int index);
+    NoteTab* createNoteTabWidget(const NoteDocument& doc,
+                                 const QString& previewMarkdown,
+                                 QWidget* parent);
+    BaseViewWidget* createBaseViewWidget(const BaseTableResult& result, QWidget* parent);
+    QWidget* createGraphPageWidget(QWidget* parent);
+    QWidget* createAttachmentWidget(const QString& relPath, QWidget* parent) const;
     void togglePinTab(QTabWidget* tabs, int index);
     void refreshPinBadge(QTabWidget* tabs, int index);
     void refreshRibbonIcons();
@@ -290,10 +313,7 @@ private:
     void refreshCompletionData();
     void syncTabCompletion(NoteTab* tab) const;
 
-    QTabWidget* m_centerTabs = nullptr;
-    QTabWidget* m_secondaryTabs = nullptr;
-    QTabWidget* m_activeTabWidget = nullptr;
-    QSplitter* m_workspaceSplitter = nullptr;
+    WorkspaceArea* m_workspace = nullptr;
     QSplitter* m_mainSplitter = nullptr;
     QTreeWidget* m_fileTree = nullptr;
     QLineEdit* m_fileFilterEdit = nullptr;

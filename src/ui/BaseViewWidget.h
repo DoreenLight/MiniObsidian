@@ -36,6 +36,7 @@ public:
     void setBaseResult(const BaseTableResult& result);
 
     QString basePath() const { return m_result.basePath; }
+    QString viewName() const { return m_result.viewName; }
     bool isCardsMode() const { return m_cardsMode; }
 
 signals:

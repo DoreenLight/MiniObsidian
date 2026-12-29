@@ -7,6 +7,7 @@
 #include "ui/MarkdownRenderer.h"
 #include "ui/NoteTab.h"
 #include "ui/ThemeManager.h"
+#include "ui/WorkspaceArea.h"
 #ifdef MINIOBSIDIAN_HAS_WEBENGINE
 #include "ui/WebNoteEditor.h"
 #include <QWebEngineSettings>
@@ -1426,26 +1427,17 @@ QWidget* MainWindow::createTagsPage()
 
 QWidget* MainWindow::createCenterTabs()
 {
-    m_workspaceSplitter = new QSplitter(Qt::Horizontal, this);
-    m_workspaceSplitter->setObjectName(QStringLiteral("WorkspaceSplitter"));
-    m_workspaceSplitter->setHandleWidth(2);
-    m_workspaceSplitter->setChildrenCollapsible(false);
+    m_workspace = new WorkspaceArea(this);
+    connect(m_workspace, &WorkspaceArea::paneCreated, this, &MainWindow::configureTabWidget);
+    connect(m_workspace, &WorkspaceArea::activePaneChanged, this, [this](QTabWidget*) {
+        refreshActiveNote();
+        refreshOutline();
+        updateStatusBar();
+    });
 
-    m_centerTabs = new QTabWidget(m_workspaceSplitter);
-    m_centerTabs->setObjectName(QStringLiteral("CenterTabs"));
-    configureTabWidget(m_centerTabs);
-
-    m_secondaryTabs = new QTabWidget(m_workspaceSplitter);
-    m_secondaryTabs->setObjectName(QStringLiteral("SecondaryTabs"));
-    configureTabWidget(m_secondaryTabs);
-    m_secondaryTabs->hide();
-
-    m_workspaceSplitter->addWidget(m_centerTabs);
-    m_workspaceSplitter->addWidget(m_secondaryTabs);
-    m_activeTabWidget = m_centerTabs;
-
+    configureTabWidget(m_workspace->primaryPane());
     createWelcomeTab();
-    return m_workspaceSplitter;
+    return m_workspace;
 }
 
 void MainWindow::configureTabWidget(QTabWidget* tabs)
@@ -1453,13 +1445,16 @@ void MainWindow::configureTabWidget(QTabWidget* tabs)
     if (!tabs) {
         return;
     }
+    if (tabs->property("mwConfigured").toBool()) {
+        return;
+    }
+    tabs->setProperty("mwConfigured", true);
     tabs->setDocumentMode(true);
     tabs->setTabsClosable(true);
     tabs->setMovable(true);
     tabs->tabBar()->setExpanding(false);
     tabs->tabBar()->setDrawBase(false);
     tabs->tabBar()->setContextMenuPolicy(Qt::CustomContextMenu);
-    tabs->tabBar()->installEventFilter(this);
 
     connect(tabs->tabBar(), &QWidget::customContextMenuRequested, this,
             [this, tabs](const QPoint& pos) {
@@ -1469,8 +1464,8 @@ void MainWindow::configureTabWidget(QTabWidget* tabs)
         closeTabInPane(tabs, index);
     });
     connect(tabs, &QTabWidget::currentChanged, this, [this, tabs](int index) {
-        if (m_tabSwitchGuard == 0) {
-            m_activeTabWidget = tabs;
+        if (m_tabSwitchGuard == 0 && m_workspace) {
+            m_workspace->setActivePane(tabs);
         }
         refreshActiveNote();
         refreshOutline();
@@ -1489,28 +1484,48 @@ void MainWindow::configureTabWidget(QTabWidget* tabs)
     });
 }
 
+QTabWidget* MainWindow::primaryTabs() const
+{
+    return m_workspace ? m_workspace->primaryPane() : nullptr;
+}
+
 QTabWidget* MainWindow::activeTabs() const
 {
-    if (m_activeTabWidget && m_activeTabWidget->isVisible()) {
-        return m_activeTabWidget;
-    }
-    return m_centerTabs;
+    return m_workspace ? m_workspace->activePane() : nullptr;
+}
+
+QVector<QTabWidget*> MainWindow::allPanes() const
+{
+    return m_workspace ? m_workspace->panes() : QVector<QTabWidget*>{};
 }
 
 QTabWidget* MainWindow::paneForWidget(QWidget* page) const
 {
-    if (page && m_secondaryTabs && m_secondaryTabs->indexOf(page) >= 0) {
-        return m_secondaryTabs;
+    return m_workspace ? m_workspace->paneForWidget(page) : nullptr;
+}
+
+void MainWindow::consumeWelcomePageInPane(QTabWidget* pane)
+{
+    if (!m_welcomePage || !pane || pane->count() != 1) {
+        return;
     }
-    if (page && m_centerTabs && m_centerTabs->indexOf(page) >= 0) {
-        return m_centerTabs;
+    const int wi = pane->indexOf(m_welcomePage);
+    if (wi >= 0) {
+        ++m_tabSwitchGuard;
+        pane->removeTab(wi);
+        --m_tabSwitchGuard;
+        m_welcomePage->deleteLater();
+        m_welcomePage = nullptr;
     }
-    return nullptr;
 }
 
 QWidget* MainWindow::createWelcomeTab()
 {
-    auto* page = new QWidget(m_centerTabs);
+    QTabWidget* primary = primaryTabs();
+    if (!primary) {
+        return nullptr;
+    }
+    auto* page = new QWidget(primary);
     auto* layout = new QVBoxLayout(page);
     layout->setContentsMargins(0, 0, 0, 0);
 
@@ -1520,9 +1535,9 @@ QWidget* MainWindow::createWelcomeTab()
     layout->addWidget(hint, 1, Qt::AlignCenter);
 
     m_welcomePage = page;
-    const int index = m_centerTabs->addTab(page, QStringLiteral("新标签页"));
-    attachTabCloseButton(index);
-    m_centerTabs->setCurrentIndex(index);
+    const int index = primary->addTab(page, QStringLiteral("新标签页"));
+    attachTabCloseButton(primary, index);
+    primary->setCurrentIndex(index);
     return page;
 }
 
@@ -1909,13 +1924,6 @@ QWidget* MainWindow::createAiPage()
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event)
 {
-    if (event && (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::FocusIn)) {
-        if (m_centerTabs && watched == m_centerTabs->tabBar()) {
-            m_activeTabWidget = m_centerTabs;
-        } else if (m_secondaryTabs && watched == m_secondaryTabs->tabBar()) {
-            m_activeTabWidget = m_secondaryTabs;
-        }
-    }
     if (m_aiScroll && watched == m_aiScroll->viewport() && event && event->type() == QEvent::Resize) {
         resizeAiBubbles();
     }
@@ -1997,11 +2005,7 @@ void MainWindow::rebuildGlobalShortcuts()
     }
     bindCommand(QStringLiteral("workspace:goto-last-tab"), [this]() { gotoTabIndex(-1); });
     bindCommand(QStringLiteral("workspace:split-vertical"), [this]() { splitCurrentTabRight(); });
-    bindCommand(QStringLiteral("workspace:split-horizontal"), [this]() {
-        if (QTabWidget* tabs = activeTabs()) {
-            moveTabToPane(tabs, tabs->currentIndex(), Qt::Vertical);
-        }
-    });
+    bindCommand(QStringLiteral("workspace:split-horizontal"), [this]() { splitCurrentTabDown(); });
     bindCommand(QStringLiteral("workspace:toggle-pin"), [this]() { togglePinCurrentTab(); });
     bindCommand(QStringLiteral("app:go-back"), [this]() { goBack(); });
     bindCommand(QStringLiteral("app:go-forward"), [this]() { goForward(); });
@@ -2048,7 +2052,7 @@ void MainWindow::reloadHotkeysFromVault()
 {
     m_hotkeys.loadFromVault(m_vaultRoot);
     rebuildGlobalShortcuts();
-    for (QTabWidget* tabs : {m_centerTabs, m_secondaryTabs}) {
+    for (QTabWidget* tabs : allPanes()) {
         if (!tabs) {
             continue;
         }
@@ -2089,7 +2093,7 @@ void MainWindow::closeEvent(QCloseEvent* event)
 QStringList MainWindow::openNoteRelPaths() const
 {
     QStringList paths;
-    for (QTabWidget* tabs : {m_centerTabs, m_secondaryTabs}) {
+    for (QTabWidget* tabs : allPanes()) {
         if (!tabs) {
             continue;
         }
@@ -2161,7 +2165,7 @@ void MainWindow::setEditorZoom(double scale)
 {
     const double clamped = qBound(0.6, scale, 2.2);
     m_editorZoom = clamped;
-    for (QTabWidget* tabs : {m_centerTabs, m_secondaryTabs}) {
+    for (QTabWidget* tabs : allPanes()) {
         if (!tabs) {
             continue;
         }
@@ -2267,7 +2271,10 @@ void MainWindow::applyTheme()
     refreshRibbonIcons();
     refreshAiIcons();
 
-    for (QTabWidget* tabs : {m_centerTabs, m_secondaryTabs}) {
+    if (m_workspace) {
+        m_workspace->setTheme(m_colors);
+    }
+    for (QTabWidget* tabs : allPanes()) {
         if (!tabs) {
             continue;
         }
@@ -2441,18 +2448,16 @@ void MainWindow::showGraphTab()
 {
     createGraphTab();
     if (QTabWidget* pane = paneForWidget(m_graphPage)) {
-        m_activeTabWidget = pane;
+        if (m_workspace) {
+            m_workspace->setActivePane(pane);
+        }
         pane->setCurrentWidget(m_graphPage);
     }
 }
 
-void MainWindow::createGraphTab()
+QWidget* MainWindow::createGraphPageWidget(QWidget* parent)
 {
-    if (m_graphPage) {
-        return;
-    }
-
-    auto* page = new QWidget(m_centerTabs);
+    auto* page = new QWidget(parent);
     auto* layout = new QVBoxLayout(page);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
@@ -2484,10 +2489,6 @@ void MainWindow::createGraphTab()
             });
 
     m_graphPage = page;
-    const int index = m_centerTabs->addTab(page, QStringLiteral("图谱"));
-    m_centerTabs->setTabToolTip(index, QStringLiteral("全局图谱"));
-    attachTabCloseButton(index);
-
     if (!m_graphData.nodes.isEmpty()) {
         m_graphView->setGraphData(m_graphData);
     }
@@ -2496,11 +2497,30 @@ void MainWindow::createGraphTab()
         || !qFuzzyCompare(m_graphOptions.linkDistance, 1.0)) {
         emit graphOptionsChanged(m_graphOptions);
     }
+    return page;
+}
+
+void MainWindow::createGraphTab()
+{
+    if (m_graphPage) {
+        return;
+    }
+    QTabWidget* targetPane = activeTabs() ? activeTabs() : primaryTabs();
+    if (!targetPane) {
+        return;
+    }
+    QWidget* page = createGraphPageWidget(targetPane);
+    consumeWelcomePageInPane(targetPane);
+    ++m_tabSwitchGuard;
+    const int index = targetPane->addTab(page, QStringLiteral("图谱"));
+    targetPane->setTabToolTip(index, QStringLiteral("全局图谱"));
+    attachTabCloseButton(targetPane, index);
+    --m_tabSwitchGuard;
 }
 
 void MainWindow::attachTabCloseButton(int index)
 {
-    attachTabCloseButton(m_centerTabs, index);
+    attachTabCloseButton(primaryTabs(), index);
 }
 
 void MainWindow::attachTabCloseButton(QTabWidget* tabs, int index)
@@ -2576,19 +2596,36 @@ void MainWindow::splitCurrentTabRight()
     }
 }
 
+void MainWindow::splitCurrentTabDown()
+{
+    if (QTabWidget* tabs = activeTabs()) {
+        moveTabToPane(tabs, tabs->currentIndex(), Qt::Vertical);
+    }
+}
+
+int MainWindow::splitPaneCount() const
+{
+    return m_workspace ? m_workspace->paneCount() : 0;
+}
+
 void MainWindow::moveTabToPane(QTabWidget* source, int index, Qt::Orientation orientation)
 {
-    if (!source || !m_centerTabs || !m_secondaryTabs || !m_workspaceSplitter
-        || index < 0 || index >= source->count()) {
+    if (!m_workspace || !source || index < 0 || index >= source->count()) {
         return;
     }
     QWidget* page = source->widget(index);
-    if (!page) {
+    if (!page || page == m_welcomePage) {
         return;
     }
-    QTabWidget* dest = (source == m_centerTabs) ? m_secondaryTabs : m_centerTabs;
-    if (dest == m_secondaryTabs) {
-        m_workspaceSplitter->setOrientation(orientation);
+    QTabWidget* primary = primaryTabs();
+    const bool allowEmptyPrimaryWelcome = (source == primary && source->count() == 1);
+    if (source->count() <= 1 && !allowEmptyPrimaryWelcome) {
+        return;
+    }
+
+    QTabWidget* dest = m_workspace->createSplitPaneFor(source, orientation);
+    if (!dest) {
+        return;
     }
 
     const QString text = source->tabText(index);
@@ -2596,42 +2633,329 @@ void MainWindow::moveTabToPane(QTabWidget* source, int index, Qt::Orientation or
 
     ++m_tabSwitchGuard;
     source->removeTab(index);
-    if (dest == m_centerTabs && m_welcomePage && m_centerTabs->count() == 1) {
-        const int wi = m_centerTabs->indexOf(m_welcomePage);
-        if (wi >= 0) {
-            m_centerTabs->removeTab(wi);
-            m_welcomePage->deleteLater();
-            m_welcomePage = nullptr;
-        }
-    }
     const int destIdx = dest->addTab(page, text);
     dest->setTabToolTip(destIdx, tip);
-    if (auto* noteTab = qobject_cast<NoteTab*>(page)) {
+    if (qobject_cast<NoteTab*>(page)) {
         refreshPinBadge(dest, destIdx);
-        Q_UNUSED(noteTab);
     } else {
         attachTabCloseButton(dest, destIdx);
     }
-    dest->show();
     dest->setCurrentIndex(destIdx);
-    m_activeTabWidget = dest;
+    m_workspace->setActivePane(dest);
     --m_tabSwitchGuard;
 
-    if (dest == m_secondaryTabs && m_workspaceSplitter->sizes().value(1, 0) <= 0) {
-        const int total = qMax(400, orientation == Qt::Horizontal ? m_workspaceSplitter->width()
-                                                                : m_workspaceSplitter->height());
-        m_workspaceSplitter->setSizes({total / 2, total / 2});
+    if (source->count() == 0) {
+        if (allowEmptyPrimaryWelcome) {
+            createWelcomeTab();
+        } else {
+            m_workspace->pruneEmptyPane(source);
+        }
     }
-    if (m_secondaryTabs->count() == 0) {
-        m_secondaryTabs->hide();
-        m_activeTabWidget = m_centerTabs;
+    refreshActiveNote();
+    refreshOutline();
+    updateStatusBar();
+}
+
+void MainWindow::moveTabToPrimaryPane(QTabWidget* source, int index)
+{
+    QTabWidget* dest = primaryTabs();
+    if (!m_workspace || !source || !dest || source == dest
+        || index < 0 || index >= source->count()) {
+        return;
     }
-    if (m_centerTabs->count() == 0) {
+    QWidget* page = source->widget(index);
+    if (!page) {
+        return;
+    }
+
+    const QString text = source->tabText(index);
+    const QString tip = source->tabToolTip(index);
+
+    ++m_tabSwitchGuard;
+    source->removeTab(index);
+    consumeWelcomePageInPane(dest);
+    const int destIdx = dest->addTab(page, text);
+    dest->setTabToolTip(destIdx, tip);
+    if (qobject_cast<NoteTab*>(page)) {
+        refreshPinBadge(dest, destIdx);
+    } else {
+        attachTabCloseButton(dest, destIdx);
+    }
+    dest->setCurrentIndex(destIdx);
+    m_workspace->setActivePane(dest);
+    --m_tabSwitchGuard;
+
+    if (source->count() == 0) {
+        m_workspace->pruneEmptyPane(source);
+    }
+    refreshActiveNote();
+    refreshOutline();
+    updateStatusBar();
+}
+
+void MainWindow::clearWorkspaceTabs(bool addWelcome)
+{
+    ++m_tabSwitchGuard;
+    m_welcomePage = nullptr;
+    m_graphPage = nullptr;
+    m_graphView = nullptr;
+    m_activeRelPath.clear();
+    m_history.clear();
+    m_historyIndex = -1;
+    m_closedTabs.clear();
+    m_charCount = 0;
+    m_outgoingCount = 0;
+    m_incomingCount = 0;
+    if (m_workspace) {
+        m_workspace->resetToSinglePane();
+    }
+    --m_tabSwitchGuard;
+    if (addWelcome) {
         createWelcomeTab();
     }
     refreshActiveNote();
     refreshOutline();
     updateStatusBar();
+}
+
+QJsonObject MainWindow::exportWorkspaceJson() const
+{
+    QJsonObject root;
+    root.insert(QStringLiteral("version"), 1);
+    root.insert(QStringLiteral("leftSidebarOpen"), m_leftSidebar && m_leftSidebar->isVisible());
+    root.insert(QStringLiteral("leftSidebarPage"),
+                m_leftSidebarStack ? m_leftSidebarStack->currentIndex() : 0);
+    root.insert(QStringLiteral("rightPanelOpen"), m_rightPanel && m_rightPanel->isVisible());
+    root.insert(QStringLiteral("rightPanelPage"), m_rightStack ? m_rightStack->currentIndex() : 0);
+    if (m_mainSplitter) {
+        QJsonArray sizesArr;
+        for (int sz : m_mainSplitter->sizes()) {
+            sizesArr.append(sz);
+        }
+        root.insert(QStringLiteral("mainSplitterSizes"), sizesArr);
+    }
+
+    QStringList pinned(m_pinnedTabs.cbegin(), m_pinnedTabs.cend());
+    pinned.sort();
+    QJsonArray pinnedArr;
+    for (const QString& p : pinned) {
+        pinnedArr.append(p);
+    }
+    root.insert(QStringLiteral("pinnedTabs"), pinnedArr);
+    root.insert(QStringLiteral("activeNote"), m_activeRelPath);
+
+    if (m_workspace) {
+        const QJsonObject layoutObj = m_workspace->saveLayoutTree([this](QWidget* page) -> QJsonObject {
+            if (!page || page == m_welcomePage) {
+                return {};
+            }
+            if (auto* noteTab = qobject_cast<NoteTab*>(page)) {
+                if (noteTab->relPath().isEmpty()) {
+                    return {};
+                }
+                QJsonObject o;
+                o.insert(QStringLiteral("type"), QStringLiteral("note"));
+                o.insert(QStringLiteral("file"), noteTab->relPath());
+                return o;
+            }
+            if (auto* baseView = qobject_cast<BaseViewWidget*>(page)) {
+                if (baseView->basePath().isEmpty()) {
+                    return {};
+                }
+                QJsonObject o;
+                o.insert(QStringLiteral("type"), QStringLiteral("base"));
+                o.insert(QStringLiteral("file"), baseView->basePath());
+                if (!baseView->viewName().isEmpty()) {
+                    o.insert(QStringLiteral("view"), baseView->viewName());
+                }
+                return o;
+            }
+            if (page == m_graphPage) {
+                QJsonObject o;
+                o.insert(QStringLiteral("type"), QStringLiteral("graph"));
+                return o;
+            }
+            const QString attRelPath = page->property("attachmentRelPath").toString();
+            if (!attRelPath.isEmpty()) {
+                QJsonObject o;
+                o.insert(QStringLiteral("type"), QStringLiteral("attachment"));
+                o.insert(QStringLiteral("file"), attRelPath);
+                return o;
+            }
+            return {};
+        });
+        root.insert(QStringLiteral("layout"), layoutObj);
+    }
+    return root;
+}
+
+bool MainWindow::restoreWorkspaceJson(
+    const QJsonObject& json,
+    const std::function<bool(const QString&, NoteDocument*, QString*)>& loadNoteFn,
+    const std::function<bool(const QString&, const QString&, BaseTableResult*)>& loadBaseFn)
+{
+    if (!m_workspace || json.isEmpty()) {
+        return false;
+    }
+
+    QSet<QString> restoredPins;
+    for (const QJsonValue& val : json.value(QStringLiteral("pinnedTabs")).toArray()) {
+        const QString rel = val.toString().trimmed();
+        if (!rel.isEmpty()) {
+            restoredPins.insert(rel);
+        }
+    }
+    m_pinnedTabs = restoredPins;
+
+    if (m_leftSidebar && json.contains(QStringLiteral("leftSidebarOpen"))) {
+        const bool leftOpen = json.value(QStringLiteral("leftSidebarOpen")).toBool(true);
+        const int leftPage = json.value(QStringLiteral("leftSidebarPage")).toInt(0);
+        if (m_leftSidebarStack && leftPage >= 0 && leftPage < m_leftSidebarStack->count()) {
+            if (leftOpen) {
+                showLeftPanel(leftPage);
+            } else {
+                m_leftSidebarStack->setCurrentIndex(leftPage);
+            }
+        }
+        m_leftSidebar->setVisible(leftOpen);
+    }
+    if (m_rightPanel && json.contains(QStringLiteral("rightPanelOpen"))) {
+        const bool rightOpen = json.value(QStringLiteral("rightPanelOpen")).toBool(true);
+        const int rightPage = json.value(QStringLiteral("rightPanelPage")).toInt(0);
+        if (m_rightStack && rightPage >= 0 && rightPage < m_rightStack->count()) {
+            showRightPage(rightPage);
+        }
+        m_rightPanel->setVisible(rightOpen);
+    }
+    if (m_mainSplitter && json.contains(QStringLiteral("mainSplitterSizes"))) {
+        const QJsonArray arr = json.value(QStringLiteral("mainSplitterSizes")).toArray();
+        if (arr.size() == m_mainSplitter->count()) {
+            QList<int> sizes;
+            int sum = 0;
+            for (const QJsonValue& v : arr) {
+                const int s = v.toInt(0);
+                sizes.push_back(s);
+                sum += s;
+            }
+            if (sum > 0) {
+                m_mainSplitter->setSizes(sizes);
+            }
+        }
+    }
+
+    const QJsonObject layoutObj = json.value(QStringLiteral("layout")).toObject();
+    if (layoutObj.isEmpty()) {
+        return false;
+    }
+
+    ++m_tabSwitchGuard;
+    clearWorkspaceTabs(false);
+
+    QSet<QString> restoredNotes;
+    QSet<QString> restoredBases;
+    bool graphCreated = false;
+
+    const bool ok = m_workspace->restoreLayoutTree(
+        layoutObj,
+        [&](QTabWidget* pane, const QJsonObject& spec, QString* outTitle, QString* outTooltip)
+            -> QWidget* {
+            const QString type = spec.value(QStringLiteral("type")).toString();
+            if (type == QLatin1String("note") && loadNoteFn) {
+                const QString relPath = spec.value(QStringLiteral("file")).toString().trimmed();
+                if (relPath.isEmpty() || restoredNotes.contains(relPath)) {
+                    return nullptr;
+                }
+                NoteDocument doc;
+                QString previewMd;
+                if (!loadNoteFn(relPath, &doc, &previewMd) || doc.meta.relPath.isEmpty()) {
+                    return nullptr;
+                }
+                restoredNotes.insert(doc.meta.relPath);
+                NoteTab* tab = createNoteTabWidget(doc, previewMd, pane);
+                if (outTitle) {
+                    *outTitle = tab->title();
+                }
+                if (outTooltip) {
+                    *outTooltip = doc.meta.relPath;
+                }
+                return tab;
+            }
+            if (type == QLatin1String("base") && loadBaseFn) {
+                const QString relPath = spec.value(QStringLiteral("file")).toString().trimmed();
+                const QString viewName = spec.value(QStringLiteral("view")).toString();
+                if (relPath.isEmpty() || restoredBases.contains(relPath)) {
+                    return nullptr;
+                }
+                BaseTableResult baseRes;
+                if (!loadBaseFn(relPath, viewName, &baseRes) || baseRes.basePath.isEmpty()) {
+                    return nullptr;
+                }
+                restoredBases.insert(baseRes.basePath);
+                BaseViewWidget* bv = createBaseViewWidget(baseRes, pane);
+                if (outTitle) {
+                    *outTitle = QFileInfo(baseRes.basePath).fileName();
+                }
+                if (outTooltip) {
+                    *outTooltip = baseRes.basePath;
+                }
+                return bv;
+            }
+            if (type == QLatin1String("graph") && !graphCreated) {
+                graphCreated = true;
+                QWidget* page = createGraphPageWidget(pane);
+                if (outTitle) {
+                    *outTitle = QStringLiteral("图谱");
+                }
+                if (outTooltip) {
+                    *outTooltip = QStringLiteral("全局图谱");
+                }
+                return page;
+            }
+            if (type == QLatin1String("attachment")) {
+                const QString relPath = spec.value(QStringLiteral("file")).toString().trimmed();
+                if (relPath.isEmpty()) {
+                    return nullptr;
+                }
+                QWidget* viewer = createAttachmentWidget(relPath, pane);
+                if (!viewer) {
+                    return nullptr;
+                }
+                if (outTitle) {
+                    *outTitle = QFileInfo(relPath).fileName();
+                }
+                if (outTooltip) {
+                    *outTooltip = relPath;
+                }
+                return viewer;
+            }
+            return nullptr;
+        },
+        [this](QTabWidget* pane, int index) {
+            if (qobject_cast<NoteTab*>(pane->widget(index))) {
+                attachTabCloseButton(pane, index);
+                refreshPinBadge(pane, index);
+            } else {
+                attachTabCloseButton(pane, index);
+            }
+        });
+
+    if (!ok) {
+        --m_tabSwitchGuard;
+        createWelcomeTab();
+        refreshActiveNote();
+        refreshOutline();
+        updateStatusBar();
+        return false;
+    }
+
+    --m_tabSwitchGuard;
+    refreshActiveNote();
+    if (!m_activeRelPath.isEmpty()) {
+        recordHistory(m_activeRelPath);
+    }
+    refreshOutline();
+    updateStatusBar();
+    return true;
 }
 
 void MainWindow::showTabContextMenu(QTabWidget* tabs, const QPoint& pos)
@@ -2656,13 +2980,11 @@ void MainWindow::showTabContextMenu(QTabWidget* tabs, const QPoint& pos)
         menu.addSeparator();
     }
 
-    QAction* splitRightAct = (tabs == m_centerTabs)
-        ? menu.addAction(QStringLiteral("向右分屏"))
-        : nullptr;
-    QAction* splitDownAct = (tabs == m_centerTabs)
-        ? menu.addAction(QStringLiteral("向下分屏"))
-        : nullptr;
-    QAction* movePrimaryAct = (tabs == m_secondaryTabs)
+    const bool canSplit = (page != m_welcomePage)
+        && (tabs->count() > 1 || tabs == primaryTabs());
+    QAction* splitRightAct = canSplit ? menu.addAction(QStringLiteral("向右分屏")) : nullptr;
+    QAction* splitDownAct = canSplit ? menu.addAction(QStringLiteral("向下分屏")) : nullptr;
+    QAction* movePrimaryAct = (tabs != primaryTabs() && page != m_welcomePage)
         ? menu.addAction(QStringLiteral("移回主标签栏"))
         : nullptr;
 
@@ -2699,7 +3021,7 @@ void MainWindow::showTabContextMenu(QTabWidget* tabs, const QPoint& pos)
     } else if (splitDownAct && chosen == splitDownAct) {
         moveTabToPane(tabs, index, Qt::Vertical);
     } else if (movePrimaryAct && chosen == movePrimaryAct) {
-        moveTabToPane(tabs, index, Qt::Horizontal);
+        moveTabToPrimaryPane(tabs, index);
     } else if (chosen == closeOtherAct) {
         for (int i = tabs->count() - 1; i >= 0; --i) {
             if (i == index) {
@@ -2947,35 +3269,16 @@ void MainWindow::applyFileTreeFilter()
     }
 }
 
-void MainWindow::openAttachmentTab(const QString& relPath)
+QWidget* MainWindow::createAttachmentWidget(const QString& relPath, QWidget* parent) const
 {
     if (m_vaultRoot.isEmpty() || relPath.isEmpty()) {
-        return;
+        return nullptr;
     }
     const QString absPath = QDir(m_vaultRoot).filePath(relPath);
     if (!QFileInfo::exists(absPath)) {
-        return;
+        return nullptr;
     }
-
-    QTabWidget* tabs = activeTabs();
-    for (QTabWidget* pane : {m_centerTabs, m_secondaryTabs}) {
-        if (!pane) {
-            continue;
-        }
-        for (int i = 0; i < pane->count(); ++i) {
-            if (pane->widget(i)->property("attachmentRelPath").toString() == relPath) {
-                m_activeTabWidget = pane;
-                pane->setCurrentIndex(i);
-                return;
-            }
-        }
-    }
-
     const QString ext = QFileInfo(absPath).suffix().toLower();
-    if (ext == QLatin1String("base")) {
-        emit baseTableRequested(relPath, {});
-        return;
-    }
     const bool isPdf = (ext == QLatin1String("pdf"));
     const bool isSvg = (ext == QLatin1String("svg"));
     const bool isImg = (ext == QLatin1String("png") || ext == QLatin1String("jpg")
@@ -2987,7 +3290,7 @@ void MainWindow::openAttachmentTab(const QString& relPath)
     if (isPdf) {
 #ifdef MINIOBSIDIAN_HAS_WEBENGINE
         if (WebNoteEditor::isRuntimeEnabled()) {
-            auto* web = new QWebEngineView(tabs);
+            auto* web = new QWebEngineView(parent);
             if (QWebEngineSettings* st = web->settings()) {
                 st->setAttribute(QWebEngineSettings::PdfViewerEnabled, true);
                 st->setAttribute(QWebEngineSettings::PluginsEnabled, true);
@@ -2995,11 +3298,13 @@ void MainWindow::openAttachmentTab(const QString& relPath)
             web->load(QUrl::fromLocalFile(absPath));
             viewer = web;
         }
+#else
+        Q_UNUSED(parent);
 #endif
     } else if (isSvg) {
 #ifdef MINIOBSIDIAN_HAS_WEBENGINE
         if (WebNoteEditor::isRuntimeEnabled()) {
-            auto* web = new QWebEngineView(tabs);
+            auto* web = new QWebEngineView(parent);
             if (QWebEngineSettings* st = web->settings()) {
                 st->setAttribute(QWebEngineSettings::JavascriptEnabled, false);
                 st->setAttribute(QWebEngineSettings::LocalContentCanAccessRemoteUrls, false);
@@ -3012,7 +3317,7 @@ void MainWindow::openAttachmentTab(const QString& relPath)
     }
 
     if (!viewer && isImg) {
-        auto* scroll = new QScrollArea(tabs);
+        auto* scroll = new QScrollArea(parent);
         scroll->setWidgetResizable(true);
         scroll->setFrameShape(QFrame::NoFrame);
         auto* lbl = new QLabel(scroll);
@@ -3027,26 +3332,67 @@ void MainWindow::openAttachmentTab(const QString& relPath)
         viewer = scroll;
     }
 
+    if (viewer) {
+        viewer->setProperty("attachmentRelPath", relPath);
+    }
+    return viewer;
+}
+
+void MainWindow::openAttachmentTab(const QString& relPath)
+{
+    if (m_vaultRoot.isEmpty() || relPath.isEmpty()) {
+        return;
+    }
+    const QString absPath = QDir(m_vaultRoot).filePath(relPath);
+    if (!QFileInfo::exists(absPath)) {
+        return;
+    }
+
+    for (QTabWidget* pane : allPanes()) {
+        if (!pane) {
+            continue;
+        }
+        for (int i = 0; i < pane->count(); ++i) {
+            if (pane->widget(i)->property("attachmentRelPath").toString() == relPath) {
+                if (m_workspace) {
+                    m_workspace->setActivePane(pane);
+                }
+                pane->setCurrentIndex(i);
+                return;
+            }
+        }
+    }
+
+    if (QFileInfo(absPath).suffix().toLower() == QLatin1String("base")) {
+        emit baseTableRequested(relPath, {});
+        return;
+    }
+
+    QTabWidget* tabs = activeTabs();
+    QWidget* viewer = createAttachmentWidget(relPath, tabs);
     if (!viewer) {
         QDesktopServices::openUrl(QUrl::fromLocalFile(absPath));
         return;
     }
 
-    viewer->setProperty("attachmentRelPath", relPath);
-    if (m_welcomePage && tabs == m_centerTabs && tabs->count() == 1) {
-        const int wi = tabs->indexOf(m_welcomePage);
-        if (wi >= 0) {
-            tabs->removeTab(wi);
-            m_welcomePage->deleteLater();
-            m_welcomePage = nullptr;
-        }
-    }
+    consumeWelcomePageInPane(tabs);
     ++m_tabSwitchGuard;
     const int idx = tabs->addTab(viewer, QFileInfo(relPath).fileName());
     tabs->setTabToolTip(idx, relPath);
     attachTabCloseButton(tabs, idx);
     tabs->setCurrentIndex(idx);
     --m_tabSwitchGuard;
+}
+
+BaseViewWidget* MainWindow::createBaseViewWidget(const BaseTableResult& result, QWidget* parent)
+{
+    auto* baseView = new BaseViewWidget(parent);
+    baseView->setVaultRoot(m_vaultRoot);
+    baseView->setTheme(m_colors);
+    connect(baseView, &BaseViewWidget::noteSelected, this, &MainWindow::noteSelected);
+    connect(baseView, &BaseViewWidget::viewRequested, this, &MainWindow::baseTableRequested);
+    baseView->setBaseResult(result);
+    return baseView;
 }
 
 void MainWindow::openBaseTableTab(const BaseTableResult& result)
@@ -3058,7 +3404,7 @@ void MainWindow::openBaseTableTab(const BaseTableResult& result)
     QTabWidget* targetPane = activeTabs();
     BaseViewWidget* baseView = nullptr;
     int existingIndex = -1;
-    for (QTabWidget* pane : {m_centerTabs, m_secondaryTabs}) {
+    for (QTabWidget* pane : allPanes()) {
         if (!pane) {
             continue;
         }
@@ -3077,30 +3423,20 @@ void MainWindow::openBaseTableTab(const BaseTableResult& result)
     }
 
     if (!baseView) {
-        baseView = new BaseViewWidget(targetPane);
-        baseView->setVaultRoot(m_vaultRoot);
-        baseView->setTheme(m_colors);
-        connect(baseView, &BaseViewWidget::noteSelected, this, &MainWindow::noteSelected);
-        connect(baseView, &BaseViewWidget::viewRequested, this, &MainWindow::baseTableRequested);
-
-        if (m_welcomePage && targetPane == m_centerTabs && targetPane->count() == 1) {
-            const int wi = targetPane->indexOf(m_welcomePage);
-            if (wi >= 0) {
-                targetPane->removeTab(wi);
-                m_welcomePage->deleteLater();
-                m_welcomePage = nullptr;
-            }
-        }
+        baseView = createBaseViewWidget(result, targetPane);
+        consumeWelcomePageInPane(targetPane);
         ++m_tabSwitchGuard;
         existingIndex = targetPane->addTab(baseView, QFileInfo(result.basePath).fileName());
         targetPane->setTabToolTip(existingIndex, result.basePath);
         attachTabCloseButton(targetPane, existingIndex);
         --m_tabSwitchGuard;
+    } else {
+        baseView->setBaseResult(result);
     }
 
-    baseView->setBaseResult(result);
-
-    m_activeTabWidget = targetPane;
+    if (m_workspace) {
+        m_workspace->setActivePane(targetPane);
+    }
     ++m_tabSwitchGuard;
     targetPane->setCurrentIndex(existingIndex);
     --m_tabSwitchGuard;
@@ -3558,7 +3894,7 @@ void MainWindow::openVaultReplaceDialog()
 
 void MainWindow::closeTab(int index)
 {
-    closeTabInPane(m_centerTabs, index);
+    closeTabInPane(primaryTabs(), index);
 }
 
 void MainWindow::closeTabInPane(QTabWidget* tabs, int index)
@@ -3591,9 +3927,10 @@ void MainWindow::closeTabInPane(QTabWidget* tabs, int index)
         page->deleteLater();
     }
 
-    if (m_secondaryTabs && tabs == m_secondaryTabs && m_secondaryTabs->count() == 0) {
-        m_secondaryTabs->hide();
-        m_activeTabWidget = m_centerTabs;
+    if (m_workspace && tabs->count() == 0) {
+        if (m_workspace->paneCount() > 1) {
+            m_workspace->pruneEmptyPane(tabs);
+        }
     }
     if (wasNote && !hasNoteTabs()) {
         // Tell the controller that no note is active any more.
@@ -3606,7 +3943,7 @@ void MainWindow::closeTabInPane(QTabWidget* tabs, int index)
         }
         emit noteSelected(QString());
     }
-    if (m_centerTabs && m_centerTabs->count() == 0) {
+    if (QTabWidget* primary = primaryTabs(); primary && primary->count() == 0) {
         createWelcomeTab();
     }
     refreshActiveNote();
@@ -3616,7 +3953,7 @@ void MainWindow::closeTabInPane(QTabWidget* tabs, int index)
 
 bool MainWindow::hasNoteTabs() const
 {
-    for (QTabWidget* tabs : {m_centerTabs, m_secondaryTabs}) {
+    for (QTabWidget* tabs : allPanes()) {
         if (!tabs) {
             continue;
         }
@@ -3631,7 +3968,7 @@ bool MainWindow::hasNoteTabs() const
 
 NoteTab* MainWindow::noteTabAt(const QString& relPath) const
 {
-    for (QTabWidget* tabs : {m_centerTabs, m_secondaryTabs}) {
+    for (QTabWidget* tabs : allPanes()) {
         if (!tabs) {
             continue;
         }
@@ -3888,17 +4225,9 @@ void MainWindow::openCommandPalette()
         {QStringLiteral("关闭当前标签页"), m_hotkeys.displayShortcut(QStringLiteral("workspace:close")),
          [this]() { closeCurrentTab(); }},
         {QStringLiteral("向右分屏当前标签页"), m_hotkeys.displayShortcut(QStringLiteral("workspace:split-vertical")),
-         [this]() {
-             if (QTabWidget* tabs = activeTabs()) {
-                 moveTabToPane(tabs, tabs->currentIndex(), Qt::Horizontal);
-             }
-         }},
+         [this]() { splitCurrentTabRight(); }},
         {QStringLiteral("向下分屏当前标签页"), m_hotkeys.displayShortcut(QStringLiteral("workspace:split-horizontal")),
-         [this]() {
-             if (QTabWidget* tabs = activeTabs()) {
-                 moveTabToPane(tabs, tabs->currentIndex(), Qt::Vertical);
-             }
-         }},
+         [this]() { splitCurrentTabDown(); }},
         {QStringLiteral("固定 / 取消固定当前标签页"), m_hotkeys.displayShortcut(QStringLiteral("workspace:toggle-pin")),
          [this]() {
              if (QTabWidget* tabs = activeTabs()) {
@@ -4249,7 +4578,7 @@ void MainWindow::setVaultPath(const QString& vaultRootPath)
             }
         }
     }
-    for (QTabWidget* tabs : {m_centerTabs, m_secondaryTabs}) {
+    for (QTabWidget* tabs : allPanes()) {
         if (!tabs) {
             continue;
         }
@@ -4284,7 +4613,7 @@ void MainWindow::setNoteTree(const QVector<NoteMeta>& notes,
 
     // Close tabs whose note is gone from disk (renamed or deleted) so an old
     // title cannot survive next to the fresh one.
-    for (QTabWidget* tabs : {m_centerTabs, m_secondaryTabs}) {
+    for (QTabWidget* tabs : allPanes()) {
         if (!tabs) {
             continue;
         }
@@ -4444,7 +4773,7 @@ void MainWindow::setNoteTree(const QVector<NoteMeta>& notes,
         }
     }
 
-    for (QTabWidget* tabs : {m_centerTabs, m_secondaryTabs}) {
+    for (QTabWidget* tabs : allPanes()) {
         if (!tabs) {
             continue;
         }
@@ -4520,42 +4849,11 @@ void MainWindow::createNoteFromTemplate(const QString& templateRelPath)
     emit createNoteRequested(fileName, trimmed);
 }
 
-void MainWindow::openNoteTab(const NoteDocument& doc, const QString& previewMarkdown)
+NoteTab* MainWindow::createNoteTabWidget(const NoteDocument& doc,
+                                           const QString& previewMarkdown,
+                                           QWidget* parent)
 {
-    if (doc.meta.relPath.isEmpty()) {
-        return;
-    }
-
-    if (NoteTab* existing = noteTabAt(doc.meta.relPath)) {
-        existing->setVaultRoot(m_vaultRoot);
-        existing->updateContent(doc, previewMarkdown);
-        if (QTabWidget* pane = paneForWidget(existing)) {
-            ++m_tabSwitchGuard;
-            pane->setCurrentWidget(existing);
-            m_activeTabWidget = pane;
-            refreshPinBadge(pane, pane->indexOf(existing));
-            --m_tabSwitchGuard;
-        }
-        recordHistory(doc.meta.relPath);
-        refreshActiveNote();
-        refreshOutline();
-        updateStatusBar();
-        return;
-    }
-
-    QTabWidget* targetTabs = activeTabs();
-    if (!targetTabs) {
-        return;
-    }
-
-    if (m_welcomePage && targetTabs == m_centerTabs && m_centerTabs->count() == 1) {
-        const int index = m_centerTabs->indexOf(m_welcomePage);
-        m_centerTabs->removeTab(index);
-        m_welcomePage->deleteLater();
-        m_welcomePage = nullptr;
-    }
-
-    auto* tab = new NoteTab(doc, previewMarkdown, targetTabs);
+    auto* tab = new NoteTab(doc, previewMarkdown, parent);
     tab->setVaultRoot(m_vaultRoot);
     tab->setTheme(m_colors);
     tab->setHotkeys(m_hotkeys);
@@ -4611,6 +4909,41 @@ void MainWindow::openNoteTab(const NoteDocument& doc, const QString& previewMark
             updateStatusBar();
         }
     });
+    return tab;
+}
+
+void MainWindow::openNoteTab(const NoteDocument& doc, const QString& previewMarkdown)
+{
+    if (doc.meta.relPath.isEmpty()) {
+        return;
+    }
+
+    if (NoteTab* existing = noteTabAt(doc.meta.relPath)) {
+        existing->setVaultRoot(m_vaultRoot);
+        existing->updateContent(doc, previewMarkdown);
+        if (QTabWidget* pane = paneForWidget(existing)) {
+            ++m_tabSwitchGuard;
+            pane->setCurrentWidget(existing);
+            if (m_workspace) {
+                m_workspace->setActivePane(pane);
+            }
+            refreshPinBadge(pane, pane->indexOf(existing));
+            --m_tabSwitchGuard;
+        }
+        recordHistory(doc.meta.relPath);
+        refreshActiveNote();
+        refreshOutline();
+        updateStatusBar();
+        return;
+    }
+
+    QTabWidget* targetTabs = activeTabs();
+    if (!targetTabs) {
+        return;
+    }
+
+    consumeWelcomePageInPane(targetTabs);
+    NoteTab* tab = createNoteTabWidget(doc, previewMarkdown, targetTabs);
 
     ++m_tabSwitchGuard;
     const int index = targetTabs->addTab(tab, tab->title());
@@ -4618,7 +4951,9 @@ void MainWindow::openNoteTab(const NoteDocument& doc, const QString& previewMark
     attachTabCloseButton(targetTabs, index);
     refreshPinBadge(targetTabs, index);
     targetTabs->setCurrentIndex(index);
-    m_activeTabWidget = targetTabs;
+    if (m_workspace) {
+        m_workspace->setActivePane(targetTabs);
+    }
     --m_tabSwitchGuard;
 
     recordHistory(doc.meta.relPath);
@@ -5980,7 +6315,9 @@ void MainWindow::openNoteAtLine(const QString& relPath,
         return;
     }
     if (QTabWidget* pane = paneForWidget(tab)) {
-        m_activeTabWidget = pane;
+        if (m_workspace) {
+            m_workspace->setActivePane(pane);
+        }
         pane->setCurrentWidget(tab);
     }
     tab->goToLine(lineNumber, highlightTerm);
@@ -6006,7 +6343,7 @@ void MainWindow::setLivePreviewMarkdown(const QString& relPath, const QString& p
 
 void MainWindow::setHoverPreviewData(const HoverPreviewData& preview)
 {
-    for (QTabWidget* tabs : {m_centerTabs, m_secondaryTabs}) {
+    for (QTabWidget* tabs : allPanes()) {
         if (!tabs) {
             continue;
         }
@@ -6030,7 +6367,7 @@ void MainWindow::setUnlinkedMentions(const QString& relPath,
 
 void MainWindow::setNoteHeadings(const QString& targetTitle, const QStringList& headings)
 {
-    for (QTabWidget* tabs : {m_centerTabs, m_secondaryTabs}) {
+    for (QTabWidget* tabs : allPanes()) {
         if (!tabs) {
             continue;
         }

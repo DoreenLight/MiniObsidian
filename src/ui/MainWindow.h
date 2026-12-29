@@ -1,6 +1,7 @@
 #pragma once
 
 #include "contracts/VaultModels.h"
+#include "ui/NoteTab.h"
 #include "ui/Theme.h"
 
 #include <QMainWindow>
@@ -32,14 +33,15 @@ class QVBoxLayout;
 namespace miniobsidian {
 
 class GraphView;
-class NoteTab;
-struct OutlineEntry;
 
 // Owned by 王婷 (UI module).
 // M2: dual themes, folder-count tree, template/daily entries, editor key habits,
 // backlink pill, status bar, graph focus modes and the outline rail.
 // M3: Claudian chat rail (streaming bubbles, action preview cards, settings
 // dialog, prompt pills) and the tag rename entry point.
+// v2.0: live split preview, hover previews, relations rail context rows and
+// unlinked mentions, graph filter options, multi-hit search tree and fuzzy
+// quick switcher.
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
@@ -63,6 +65,14 @@ public slots:
     void setAiConfig(const miniobsidian::AiConfig& config);
     void showAiActions(const QVector<miniobsidian::AiFileAction>& actions);
     void setTemplates(const QStringList& templateRelPaths);
+    // v2.0 additions (see docs/V2_ARCHITECTURE.md section 4).
+    void openNoteAtLine(const QString& relPath, int lineNumber, const QString& highlightTerm = {});
+    void setLivePreviewMarkdown(const QString& relPath, const QString& previewMarkdown);
+    void setHoverPreviewData(const miniobsidian::HoverPreviewData& data);
+    void setUnlinkedMentions(const QString& relPath,
+                             const QVector<miniobsidian::UnlinkedMention>& mentions);
+    void setNoteHeadings(const QString& targetTitle, const QStringList& headings);
+    void setGraphLoading(bool loading);
 
 signals:
     void openVaultRequested(const QString& vaultRootPath);
@@ -87,6 +97,15 @@ signals:
     void aiCancelRequested();
     void aiUndoRequested();
     void renameTagRequested(const QString& oldTag, const QString& newTag);
+    // v2.0 additions (see docs/V2_ARCHITECTURE.md section 4).
+    void noteLineSelected(const QString& relPath, int lineNumber, const QString& highlightTerm);
+    void wikilinkClickedWithAnchor(const QString& targetTitle, const QString& anchor);
+    void hoverPreviewRequested(const QString& targetTitle, const QString& fromRelPath);
+    void livePreviewRequested(const QString& relPath, const QString& rawContent);
+    void graphOptionsChanged(const miniobsidian::GraphFilterOptions& options);
+    void linkUnlinkedMentionRequested(const miniobsidian::UnlinkedMention& mention,
+                                      const QString& targetTitle);
+    void noteHeadingsRequested(const QString& targetTitle);
 
 private:
     void setupUi();
@@ -146,15 +165,29 @@ private:
     void addAiActionCard(const miniobsidian::AiFileAction& action);
     void scrollAiToBottom();
 
+    // v2.0 helpers.
+    void refreshSearchTagChip();
+    void addSearchHitItem(const miniobsidian::SearchHit& hit);
+    void rebuildBacklinkTree(const QVector<miniobsidian::NoteLink>& incoming);
+    void rebuildUnlinkedMentions();
+    void setUnlinkedExpanded(bool expanded);
+    void jumpToLine(const QString& relPath, int lineNumber, const QString& term);
+    void refreshCompletionData();
+    void syncTabCompletion(NoteTab* tab) const;
+
     QTabWidget* m_centerTabs = nullptr;
     QSplitter* m_mainSplitter = nullptr;
     QTreeWidget* m_fileTree = nullptr;
     QLineEdit* m_searchEdit = nullptr;
-    QListWidget* m_searchList = nullptr;
+    QWidget* m_tagChipRow = nullptr;
+    QLabel* m_tagChipLabel = nullptr;
+    QTreeWidget* m_searchTree = nullptr;
     QMenu* m_templateMenu = nullptr;
     QListWidget* m_tagList = nullptr;
     QListWidget* m_outgoingList = nullptr;
-    QListWidget* m_backlinkList = nullptr;
+    QTreeWidget* m_backlinkTree = nullptr;
+    QToolButton* m_unlinkedToggle = nullptr;
+    QListWidget* m_unlinkedList = nullptr;
     QListWidget* m_outlineList = nullptr;
     QStackedWidget* m_leftSidebarStack = nullptr;
     QTabBar* m_rightTabBar = nullptr;
@@ -193,7 +226,13 @@ private:
     QHash<QString, int> m_folderCounts;
     QVector<SearchHit> m_lastHits;
     QVector<TagStat> m_lastTags;
+    QVector<NoteLink> m_lastIncoming;
+    QVector<NoteLink> m_lastOutgoing;
+    QVector<UnlinkedMention> m_unlinkedMentions;
+    QSet<QString> m_knownNoteTitles;
+    QVector<CompletionItem> m_completionItems;
     GraphData m_graphData;
+    GraphFilterOptions m_graphOptions;
     QString m_vaultRoot;
     QString m_activeRelPath;
     QString m_tagFilter;
@@ -201,6 +240,8 @@ private:
     QStringList m_templateRelPaths;
     AiConfig m_aiConfig;
     bool m_aiBusy = false;
+    bool m_unlinkedExpanded = true;
+    bool m_graphLoading = false;
     int m_tabSwitchGuard = 0;
     QSet<QString> m_knownNotes;
     QStringList m_history;

@@ -1,6 +1,8 @@
 #include "ui/NoteTab.h"
 
+#include "ui/FuzzyMatch.h"
 #include "ui/Icons.h"
+#include "ui/MarkdownHighlighter.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -13,10 +15,13 @@
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QScreen>
+#include <QShortcut>
 #include <QSplitter>
 #include <QTextBlock>
 #include <QTextBrowser>
@@ -28,6 +33,7 @@
 #include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <algorithm>
 
 namespace miniobsidian {
 
@@ -35,6 +41,7 @@ namespace {
 
 struct AnchorInfo {
     QString target;
+    QString anchor;
     bool dangling = false;
 };
 
@@ -53,8 +60,14 @@ AnchorInfo parseWikilink(const QUrl& url)
         info.target = QUrl::fromAce(host.toUtf8(), QUrl::IgnoreIDNWhitelist);
     }
     info.target += url.path(QUrl::FullyDecoded);
-    info.dangling = (scheme == QLatin1String("wikilink-dangling")) || url.query().contains(
-        QStringLiteral("dangling=1"));
+    info.dangling = (scheme == QLatin1String("wikilink-dangling"))
+        || url.query().contains(QStringLiteral("dangling=1"));
+
+    // [[笔记#标题]] keeps the anchor in the URL fragment.
+    const QString fragment = url.fragment(QUrl::FullyDecoded);
+    if (!fragment.isEmpty()) {
+        info.anchor = fragment;
+    }
     return info;
 }
 
@@ -80,6 +93,12 @@ NoteEditor::NoteEditor(QWidget* parent)
 
 void NoteEditor::keyPressEvent(QKeyEvent* event)
 {
+    // The completion popup and inline find bar get the first look at keys.
+    if (m_keyHandler && m_keyHandler(event)) {
+        event->accept();
+        return;
+    }
+
     // url-into-selection: paste a URL over a selection to get a markdown link.
     if (event->matches(QKeySequence::Paste) && textCursor().hasSelection()) {
         const QString clip = QApplication::clipboard()->text().trimmed();
@@ -121,6 +140,77 @@ void NoteEditor::keyPressEvent(QKeyEvent* event)
     }
 
     QPlainTextEdit::keyPressEvent(event);
+}
+
+void NoteEditor::inputMethodEvent(QInputMethodEvent* event)
+{
+    // While a Chinese IME pre-edit is open the popup must not take focus or
+    // swallow keys; the commit itself re-opens it through textChanged().
+    m_composing = !event->preeditString().isEmpty();
+    QPlainTextEdit::inputMethodEvent(event);
+}
+
+void NoteEditor::mousePressEvent(QMouseEvent* event)
+{
+    if (event->button() == Qt::LeftButton && (event->modifiers() & Qt::ControlModifier)) {
+        QString target;
+        QString anchor;
+        if (wikilinkAt(event->pos(), &target, &anchor) && !target.isEmpty()) {
+            if (m_wikilinkHandler) {
+                m_wikilinkHandler(target, anchor);
+            }
+            event->accept();
+            return;
+        }
+    }
+    QPlainTextEdit::mousePressEvent(event);
+}
+
+void NoteEditor::mouseMoveEvent(QMouseEvent* event)
+{
+    if (event->modifiers() & Qt::ControlModifier) {
+        QString target;
+        QString anchor;
+        const bool onLink = wikilinkAt(event->pos(), &target, &anchor) && !target.isEmpty();
+        viewport()->setCursor(onLink ? Qt::PointingHandCursor : Qt::IBeamCursor);
+    } else {
+        viewport()->setCursor(Qt::IBeamCursor);
+    }
+    QPlainTextEdit::mouseMoveEvent(event);
+}
+
+bool NoteEditor::wikilinkAt(const QPoint& position, QString* target, QString* anchor) const
+{
+    const int cursorPosition = cursorForPosition(position).position();
+    const QString text = toPlainText();
+    int open = text.lastIndexOf(QStringLiteral("[["), cursorPosition);
+    while (open >= 0) {
+        const int close = text.indexOf(QStringLiteral("]]"), open + 2);
+        if (close < 0) {
+            return false;
+        }
+        if (cursorPosition > open + 1 && cursorPosition <= close) {
+            QString inner = text.mid(open + 2, close - open - 2);
+            if (const int pipe = inner.indexOf(QLatin1Char('|')); pipe >= 0) {
+                inner = inner.left(pipe);
+            }
+            if (anchor) {
+                anchor->clear();
+                if (const int hash = inner.indexOf(QLatin1Char('#')); hash >= 0) {
+                    *anchor = inner.mid(hash + 1).trimmed();
+                    inner = inner.left(hash);
+                }
+            } else if (const int hash = inner.indexOf(QLatin1Char('#')); hash >= 0) {
+                inner = inner.left(hash);
+            }
+            if (target) {
+                *target = inner.trimmed();
+            }
+            return true;
+        }
+        open = text.lastIndexOf(QStringLiteral("[["), open - 1);
+    }
+    return false;
 }
 
 void NoteEditor::applyHeadingLevel(int level)
@@ -206,6 +296,9 @@ NoteTab::NoteTab(const NoteDocument& doc, const QString& previewMarkdown, QWidge
     buildTopBar();
     layout->addWidget(m_topBar);
 
+    buildFindBar();
+    layout->addWidget(m_findBar);
+
     m_splitter = new QSplitter(Qt::Horizontal, this);
     m_splitter->setHandleWidth(1);
     m_splitter->setChildrenCollapsible(false);
@@ -217,6 +310,13 @@ NoteTab::NoteTab(const NoteDocument& doc, const QString& previewMarkdown, QWidge
     m_editor->setPlainText(doc.content);
     m_editor->setTabStopDistance(m_editor->fontMetrics().horizontalAdvance(QLatin1Char(' ')) * 4);
     m_editor->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_editor->setMouseTracking(true);
+    m_editor->installEventFilter(this);
+
+    m_highlighter = new MarkdownHighlighter(m_editor->document());
+    m_editor->setKeyHandler([this](QKeyEvent* event) { return handleEditorKey(event); });
+    m_editor->setWikilinkHandler(
+        [this](const QString& target, const QString& anchor) { activateWikilink(target, anchor); });
 
     m_preview = new QTextBrowser();
     m_preview->setObjectName(QStringLiteral("NotePreview"));
@@ -235,24 +335,21 @@ NoteTab::NoteTab(const NoteDocument& doc, const QString& previewMarkdown, QWidge
 
     m_hoverTimer = new QTimer(this);
     m_hoverTimer->setSingleShot(true);
-    m_hoverTimer->setInterval(350);
+    m_hoverTimer->setInterval(300);
 
-    m_hoverCard = new QFrame(this, Qt::ToolTip | Qt::FramelessWindowHint);
-    m_hoverCard->setObjectName(QStringLiteral("HoverCard"));
-    m_hoverCard->setAttribute(Qt::WA_ShowWithoutActivating, true);
-    auto* cardLayout = new QVBoxLayout(m_hoverCard);
-    cardLayout->setContentsMargins(12, 10, 12, 10);
-    cardLayout->setSpacing(4);
-    m_hoverTitle = new QLabel(m_hoverCard);
-    m_hoverTitle->setObjectName(QStringLiteral("HoverTitle"));
-    m_hoverBody = new QLabel(m_hoverCard);
-    m_hoverBody->setObjectName(QStringLiteral("HoverBody"));
-    m_hoverBody->setWordWrap(true);
-    cardLayout->addWidget(m_hoverTitle);
-    cardLayout->addWidget(m_hoverBody);
-    m_hoverCard->hide();
+    m_liveTimer = new QTimer(this);
+    m_liveTimer->setSingleShot(true);
+    m_liveTimer->setInterval(150);
+
+    m_flashTimer = new QTimer(this);
+    m_flashTimer->setInterval(170);
+
+    buildHoverCard();
+    buildCompletionPopup();
 
     m_loadedContent = doc.content;
+    m_liveSnapshot = doc.content;
+    m_lastText = m_editor->toPlainText();
     m_previewSource = previewMarkdown;
     setTheme(m_colors);
     refreshPreview();
@@ -261,10 +358,40 @@ NoteTab::NoteTab(const NoteDocument& doc, const QString& previewMarkdown, QWidge
     updateBadge();
 
     connect(m_hoverTimer, &QTimer::timeout, this, [this]() {
-        if (!m_hoverTarget.isEmpty()) {
-            showHoverCard(m_hoverTarget, m_hoverDangling);
+        if (m_hoverTarget.isEmpty()) {
+            return;
+        }
+        emit hoverPreviewRequested(m_hoverTarget, m_relPath);
+        showHoverCard(m_hoverTarget, m_hoverDangling);
+    });
+    connect(m_liveTimer, &QTimer::timeout, this, [this]() {
+        m_liveSnapshot = m_editor->toPlainText();
+        emit livePreviewRequested(m_relPath, m_liveSnapshot);
+    });
+    connect(m_flashTimer, &QTimer::timeout, this, [this]() {
+        int ticks = m_flashTimer->property("ticks").toInt();
+        ++ticks;
+        m_flashOn = !m_flashOn;
+        QList<QTextEdit::ExtraSelection> selections;
+        if (m_flashOn && m_flashStart >= 0 && m_flashLength > 0) {
+            QTextEdit::ExtraSelection selection;
+            selection.format.setBackground(m_colors.dark ? QColor(0x4a, 0x3c, 0x1e)
+                                                          : QColor(0xf6, 0xe3, 0xa8));
+            QTextCursor cursor(m_editor->document());
+            cursor.setPosition(m_flashStart);
+            cursor.setPosition(m_flashStart + m_flashLength, QTextCursor::KeepAnchor);
+            selection.cursor = cursor;
+            selections.append(selection);
+        }
+        m_editor->setExtraSelections(selections);
+        m_flashTimer->setProperty("ticks", ticks);
+        if (ticks >= 6) {
+            m_flashTimer->stop();
+            m_flashOn = false;
+            m_editor->setExtraSelections({});
         }
     });
+
     connect(m_modeButton, &QToolButton::clicked, this, [this]() {
         m_mode = (m_mode == Mode::Edit) ? Mode::Preview : Mode::Edit;
         applyMode();
@@ -278,9 +405,21 @@ NoteTab::NoteTab(const NoteDocument& doc, const QString& previewMarkdown, QWidge
         if (m_loading) {
             return;
         }
-        emit saveRequested(m_relPath, m_editor->toPlainText());
+        const QString current = m_editor->toPlainText();
+        if (current == m_lastText) {
+            // Syntax highlighting re-applies formats, which also lands here;
+            // only a real text change counts as an edit.
+            return;
+        }
+        m_lastText = current;
+        emit saveRequested(m_relPath, current);
         emitOutline();
         emitStatus();
+        if (m_mode != Mode::Edit) {
+            refreshPreview();
+        }
+        m_liveTimer->start();
+        maybeShowCompletion();
     });
     connect(m_editor, &QWidget::customContextMenuRequested, this, &NoteTab::showEditorMenu);
     connect(m_preview, &QTextBrowser::anchorClicked, this, &NoteTab::handleAnchor);
@@ -289,6 +428,7 @@ NoteTab::NoteTab(const NoteDocument& doc, const QString& previewMarkdown, QWidge
 NoteTab::~NoteTab()
 {
     delete m_hoverCard;
+    delete m_completionCard;
 }
 
 void NoteTab::buildBanner()
@@ -389,6 +529,118 @@ void NoteTab::buildTopBar()
     layout->addWidget(m_modeButton);
 }
 
+void NoteTab::buildFindBar()
+{
+    m_findBar = new QWidget(this);
+    m_findBar->setObjectName(QStringLiteral("FindBar"));
+    m_findBar->setFixedHeight(30);
+    auto* layout = new QHBoxLayout(m_findBar);
+    layout->setContentsMargins(14, 2, 10, 2);
+    layout->setSpacing(4);
+
+    m_findEdit = new QLineEdit(m_findBar);
+    m_findEdit->setObjectName(QStringLiteral("FindInput"));
+    m_findEdit->setPlaceholderText(QStringLiteral("在笔记内查找"));
+    m_findEdit->setFixedHeight(22);
+    m_findEdit->setClearButtonEnabled(true);
+    m_findEdit->installEventFilter(this);
+
+    m_findCount = new QLabel(m_findBar);
+    m_findCount->setObjectName(QStringLiteral("FindCount"));
+
+    auto makeButton = [this](const QString& text, const QString& tooltip) {
+        auto* button = new QToolButton(m_findBar);
+        button->setObjectName(QStringLiteral("FindButton"));
+        button->setText(text);
+        button->setToolTip(tooltip);
+        button->setFixedSize(22, 22);
+        button->setCursor(Qt::PointingHandCursor);
+        return button;
+    };
+    auto* prevButton = makeButton(QStringLiteral("↑"), QStringLiteral("上一处（Shift+Enter）"));
+    auto* nextButton = makeButton(QStringLiteral("↓"), QStringLiteral("下一处（Enter）"));
+    m_findCaseButton = makeButton(QStringLiteral("Aa"), QStringLiteral("区分大小写"));
+    m_findCaseButton->setCheckable(true);
+    auto* closeButton = makeButton(QStringLiteral("×"), QStringLiteral("关闭（Esc）"));
+
+    layout->addWidget(m_findEdit, 1);
+    layout->addWidget(m_findCount);
+    layout->addWidget(m_findCaseButton);
+    layout->addWidget(prevButton);
+    layout->addWidget(nextButton);
+    layout->addWidget(closeButton);
+    m_findBar->hide();
+
+    connect(m_findEdit, &QLineEdit::textChanged, this, [this]() {
+        m_findIndex = -1;
+        updateFindState();
+    });
+    connect(m_findEdit, &QLineEdit::returnPressed, this, [this]() {
+        runFind((QApplication::keyboardModifiers() & Qt::ShiftModifier) != 0);
+    });
+    connect(prevButton, &QToolButton::clicked, this, [this]() { runFind(true); });
+    connect(nextButton, &QToolButton::clicked, this, [this]() { runFind(false); });
+    connect(m_findCaseButton, &QToolButton::toggled, this, [this](bool) { updateFindState(); });
+    connect(closeButton, &QToolButton::clicked, this, [this]() {
+        m_findBar->hide();
+        m_editor->setFocus();
+    });
+}
+
+void NoteTab::buildHoverCard()
+{
+    m_hoverCard = new QFrame(this, Qt::ToolTip | Qt::FramelessWindowHint);
+    m_hoverCard->setObjectName(QStringLiteral("HoverCard"));
+    m_hoverCard->setAttribute(Qt::WA_ShowWithoutActivating, true);
+    auto* cardLayout = new QVBoxLayout(m_hoverCard);
+    cardLayout->setContentsMargins(12, 10, 12, 10);
+    cardLayout->setSpacing(4);
+
+    m_hoverTitle = new QLabel(m_hoverCard);
+    m_hoverTitle->setObjectName(QStringLiteral("HoverTitle"));
+
+    m_hoverBody = new QTextBrowser(m_hoverCard);
+    m_hoverBody->setObjectName(QStringLiteral("HoverBody"));
+    m_hoverBody->setFrameShape(QFrame::NoFrame);
+    m_hoverBody->setOpenLinks(false);
+    m_hoverBody->setOpenExternalLinks(false);
+    m_hoverBody->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_hoverBody->setFixedHeight(132);
+    m_hoverBody->document()->setDocumentMargin(0);
+
+    m_hoverTags = new QLabel(m_hoverCard);
+    m_hoverTags->setObjectName(QStringLiteral("HoverTags"));
+    m_hoverTags->setWordWrap(true);
+
+    cardLayout->addWidget(m_hoverTitle);
+    cardLayout->addWidget(m_hoverBody);
+    cardLayout->addWidget(m_hoverTags);
+    m_hoverCard->hide();
+}
+
+void NoteTab::buildCompletionPopup()
+{
+    m_completionCard = new QFrame(this, Qt::ToolTip | Qt::FramelessWindowHint);
+    m_completionCard->setObjectName(QStringLiteral("CompletionCard"));
+    m_completionCard->setAttribute(Qt::WA_ShowWithoutActivating, true);
+    auto* layout = new QVBoxLayout(m_completionCard);
+    layout->setContentsMargins(4, 4, 4, 4);
+    layout->setSpacing(0);
+
+    m_completionList = new QListWidget(m_completionCard);
+    m_completionList->setObjectName(QStringLiteral("CompletionList"));
+    m_completionList->setFrameShape(QFrame::NoFrame);
+    m_completionList->setFocusPolicy(Qt::NoFocus);
+    m_completionList->setMouseTracking(true);
+    m_completionList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    layout->addWidget(m_completionList);
+    m_completionCard->hide();
+
+    connect(m_completionList, &QListWidget::itemClicked, this, [this](QListWidgetItem*) {
+        acceptCompletion();
+    });
+}
+
 void NoteTab::updateBreadcrumb()
 {
     QString path = m_relPath;
@@ -454,11 +706,15 @@ void NoteTab::emitStatus()
     emit statusChanged(countCharacters(m_editor->toPlainText()));
 }
 
-void NoteTab::goToLine(int lineNumber)
+void NoteTab::goToLine(int lineNumber, const QString& highlightTerm)
 {
     if (m_mode == Mode::Preview) {
         m_mode = Mode::Edit;
         applyMode();
+    }
+    if (lineNumber < 0) {
+        m_editor->setFocus();
+        return;
     }
     const QTextBlock block = m_editor->document()->findBlockByNumber(lineNumber);
     if (!block.isValid()) {
@@ -468,6 +724,17 @@ void NoteTab::goToLine(int lineNumber)
     m_editor->setTextCursor(cursor);
     m_editor->centerCursor();
     m_editor->setFocus();
+
+    const QString term = highlightTerm.trimmed();
+    if (term.isEmpty()) {
+        return;
+    }
+    const QString lineText = block.text();
+    int start = lineText.indexOf(term, 0, Qt::CaseInsensitive);
+    if (start < 0) {
+        return;
+    }
+    flashRange(block.position() + start, term.size());
 }
 
 void NoteTab::showEditorMenu(const QPoint& position)
@@ -515,6 +782,8 @@ void NoteTab::updateContent(const NoteDocument& doc, const QString& previewMarkd
     // Store what the editor actually holds: QPlainTextEdit normalises line
     // endings, so comparing with the raw file text would look "edited".
     m_loadedContent = m_editor->toPlainText();
+    m_liveSnapshot = m_loadedContent;
+    m_lastText = m_loadedContent;
     m_previewSource = previewMarkdown;
     updateBacklinkCount(doc.meta.backlinkCount);
     refreshPreview();
@@ -536,8 +805,10 @@ void NoteTab::hideExternalBanner()
 void NoteTab::refreshPreview()
 {
     const QString current = m_editor->toPlainText();
-    const bool edited = (current != m_loadedContent);
-    const QString markdown = (edited || m_previewSource.isEmpty()) ? current : m_previewSource;
+    // Once the controller echoes a live preview for exactly this snapshot we
+    // render it, so [[links]] stay clickable while typing in split view.
+    const QString markdown =
+        (!m_previewSource.isEmpty() && current == m_liveSnapshot) ? m_previewSource : current;
     m_preview->setMarkdown(markdown);
     styleDanglingLinks();
 }
@@ -575,15 +846,47 @@ void NoteTab::handleAnchor(const QUrl& url)
         return;
     }
     emit wikilinkClicked(info.target);
+    if (!info.anchor.isEmpty()) {
+        emit wikilinkClickedWithAnchor(info.target, info.anchor);
+    }
+}
+
+void NoteTab::activateWikilink(const QString& target, const QString& anchor)
+{
+    if (target.isEmpty()) {
+        return;
+    }
+    emit wikilinkClicked(target);
+    if (!anchor.isEmpty()) {
+        emit wikilinkClickedWithAnchor(target, anchor);
+    }
 }
 
 void NoteTab::showHoverCard(const QString& target, bool dangling)
 {
     m_hoverTitle->setText(target);
-    m_hoverBody->setText(dangling ? QStringLiteral("尚未创建，点击新建")
-                                  : QStringLiteral("点击打开"));
-    m_hoverCard->setMinimumWidth(220);
-    m_hoverCard->setMaximumWidth(300);
+    const auto cached = m_hoverCache.constFind(target);
+    if (cached != m_hoverCache.constEnd() && cached->exists) {
+        m_hoverBody->setMarkdown(cached->previewMarkdown);
+        if (cached->tags.isEmpty()) {
+            m_hoverTags->clear();
+            m_hoverTags->hide();
+        } else {
+            QStringList tags;
+            for (const QString& tag : cached->tags) {
+                tags.append(QLatin1Char('#') + tag);
+            }
+            m_hoverTags->setText(tags.join(QStringLiteral("  ")));
+            m_hoverTags->show();
+        }
+    } else {
+        m_hoverBody->setPlainText(dangling ? QStringLiteral("尚未创建，点击新建")
+                                           : QStringLiteral("点击打开"));
+        m_hoverTags->hide();
+    }
+
+    m_hoverCard->setMinimumWidth(280);
+    m_hoverCard->setMaximumWidth(340);
     m_hoverCard->adjustSize();
 
     QPoint position = QCursor::pos() + QPoint(16, 20);
@@ -592,6 +895,9 @@ void NoteTab::showHoverCard(const QString& target, bool dangling)
         const QRect available = screen->availableGeometry();
         if (position.x() + m_hoverCard->width() > available.right()) {
             position.setX(available.right() - m_hoverCard->width() - 8);
+        }
+        if (position.y() + m_hoverCard->height() > available.bottom()) {
+            position.setY(available.bottom() - m_hoverCard->height() - 8);
         }
     }
     m_hoverCard->move(position);
@@ -604,32 +910,412 @@ void NoteTab::hideHoverCard()
     m_hoverCard->hide();
 }
 
-bool NoteTab::eventFilter(QObject* watched, QEvent* event)
+void NoteTab::setNoteTitles(const QSet<QString>& titles)
 {
-    if (watched == m_preview->viewport()) {
-        if (event->type() == QEvent::MouseMove) {
-            auto* mouseEvent = static_cast<QMouseEvent*>(event);
-            const QString href = m_preview->anchorAt(mouseEvent->pos());
-            if (href.startsWith(QStringLiteral("wikilink"))) {
-                const AnchorInfo info = parseWikilink(QUrl(href));
-                if (!info.target.isEmpty()) {
-                    if (info.target != m_hoverTarget || m_hoverCard->isHidden()) {
-                        m_hoverTarget = info.target;
-                        m_hoverDangling = info.dangling;
-                        m_hoverTimer->start();
-                    }
-                    return QWidget::eventFilter(watched, event);
-                }
-            }
-            m_hoverTimer->stop();
-            hideHoverCard();
-        } else if (event->type() == QEvent::Leave) {
-            m_hoverTimer->stop();
-            hideHoverCard();
+    m_noteTitles = titles;
+    if (m_highlighter) {
+        m_highlighter->setKnownTitles(titles);
+    }
+}
+
+void NoteTab::setCompletionItems(const QVector<CompletionItem>& items)
+{
+    m_completionItems = items;
+}
+
+void NoteTab::setHeadings(const QString& targetTitle, const QStringList& headings)
+{
+    m_headingTarget = targetTitle;
+    m_headingCache = headings;
+    maybeShowCompletion();
+}
+
+void NoteTab::setLivePreviewMarkdown(const QString& previewMarkdown)
+{
+    m_previewSource = previewMarkdown;
+    refreshPreview();
+}
+
+void NoteTab::setHoverPreviewData(const HoverPreviewData& data)
+{
+    m_hoverCache.insert(data.targetTitle, data);
+    if (m_hoverTarget == data.targetTitle && m_hoverCard->isVisible()) {
+        showHoverCard(m_hoverTarget, m_hoverDangling);
+    }
+}
+
+void NoteTab::showPageFind()
+{
+    if (m_mode == Mode::Preview) {
+        m_mode = Mode::Edit;
+        applyMode();
+    }
+    m_findBar->show();
+    if (m_findEdit->text().isEmpty()) {
+        const QTextCursor cursor = m_editor->textCursor();
+        if (cursor.hasSelection()) {
+            m_findEdit->setText(cursor.selectedText());
         }
     }
-    return QWidget::eventFilter(watched, event);
+    m_findEdit->setFocus();
+    m_findEdit->selectAll();
+    updateFindState();
 }
+
+void NoteTab::updateFindState()
+{
+    if (!m_findBar || m_findBar->isHidden()) {
+        return;
+    }
+    const QString term = m_findEdit->text();
+    m_findPositions.clear();
+    if (term.isEmpty()) {
+        m_findCount->clear();
+        if (!m_flashTimer->isActive()) {
+            m_editor->setExtraSelections({});
+        }
+        return;
+    }
+
+    const Qt::CaseSensitivity sensitivity = m_findCaseButton->isChecked() ? Qt::CaseSensitive
+                                                                          : Qt::CaseInsensitive;
+    const QString text = m_editor->toPlainText();
+    int index = 0;
+    while ((index = text.indexOf(term, index, sensitivity)) >= 0 && m_findPositions.size() < 2000) {
+        m_findPositions.append(index);
+        index += term.size();
+    }
+
+    if (m_findPositions.isEmpty()) {
+        m_findCount->setText(QStringLiteral("无"));
+        m_editor->setExtraSelections({});
+        return;
+    }
+
+    QList<QTextEdit::ExtraSelection> selections;
+    const QColor allColor = m_colors.dark ? QColor(0x3b, 0x33, 0x1d) : QColor(0xf6, 0xec, 0xcf);
+    for (const int position : m_findPositions) {
+        QTextEdit::ExtraSelection selection;
+        selection.format.setBackground(allColor);
+        QTextCursor cursor(m_editor->document());
+        cursor.setPosition(position);
+        cursor.setPosition(position + term.size(), QTextCursor::KeepAnchor);
+        selection.cursor = cursor;
+        selections.append(selection);
+    }
+    m_editor->setExtraSelections(selections);
+    m_findCount->setText(QStringLiteral("%1 处").arg(m_findPositions.size()));
+}
+
+void NoteTab::runFind(bool backwards)
+{
+    if (!m_findBar || m_findBar->isHidden()) {
+        return;
+    }
+    const QString term = m_findEdit->text();
+    if (term.isEmpty()) {
+        return;
+    }
+    if (m_findPositions.isEmpty()) {
+        updateFindState();
+    }
+    if (m_findPositions.isEmpty()) {
+        return;
+    }
+
+    const int cursorPosition = m_editor->textCursor().position();
+    int target = -1;
+    if (backwards) {
+        for (int i = 0; i < m_findPositions.size(); ++i) {
+            if (m_findPositions.at(i) < cursorPosition) {
+                target = i;
+            }
+        }
+        if (target < 0) {
+            target = m_findPositions.size() - 1;
+        }
+    } else {
+        for (int i = m_findPositions.size() - 1; i >= 0; --i) {
+            if (m_findPositions.at(i) > cursorPosition) {
+                target = i;
+            }
+        }
+        if (target < 0) {
+            target = 0;
+        }
+    }
+
+    m_findIndex = target;
+    const int position = m_findPositions.at(target);
+    QTextCursor cursor(m_editor->document());
+    cursor.setPosition(position);
+    cursor.setPosition(position + term.size(), QTextCursor::KeepAnchor);
+    m_editor->setTextCursor(cursor);
+    m_editor->centerCursor();
+    m_findCount->setText(QStringLiteral("%1/%2").arg(target + 1).arg(m_findPositions.size()));
+}
+
+void NoteTab::flashRange(int start, int length)
+{
+    m_flashStart = start;
+    m_flashLength = length;
+    m_flashOn = true;
+    m_flashTimer->setProperty("ticks", 0);
+    m_flashTimer->start();
+    QList<QTextEdit::ExtraSelection> selections;
+    QTextEdit::ExtraSelection selection;
+    selection.format.setBackground(m_colors.dark ? QColor(0x4a, 0x3c, 0x1e)
+                                                  : QColor(0xf6, 0xe3, 0xa8));
+    QTextCursor cursor(m_editor->document());
+    cursor.setPosition(start);
+    cursor.setPosition(start + length, QTextCursor::KeepAnchor);
+    selection.cursor = cursor;
+    selections.append(selection);
+    m_editor->setExtraSelections(selections);
+}
+
+void NoteTab::clearFlash()
+{
+    m_flashTimer->stop();
+    m_flashStart = -1;
+    m_flashLength = 0;
+    m_editor->setExtraSelections({});
+}
+
+// --------------------------------------------------------------- completion
+
+bool NoteTab::handleEditorKey(QKeyEvent* event)
+{
+    if (m_completionCard->isVisible()) {
+        switch (event->key()) {
+        case Qt::Key_Escape:
+            closeCompletion();
+            return true;
+        case Qt::Key_Up:
+            moveCompletion(-1);
+            return true;
+        case Qt::Key_Down:
+            moveCompletion(1);
+            return true;
+        case Qt::Key_Return:
+        case Qt::Key_Enter:
+        case Qt::Key_Tab:
+            if (m_completionHasItems) {
+                acceptCompletion();
+                return true;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    if (event->modifiers() == Qt::ControlModifier && event->key() == Qt::Key_F) {
+        showPageFind();
+        return true;
+    }
+    return false;
+}
+
+void NoteTab::maybeShowCompletion()
+{
+    if (!m_editor || m_completionCard == nullptr || m_editor->isComposing() || m_loading) {
+        closeCompletion();
+        return;
+    }
+    if (m_mode == Mode::Preview) {
+        closeCompletion();
+        return;
+    }
+
+    const QTextCursor cursor = m_editor->textCursor();
+    const int position = cursor.position();
+    const QString text = m_editor->toPlainText();
+    const int open = text.lastIndexOf(QStringLiteral("[["), position);
+    if (open < 0) {
+        closeCompletion();
+        return;
+    }
+
+    const QString between = text.mid(open + 2, position - open - 2);
+    if (between.contains(QLatin1Char('\n')) || between.contains(QLatin1Char(']'))) {
+        closeCompletion();
+        return;
+    }
+    const int existingClose = text.indexOf(QStringLiteral("]]"), open + 2);
+    if (existingClose >= 0 && existingClose < position) {
+        closeCompletion();
+        return;
+    }
+
+    QString query = between;
+    QString headingQuery;
+    bool headingMode = false;
+    const int hash = query.indexOf(QLatin1Char('#'));
+    if (hash >= 0) {
+        headingMode = true;
+        headingQuery = query.mid(hash + 1);
+        query = query.left(hash);
+    }
+    if (const int pipe = query.indexOf(QLatin1Char('|')); pipe >= 0) {
+        query = query.left(pipe);
+    }
+    query = query.trimmed();
+    headingQuery = headingQuery.trimmed();
+
+    m_completionAnchorStart = open + 2;
+    m_completionAnchorEnd = position;
+    m_completionHeadingMode = headingMode;
+
+    QVector<QPair<int, int>> scored;  // score, row index
+    m_completionList->clear();
+    m_completionReplace.clear();
+
+    if (headingMode) {
+        QStringList headings;
+        if (query.isEmpty()) {
+            for (const OutlineEntry& entry : outline()) {
+                headings.append(entry.text);
+            }
+        } else {
+            if (m_headingTarget != query) {
+                // Ask the controller once per target; the popup re-opens when
+                // setNoteHeadings() arrives.
+                m_headingTarget = query;
+                m_headingCache.clear();
+                emit noteHeadingsRequested(query);
+                closeCompletion();
+                return;
+            }
+            headings = m_headingCache;
+        }
+
+        for (const QString& heading : headings) {
+            const QString trimmedHeading = heading.trimmed();
+            if (trimmedHeading.isEmpty()) {
+                continue;
+            }
+            const int score = headingQuery.isEmpty() ? 1 : fuzzyScore(headingQuery, trimmedHeading);
+            if (score <= 0) {
+                continue;
+            }
+            const int row = m_completionReplace.size();
+            m_completionReplace.append(query.isEmpty()
+                                           ? trimmedHeading
+                                           : query + QStringLiteral("#") + trimmedHeading);
+            m_completionList->addItem(trimmedHeading);
+            scored.append({score, row});
+        }
+    } else {
+        for (const CompletionItem& item : m_completionItems) {
+            const QString trimmedInsert = item.insert.trimmed();
+            if (trimmedInsert.isEmpty()) {
+                continue;
+            }
+            int score = 1;
+            if (!query.isEmpty()) {
+                score = qMax(fuzzyScore(query, item.label), fuzzyScore(query, item.search));
+                score = qMax(score, fuzzyScore(query, trimmedInsert));
+                if (score <= 0) {
+                    continue;
+                }
+            }
+            const int row = m_completionReplace.size();
+            m_completionReplace.append(trimmedInsert);
+            m_completionList->addItem(item.label);
+            scored.append({score, row});
+        }
+        std::sort(scored.begin(), scored.end(), [](const QPair<int, int>& left,
+                                                   const QPair<int, int>& right) {
+            return left.first > right.first;
+        });
+    }
+
+    if (scored.isEmpty()) {
+        closeCompletion();
+        return;
+    }
+
+    // Trim to the top eight while keeping label/insert order aligned.
+    QStringList labels;
+    QStringList inserts;
+    const int keep = qMin(8, scored.size());
+    for (int i = 0; i < keep; ++i) {
+        const int row = scored.at(i).second;
+        labels.append(m_completionList->item(row)->text());
+        inserts.append(m_completionReplace.at(row));
+    }
+    m_completionList->clear();
+    m_completionList->addItems(labels);
+    m_completionReplace = inserts;
+    m_completionList->setCurrentRow(0);
+
+    m_completionHasItems = true;
+    m_completionCard->setFixedWidth(260);
+    m_completionCard->setFixedHeight(qMin(180, keep * 22 + 8));
+
+    const QRect cursorRect = m_editor->cursorRect();
+    QPoint popupPos = m_editor->viewport()->mapToGlobal(cursorRect.bottomLeft());
+    popupPos += QPoint(0, 4);
+    const QScreen* screen = QApplication::screenAt(popupPos);
+    if (screen) {
+        const QRect available = screen->availableGeometry();
+        if (popupPos.x() + 260 > available.right()) {
+            popupPos.setX(available.right() - 260 - 8);
+        }
+        if (popupPos.y() + m_completionCard->height() > available.bottom()) {
+            popupPos.setY(popupPos.y() - m_completionCard->height() - cursorRect.height() - 8);
+        }
+    }
+    m_completionCard->move(popupPos);
+    m_completionCard->show();
+    m_completionCard->raise();
+}
+
+void NoteTab::moveCompletion(int delta)
+{
+    if (!m_completionHasItems || m_completionList->count() == 0) {
+        return;
+    }
+    int row = m_completionList->currentRow() + delta;
+    if (row < 0) {
+        row = m_completionList->count() - 1;
+    } else if (row >= m_completionList->count()) {
+        row = 0;
+    }
+    m_completionList->setCurrentRow(row);
+}
+
+void NoteTab::acceptCompletion()
+{
+    if (!m_completionHasItems || m_completionCard->isHidden()) {
+        return;
+    }
+    const int row = m_completionList->currentRow();
+    if (row < 0 || row >= m_completionReplace.size()) {
+        return;
+    }
+
+    QTextCursor cursor(m_editor->document());
+    cursor.setPosition(m_completionAnchorStart);
+    cursor.setPosition(m_completionAnchorEnd, QTextCursor::KeepAnchor);
+    cursor.insertText(m_completionReplace.at(row) + QStringLiteral("]]"));
+    m_editor->setTextCursor(cursor);
+    closeCompletion();
+}
+
+void NoteTab::closeCompletion()
+{
+    m_completionHasItems = false;
+    if (m_completionCard) {
+        m_completionCard->hide();
+    }
+    if (m_completionList) {
+        m_completionList->clear();
+    }
+    m_completionReplace.clear();
+}
+
+// --------------------------------------------------------------------- theme
 
 void NoteTab::setTheme(const ThemeColors& colors)
 {
@@ -654,6 +1340,16 @@ void NoteTab::setTheme(const ThemeColors& colors)
     m_preview->document()->setDefaultStyleSheet(css);
     refreshPreview();
 
+    if (m_highlighter) {
+        m_highlighter->setTheme(colors);
+    }
+    if (m_findBar != nullptr && !m_findBar->isHidden()) {
+        updateFindState();
+    } else if (m_editor != nullptr) {
+        // Drop stale find highlights painted with the previous palette.
+        m_editor->setExtraSelections({});
+    }
+
     const QColor iconColor = colors.dark ? QColor(0xac, 0xac, 0xb2) : QColor(0x4b, 0x4b, 0x52);
     if (m_splitButton) {
         m_splitButton->setIcon(makeIcon(UiIcon::Split, iconColor));
@@ -670,9 +1366,23 @@ void NoteTab::setTheme(const ThemeColors& colors)
             QStringLiteral("QFrame#HoverCard { background-color: %1; border: 1px solid %2; "
                            "border-radius: 8px; }"
                            "QLabel#HoverTitle { color: %3; font-size: 13px; font-weight: 600; }"
-                           "QLabel#HoverBody { color: %4; font-size: 11px; }")
+                           "QTextBrowser#HoverBody { background: transparent; border: none; "
+                           "color: %4; font-size: 11px; }"
+                           "QLabel#HoverTags { color: %5; font-size: 10px; }")
                 .arg(colors.surface.name(), colors.border.name(), colors.text.name(),
-                     colors.muted.name()));
+                     colors.muted.name(), colors.link.name()));
+    }
+    if (m_completionCard) {
+        m_completionCard->setStyleSheet(
+            QStringLiteral("QFrame#CompletionCard { background-color: %1; border: 1px solid %2; "
+                           "border-radius: 6px; }"
+                           "QListWidget#CompletionList { background: transparent; color: %3; "
+                           "font-size: 12px; outline: 0; }"
+                           "QListWidget#CompletionList::item { padding: 2px 8px; border-radius: 4px; }"
+                           "QListWidget#CompletionList::item:selected { background-color: %4; "
+                           "color: %5; }")
+                .arg(colors.surface.name(), colors.border.name(), colors.text.name(),
+                     colors.selection.name(), colors.titleColor().name()));
     }
 }
 
@@ -685,6 +1395,10 @@ void NoteTab::applyMode()
     m_preview->setVisible(showPreview);
     m_splitButton->setChecked(m_mode == Mode::Split);
     m_modeButton->setVisible(m_mode != Mode::Split);
+
+    if (m_mode != Mode::Edit) {
+        closeCompletion();
+    }
 
     if (m_mode == Mode::Split) {
         refreshPreview();
@@ -702,6 +1416,44 @@ void NoteTab::applyMode()
                                    iconColor));
     m_modeButton->setToolTip(m_mode == Mode::Edit ? QStringLiteral("预览")
                                                   : QStringLiteral("编辑"));
+}
+
+bool NoteTab::eventFilter(QObject* watched, QEvent* event)
+{
+    if (watched == m_findEdit && event->type() == QEvent::KeyPress) {
+        auto* keyEvent = static_cast<QKeyEvent*>(event);
+        if (keyEvent->key() == Qt::Key_Escape) {
+            m_findBar->hide();
+            m_editor->setFocus();
+            return true;
+        }
+    }
+    if (m_editor != nullptr && watched == m_editor && event->type() == QEvent::FocusOut) {
+        closeCompletion();
+    }
+    if (m_preview != nullptr && watched == m_preview->viewport()) {
+        if (event->type() == QEvent::MouseMove) {
+            auto* mouseEvent = static_cast<QMouseEvent*>(event);
+            const QString href = m_preview->anchorAt(mouseEvent->pos());
+            if (href.startsWith(QStringLiteral("wikilink"))) {
+                const AnchorInfo info = parseWikilink(QUrl(href));
+                if (!info.target.isEmpty()) {
+                    if (info.target != m_hoverTarget || m_hoverCard->isHidden()) {
+                        m_hoverTarget = info.target;
+                        m_hoverDangling = info.dangling;
+                        m_hoverTimer->start();
+                    }
+                    return QWidget::eventFilter(watched, event);
+                }
+            }
+            m_hoverTimer->stop();
+            hideHoverCard();
+        } else if (event->type() == QEvent::Leave) {
+            m_hoverTimer->stop();
+            hideHoverCard();
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 } // namespace miniobsidian

@@ -1,16 +1,25 @@
 #include "ui/GraphView.h"
 
+#include "ui/Icons.h"
+
+#include <QCheckBox>
 #include <QFont>
 #include <QGraphicsScene>
 #include <QGraphicsSceneHoverEvent>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsSimpleTextItem>
 #include <QHBoxLayout>
-#include <QLineF>
+#include <QLabel>
+#include <QLineEdit>
 #include <QPainter>
 #include <QPen>
+#include <QPolygonF>
 #include <QResizeEvent>
+#include <QSignalBlocker>
+#include <QSize>
+#include <QTimer>
 #include <QToolButton>
+#include <QVBoxLayout>
 #include <QWheelEvent>
 
 namespace miniobsidian {
@@ -19,6 +28,8 @@ namespace {
 
 constexpr qreal kDanglingRadius = 6.0;
 constexpr int kClickTolerance = 5;
+constexpr int kPhysicsIntervalMs = 16;
+constexpr qreal kLodZoomThreshold = 0.55;
 
 QColor tagColor(const QString& tag, const ThemeColors& colors)
 {
@@ -59,15 +70,15 @@ GraphNodeItem::GraphNodeItem(const GraphNode& node, const ThemeColors& colors)
     setCursor(Qt::PointingHandCursor);
     setToolTip(node.isDangling ? QStringLiteral("%1 · 待创建").arg(node.title) : node.title);
 
-    auto* label = new QGraphicsSimpleTextItem(node.title, this);
-    QFont font = label->font();
+    m_label = new QGraphicsSimpleTextItem(node.title, this);
+    QFont font = m_label->font();
     font.setPointSizeF(8.5);
-    label->setFont(font);
+    m_label->setFont(font);
     QColor labelColor = colors.dark ? QColor(0x9a, 0x9a, 0xa0) : QColor(0x5b, 0x5b, 0x63);
     labelColor.setAlphaF(node.isDangling ? 0.55 : 0.9);
-    label->setBrush(labelColor);
-    label->setPos(-label->boundingRect().width() / 2.0, radius + 4);
-    label->setAcceptedMouseButtons(Qt::NoButton);
+    m_label->setBrush(labelColor);
+    m_label->setPos(-m_label->boundingRect().width() / 2.0, radius + 4);
+    m_label->setAcceptedMouseButtons(Qt::NoButton);
 
     refreshStyle();
 }
@@ -89,6 +100,11 @@ void GraphNodeItem::setHoverHandler(std::function<void(bool)> handler)
     m_hoverHandler = std::move(handler);
 }
 
+void GraphNodeItem::setDragHandler(std::function<void(bool)> handler)
+{
+    m_dragHandler = std::move(handler);
+}
+
 void GraphNodeItem::setActive(bool active)
 {
     if (m_active == active) {
@@ -96,6 +112,15 @@ void GraphNodeItem::setActive(bool active)
     }
     m_active = active;
     update();
+}
+
+void GraphNodeItem::setLabelOpacity(qreal opacity)
+{
+    if (!m_label) {
+        return;
+    }
+    m_label->setVisible(opacity > 0.02);
+    m_label->setOpacity(qBound(0.0, opacity, 1.0));
 }
 
 void GraphNodeItem::refreshStyle()
@@ -154,12 +179,18 @@ void GraphNodeItem::hoverLeaveEvent(QGraphicsSceneHoverEvent* event)
 void GraphNodeItem::mousePressEvent(QGraphicsSceneMouseEvent* event)
 {
     m_pressScenePos = event->scenePos();
+    if (event->button() == Qt::LeftButton && m_dragHandler) {
+        m_dragHandler(true);
+    }
     QGraphicsEllipseItem::mousePressEvent(event);
 }
 
 void GraphNodeItem::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
 {
     QGraphicsEllipseItem::mouseReleaseEvent(event);
+    if (m_dragHandler) {
+        m_dragHandler(false);
+    }
     if (event->button() != Qt::LeftButton) {
         return;
     }
@@ -209,6 +240,15 @@ void GraphEdgeItem::updateGeometry()
     update();
 }
 
+void GraphEdgeItem::setShowArrow(bool show)
+{
+    if (m_showArrow == show) {
+        return;
+    }
+    m_showArrow = show;
+    update();
+}
+
 QString GraphEdgeItem::sourceId() const
 {
     return m_source ? m_source->node().id : QString();
@@ -226,7 +266,7 @@ void GraphEdgeItem::applyOpacity(qreal opacity)
 
 QRectF GraphEdgeItem::boundingRect() const
 {
-    return QRectF(m_line.p1(), m_line.p2()).normalized().adjusted(-2, -2, 2, 2);
+    return QRectF(m_line.p1(), m_line.p2()).normalized().adjusted(-6, -6, 6, 6);
 }
 
 void GraphEdgeItem::paint(QPainter* painter,
@@ -249,6 +289,19 @@ void GraphEdgeItem::paint(QPainter* painter,
     painter->setPen(pen);
     painter->setBrush(Qt::NoBrush);
     painter->drawLine(m_line);
+
+    const qreal length = m_line.length();
+    if (!m_showArrow || length < 18.0) {
+        return;
+    }
+    const QPointF unit = (m_line.p2() - m_line.p1()) / length;
+    const QPointF normal(-unit.y(), unit.x());
+    const QPointF tip = m_line.p2() - unit * 7.0;
+    QPolygonF head;
+    head << (tip + unit * 6.0) << (tip + normal * 3.0) << (tip - normal * 3.0);
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(pen.color());
+    painter->drawPolygon(head);
 }
 
 // -------------------------------------------------------------------- GraphView
@@ -263,12 +316,17 @@ GraphView::GraphView(QWidget* parent)
     setDragMode(QGraphicsView::ScrollHandDrag);
     setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
     setResizeAnchor(QGraphicsView::AnchorViewCenter);
-    setViewportUpdateMode(QGraphicsView::FullViewportUpdate);
+    setViewportUpdateMode(QGraphicsView::MinimalViewportUpdate);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setFrameShape(QFrame::NoFrame);
     setBackgroundBrush(m_colors.canvasBg);
     setSceneRect(QRectF(-800, -600, 1600, 1200));
+
+    m_physicsTimer = new QTimer(this);
+    m_physicsTimer->setInterval(kPhysicsIntervalMs);
+    connect(m_physicsTimer, &QTimer::timeout, this, &GraphView::stepPhysics);
+
     buildOverlay();
 }
 
@@ -276,14 +334,19 @@ void GraphView::buildOverlay()
 {
     m_overlay = new QWidget(this);
     m_overlay->setObjectName(QStringLiteral("GraphOverlay"));
-    m_overlay->setAttribute(Qt::WA_TransparentForMouseEvents, false);
 
-    auto* layout = new QHBoxLayout(m_overlay);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(6);
+    auto* outer = new QVBoxLayout(m_overlay);
+    outer->setContentsMargins(0, 0, 0, 0);
+    outer->setSpacing(6);
 
-    auto makePill = [this](const QString& text, const QString& tooltip, bool checkable) {
-        auto* button = new QToolButton(m_overlay);
+    auto* bar = new QWidget(m_overlay);
+    auto* barLayout = new QHBoxLayout(bar);
+    barLayout->setContentsMargins(0, 0, 0, 0);
+    barLayout->setSpacing(4);
+
+    auto makePill = [this](QWidget* parent, const QString& text, const QString& tooltip,
+                           bool checkable) {
+        auto* button = new QToolButton(parent);
         button->setObjectName(QStringLiteral("GraphPill"));
         button->setText(text);
         button->setToolTip(tooltip);
@@ -292,38 +355,177 @@ void GraphView::buildOverlay()
         return button;
     };
 
-    m_scopeButton = makePill(QStringLiteral("全局"), QStringLiteral("局部图谱"), true);
-    auto* resetButton = makePill(QStringLiteral("重置"), QStringLiteral("重置视图"), false);
-    m_danglingButton = makePill(QStringLiteral("悬空"), QStringLiteral("显示悬空节点"), true);
-    m_danglingButton->setChecked(true);
+    m_globalButton = makePill(bar, QStringLiteral("全局"), QStringLiteral("显示全库图谱"), true);
+    m_globalButton->setChecked(true);
+    barLayout->addWidget(m_globalButton);
 
-    layout->addWidget(m_scopeButton);
-    layout->addWidget(resetButton);
-    layout->addWidget(m_danglingButton);
+    for (int hop = 1; hop <= 3; ++hop) {
+        auto* button = makePill(bar, QString::number(hop),
+                                QStringLiteral("以当前笔记为中心的 %1 跳局部图谱").arg(hop), true);
+        connect(button, &QToolButton::clicked, this, [this, hop]() {
+            for (int i = 0; i < m_hopButtons.size(); ++i) {
+                const QSignalBlocker blocker(m_hopButtons[i]);
+                m_hopButtons[i]->setChecked(i + 1 == hop);
+            }
+            m_options.maxHops = hop;
+            updateOptionsFromOverlay();
+        });
+        m_hopButtons.append(button);
+        barLayout->addWidget(button);
+    }
 
-    connect(m_scopeButton, &QToolButton::toggled, this, [this](bool checked) {
-        setLocalMode(checked);
-    });
+    auto* resetButton = makePill(bar, QStringLiteral("重置"), QStringLiteral("重置视图"), false);
     connect(resetButton, &QToolButton::clicked, this, [this]() {
         resetTransform();
         m_zoom = 1.0;
         m_fitPending = true;
         fitContent();
     });
-    connect(m_danglingButton, &QToolButton::toggled, this, [this](bool checked) {
-        m_showDangling = checked;
-        rebuild();
+    barLayout->addWidget(resetButton);
+
+    m_gearButton = makePill(bar, QString(), QStringLiteral("过滤"), false);
+    m_gearButton->setIcon(makeIcon(UiIcon::Settings));
+    m_gearButton->setIconSize(QSize(13, 13));
+    connect(m_gearButton, &QToolButton::clicked, this, [this]() {
+        if (!m_filterPanel) {
+            return;
+        }
+        m_filterPanel->setVisible(!m_filterPanel->isVisible());
+        layoutOverlay();
+    });
+    barLayout->addWidget(m_gearButton);
+
+    connect(m_globalButton, &QToolButton::clicked, this, [this]() {
+        for (auto* hopButton : m_hopButtons) {
+            const QSignalBlocker blocker(hopButton);
+            hopButton->setChecked(false);
+        }
+        m_options.centerRelPath.clear();
+        updateOptionsFromOverlay();
+    });
+
+    outer->addWidget(bar);
+
+    m_filterPanel = new QWidget(m_overlay);
+    m_filterPanel->setObjectName(QStringLiteral("GraphPanel"));
+    auto* panelLayout = new QVBoxLayout(m_filterPanel);
+    panelLayout->setContentsMargins(8, 6, 8, 6);
+    panelLayout->setSpacing(4);
+
+    m_filterEdit = new QLineEdit(m_filterPanel);
+    m_filterEdit->setObjectName(QStringLiteral("GraphFilterInput"));
+    m_filterEdit->setPlaceholderText(QStringLiteral("过滤"));
+    m_filterEdit->setFixedHeight(22);
+    panelLayout->addWidget(m_filterEdit);
+
+    m_orphanBox = new QCheckBox(QStringLiteral("孤立"), m_filterPanel);
+    m_orphanBox->setObjectName(QStringLiteral("GraphToggle"));
+    m_orphanBox->setChecked(true);
+    m_danglingBox = new QCheckBox(QStringLiteral("悬空"), m_filterPanel);
+    m_danglingBox->setObjectName(QStringLiteral("GraphToggle"));
+    m_danglingBox->setChecked(true);
+    m_arrowBox = new QCheckBox(QStringLiteral("箭头"), m_filterPanel);
+    m_arrowBox->setObjectName(QStringLiteral("GraphToggle"));
+    panelLayout->addWidget(m_orphanBox);
+    panelLayout->addWidget(m_danglingBox);
+    panelLayout->addWidget(m_arrowBox);
+
+    m_filterPanel->hide();
+    outer->addWidget(m_filterPanel);
+
+    m_loadingLabel = new QLabel(QStringLiteral("布局计算中…"), m_overlay);
+    m_loadingLabel->setObjectName(QStringLiteral("GraphLoading"));
+    m_loadingLabel->hide();
+    outer->addWidget(m_loadingLabel);
+
+    connect(m_filterEdit, &QLineEdit::textChanged, this, [this](const QString&) {
+        updateOptionsFromOverlay();
+    });
+    connect(m_orphanBox, &QCheckBox::toggled, this, [this](bool) { updateOptionsFromOverlay(); });
+    connect(m_danglingBox, &QCheckBox::toggled, this, [this](bool) { updateOptionsFromOverlay(); });
+    connect(m_arrowBox, &QCheckBox::toggled, this, [this](bool checked) {
+        m_showArrow = checked;
+        for (GraphEdgeItem* edge : m_edgeItems) {
+            edge->setShowArrow(checked);
+        }
     });
 
     m_overlay->adjustSize();
+    layoutOverlay();
+}
+
+void GraphView::layoutOverlay()
+{
+    if (!m_overlay) {
+        return;
+    }
+    m_overlay->adjustSize();
     m_overlay->move(14, 12);
     m_overlay->raise();
+}
+
+void GraphView::syncOverlay()
+{
+    if (!m_globalButton) {
+        return;
+    }
+    m_globalButton->setChecked(!m_localMode);
+    if (m_hopButtons.size() == 3) {
+        for (int i = 0; i < 3; ++i) {
+            m_hopButtons[i]->setChecked(m_localMode && m_options.maxHops == i + 1);
+        }
+    }
+    if (m_filterEdit) {
+        const QSignalBlocker blocker(m_filterEdit);
+        m_filterEdit->setText(m_options.searchFilter);
+    }
+    if (m_orphanBox) {
+        const QSignalBlocker blocker(m_orphanBox);
+        m_orphanBox->setChecked(m_options.showOrphans);
+    }
+    if (m_danglingBox) {
+        const QSignalBlocker blocker(m_danglingBox);
+        m_danglingBox->setChecked(m_options.showDangling);
+    }
+}
+
+void GraphView::updateOptionsFromOverlay()
+{
+    const bool local = m_hopButtons.size() == 3
+        && (m_hopButtons[0]->isChecked() || m_hopButtons[1]->isChecked()
+            || m_hopButtons[2]->isChecked());
+    m_localMode = local && !m_activeRelPath.isEmpty();
+    m_options.centerRelPath = m_localMode ? m_activeRelPath : QString();
+    if (m_localMode) {
+        for (int i = 0; i < 3; ++i) {
+            if (m_hopButtons[i]->isChecked()) {
+                m_options.maxHops = i + 1;
+            }
+        }
+    }
+    if (m_filterEdit) {
+        m_options.searchFilter = m_filterEdit->text().trimmed();
+    }
+    if (m_orphanBox) {
+        m_options.showOrphans = m_orphanBox->isChecked();
+    }
+    if (m_danglingBox) {
+        m_options.showDangling = m_danglingBox->isChecked();
+    }
+    syncOverlay();
+    rebuild();
+    emit graphOptionsChanged(m_options);
 }
 
 void GraphView::setTheme(const ThemeColors& colors)
 {
     m_colors = colors;
     setBackgroundBrush(colors.canvasBg);
+    if (m_gearButton) {
+        m_gearButton->setIcon(makeIcon(UiIcon::Settings,
+                                       colors.dark ? QColor(0x8e, 0x8e, 0x93)
+                                                   : QColor(0x6b, 0x72, 0x80)));
+    }
     rebuild();
 }
 
@@ -348,20 +550,42 @@ void GraphView::setActiveNote(const QString& relPath)
         item->setActive(!relPath.isEmpty() && item->node().relPath == relPath);
     }
     if (m_localMode) {
+        m_options.centerRelPath = relPath;
+        syncOverlay();
         rebuild();
+        emit graphOptionsChanged(m_options);
     }
 }
 
 void GraphView::setLocalMode(bool local)
 {
-    m_localMode = local;
-    if (m_scopeButton) {
-        m_scopeButton->setText(local ? QStringLiteral("局部") : QStringLiteral("全局"));
-        if (m_scopeButton->isChecked() != local) {
-            m_scopeButton->setChecked(local);
-        }
+    m_localMode = local && !m_activeRelPath.isEmpty();
+    m_options.centerRelPath = m_localMode ? m_activeRelPath : QString();
+    if (m_localMode && m_options.maxHops < 1) {
+        m_options.maxHops = 1;
     }
+    syncOverlay();
     rebuild();
+    emit graphOptionsChanged(m_options);
+}
+
+void GraphView::setOptions(const GraphFilterOptions& options)
+{
+    m_options = options;
+    m_localMode = !options.centerRelPath.isEmpty();
+    if (m_options.maxHops < 1 || m_options.maxHops > 3) {
+        m_options.maxHops = 1;
+    }
+    syncOverlay();
+    rebuild();
+}
+
+void GraphView::setLoading(bool loading)
+{
+    if (m_loadingLabel) {
+        m_loadingLabel->setVisible(loading);
+        layoutOverlay();
+    }
 }
 
 QSet<QString> GraphView::visibleNodeIds() const
@@ -370,15 +594,42 @@ QSet<QString> GraphView::visibleNodeIds() const
     if (!m_localMode || m_activeRelPath.isEmpty()) {
         return ids;
     }
+
     ids.insert(m_activeRelPath);
-    for (const GraphEdge& edge : m_data.edges) {
-        if (edge.sourceId == m_activeRelPath) {
-            ids.insert(edge.targetId);
-        } else if (edge.targetId == m_activeRelPath) {
-            ids.insert(edge.sourceId);
+    QSet<QString> frontier;
+    frontier.insert(m_activeRelPath);
+    const int hops = qBound(1, m_options.maxHops, 3);
+    for (int hop = 0; hop < hops; ++hop) {
+        QSet<QString> next;
+        for (const GraphEdge& edge : m_data.edges) {
+            if (frontier.contains(edge.sourceId) && !ids.contains(edge.targetId)) {
+                next.insert(edge.targetId);
+            }
+            if (frontier.contains(edge.targetId) && !ids.contains(edge.sourceId)) {
+                next.insert(edge.sourceId);
+            }
         }
+        if (next.isEmpty()) {
+            break;
+        }
+        ids.unite(next);
+        frontier = next;
     }
     return ids;
+}
+
+bool GraphView::matchesFilter(const GraphNode& node) const
+{
+    const QString filter = m_options.searchFilter.trimmed();
+    if (filter.isEmpty()) {
+        return true;
+    }
+    if (node.title.contains(filter, Qt::CaseInsensitive)
+        || node.relPath.contains(filter, Qt::CaseInsensitive)
+        || node.primaryTag.contains(filter, Qt::CaseInsensitive)) {
+        return true;
+    }
+    return false;
 }
 
 void GraphView::rebuild()
@@ -386,6 +637,9 @@ void GraphView::rebuild()
     m_scene->clear();
     m_nodeItems.clear();
     m_edgeItems.clear();
+    m_physicsTimer->stop();
+    m_velocities.clear();
+    m_dragged = nullptr;
 
     const QSet<QString> localIds = visibleNodeIds();
 
@@ -393,10 +647,16 @@ void GraphView::rebuild()
         if (node.title.isEmpty()) {
             continue;
         }
-        if (!m_showDangling && node.isDangling) {
+        if (!m_options.showDangling && node.isDangling) {
+            continue;
+        }
+        if (!m_options.showOrphans && !node.isDangling && node.degree == 0) {
             continue;
         }
         if (!localIds.isEmpty() && !localIds.contains(node.id)) {
+            continue;
+        }
+        if (!matchesFilter(node)) {
             continue;
         }
 
@@ -415,6 +675,12 @@ void GraphView::rebuild()
         item->setHoverHandler([this, item](bool hovered) {
             applyHoverFocus(hovered ? item : nullptr);
         });
+        item->setDragHandler([this, item](bool pressed) {
+            m_dragged = pressed ? item : nullptr;
+            if (pressed) {
+                startPhysics();
+            }
+        });
     }
 
     for (const GraphEdge& edge : m_data.edges) {
@@ -424,6 +690,7 @@ void GraphView::rebuild()
             continue;
         }
         auto* edgeItem = new GraphEdgeItem(source, target, edge.isDangling, m_colors);
+        edgeItem->setShowArrow(m_showArrow);
         m_scene->addItem(edgeItem);
         source->addEdge(edgeItem);
         target->addEdge(edgeItem);
@@ -449,6 +716,7 @@ void GraphView::rebuild()
     for (GraphEdgeItem* edge : m_edgeItems) {
         edge->applyOpacity(1.0);
     }
+    updateLabelLod();
 }
 
 void GraphView::fitContent()
@@ -466,6 +734,80 @@ void GraphView::fitContent()
     }
     m_zoom = transform().m11();
     m_fitPending = false;
+    updateLabelLod();
+}
+
+void GraphView::updateLabelLod()
+{
+    const qreal zoom = transform().m11();
+    for (GraphNodeItem* item : m_nodeItems) {
+        qreal opacity = 1.0;
+        if (zoom < kLodZoomThreshold) {
+            const int degree = item->degree();
+            if (degree >= 6) {
+                opacity = 0.85;
+            } else if (degree >= 3) {
+                opacity = 0.35;
+            } else {
+                opacity = 0.0;
+            }
+        }
+        item->setLabelOpacity(opacity);
+    }
+}
+
+void GraphView::startPhysics()
+{
+    if (!m_physicsTimer->isActive()) {
+        m_physicsTimer->start();
+    }
+}
+
+void GraphView::stepPhysics()
+{
+    if (m_dragged == nullptr && m_velocities.isEmpty()) {
+        m_physicsTimer->stop();
+        return;
+    }
+
+    if (m_dragged != nullptr) {
+        for (GraphEdgeItem* edge : m_edgeItems) {
+            GraphNodeItem* source = edge->sourceItem();
+            GraphNodeItem* target = edge->targetItem();
+            if (!source || !target) {
+                continue;
+            }
+            GraphNodeItem* follower = (source == m_dragged) ? target
+                                     : (target == m_dragged) ? source
+                                                             : nullptr;
+            if (follower == nullptr) {
+                continue;
+            }
+            const QPointF delta = m_dragged->pos() - follower->pos();
+            m_velocities.insert(follower, m_velocities.value(follower) + delta * 0.06);
+        }
+    }
+
+    qreal maxSpeed = 0.0;
+    for (auto it = m_velocities.begin(); it != m_velocities.end(); ++it) {
+        GraphNodeItem* item = it.key();
+        if (item == nullptr || item == m_dragged) {
+            continue;
+        }
+        QPointF velocity = it.value() * 0.82;
+        if (velocity.manhattanLength() < 0.08) {
+            velocity = QPointF();
+        } else {
+            item->setPos(item->pos() + velocity);
+        }
+        it.value() = velocity;
+        maxSpeed = qMax(maxSpeed, velocity.manhattanLength());
+    }
+
+    if (m_dragged == nullptr && maxSpeed == 0.0) {
+        m_velocities.clear();
+        m_physicsTimer->stop();
+    }
 }
 
 void GraphView::applyHoverFocus(GraphNodeItem* hovered)
@@ -511,6 +853,7 @@ void GraphView::wheelEvent(QWheelEvent* event)
     }
     m_zoom = next;
     scale(step, step);
+    updateLabelLod();
     event->accept();
 }
 
@@ -520,11 +863,7 @@ void GraphView::resizeEvent(QResizeEvent* event)
     if (m_fitPending) {
         fitContent();
     }
-    if (m_overlay) {
-        m_overlay->adjustSize();
-        m_overlay->move(14, 12);
-        m_overlay->raise();
-    }
+    layoutOverlay();
 }
 
 } // namespace miniobsidian

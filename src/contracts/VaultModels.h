@@ -3,6 +3,7 @@
 #include <QHash>
 #include <QMap>
 #include <QMetaType>
+#include <QPair>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -21,6 +22,7 @@ struct NoteMeta {
     QString summary;     // First ~150 chars for preview & search fallback
     int backlinkCount = 0;
     QStringList tags;
+    QStringList aliases = {}; // [v2.0] YAML aliases for completion, resolution, unlinked mentions
 };
 
 struct NoteDocument {
@@ -34,6 +36,9 @@ struct NoteLink {
     QString targetPath;  // Empty when dangling (target note does not exist yet)
     QString alias;
     bool resolved = false;
+    QString anchor = {};         // [v2.0] [[note#heading]] anchor heading
+    int lineNumber = -1;         // [v2.0] 0-based line number in source note
+    QString contextSnippet = {}; // [v2.0] surrounding line/paragraph snippet
 };
 
 struct ParsedNote {
@@ -43,6 +48,8 @@ struct ParsedNote {
     QStringList tags;
     QMap<QString, QString> frontmatter;
     QVector<NoteLink> outgoingLinks;
+    QStringList aliases = {};                     // [v2.0] YAML aliases
+    QVector<QPair<int, QString>> headings = {};   // [v2.0] (0-based lineNumber, headingText)
 };
 
 struct GraphNode {
@@ -67,12 +74,57 @@ struct GraphData {
     QVector<GraphEdge> edges;
 };
 
+struct SearchMatchLine {
+    int lineNumber = 0;   // 0-based line number for NoteTab::goToLine()
+    int column = 0;       // 0-based start offset within line
+    int length = 0;       // highlight length
+    QString lineText = {};
+};
+
 struct SearchHit {
     QString relPath;
     QString title;
     QString snippet;
     QStringList tags;
     double score = 0.0;
+    int totalMatches = 0;                 // [v2.0] total occurrences in this note
+    QVector<SearchMatchLine> matches = {}; // [v2.0] per-line hit excerpts
+};
+
+struct SearchQuerySpec {
+    QString rawQuery = {};
+    QStringList includeTerms = {}; // AND terms (words or quoted phrases)
+    QStringList excludeTerms = {}; // -excluded terms
+    QStringList tagFilters = {};   // tag:#xxx + UI tag chip
+    QString pathPrefix = {};       // path:folder/prefix
+    QString titleFilter = {};      // title:keyword
+    bool caseSensitive = false;
+};
+
+struct UnlinkedMention {
+    QString sourcePath = {};
+    QString sourceTitle = {};
+    int lineNumber = 0;       // 0-based
+    int matchStart = 0;       // 0-based char offset within line
+    int matchLength = 0;
+    QString matchedTerm = {}; // matched note title or YAML alias
+    QString contextSnippet = {};
+};
+
+struct GraphFilterOptions {
+    QString centerRelPath = {}; // empty = global graph; non-empty = local subgraph center
+    int maxHops = 1;            // 1..3 for local graph
+    bool showDangling = true;
+    bool showOrphans = true;
+    QString searchFilter = {};  // filter nodes by title / path / #tag
+};
+
+struct HoverPreviewData {
+    QString targetTitle = {};
+    QString relPath = {};         // empty if dangling
+    QString previewMarkdown = {}; // preprocessed first ~500 chars
+    QStringList tags = {};
+    bool exists = false;
 };
 
 struct TagStat {
@@ -136,6 +188,14 @@ struct AiRequest {
     QVector<AiMessage> history;
 };
 
+void registerContractMetaTypes();
+
 } // namespace miniobsidian
 
 Q_DECLARE_METATYPE(miniobsidian::AiFileAction)
+Q_DECLARE_METATYPE(miniobsidian::GraphData)
+Q_DECLARE_METATYPE(miniobsidian::GraphFilterOptions)
+Q_DECLARE_METATYPE(miniobsidian::HoverPreviewData)
+Q_DECLARE_METATYPE(miniobsidian::SearchHit)
+Q_DECLARE_METATYPE(miniobsidian::SearchQuerySpec)
+Q_DECLARE_METATYPE(miniobsidian::UnlinkedMention)

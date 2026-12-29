@@ -47,6 +47,52 @@ public:
     // Claudian AI context assembly & structured vault-action parsing
     virtual QString buildApiSystemPrompt(const AiRequest& request) const = 0;
     virtual QVector<AiFileAction> parseAiFileActions(const QString& aiResponseText) const = 0;
+
+    // --- [v2.0] Non-pure virtual extensions with backward-compatible fallbacks ---
+
+    // Parse query syntax: AND terms, -exclude, "exact phrase", tag:, path:, title:
+    virtual SearchQuerySpec parseSearchQuery(const QString& rawQuery,
+                                             const QString& extraTagFilter = {}) const
+    {
+        SearchQuerySpec spec;
+        spec.rawQuery = rawQuery.trimmed();
+        if (!spec.rawQuery.isEmpty()) {
+            spec.includeTerms.push_back(spec.rawQuery);
+        }
+        const QString tag = extraTagFilter.trimmed();
+        if (!tag.isEmpty()) {
+            spec.tagFilters.push_back(tag);
+        }
+        return spec;
+    }
+
+    // Extended graph layout: filtering, local 1..3-hop centered layout, unbounded Barnes-Hut O(N log N)
+    virtual GraphData computeGraphLayoutEx(const QVector<NoteMeta>& notes,
+                                           const QVector<NoteLink>& links,
+                                           const GraphFilterOptions& options) const
+    {
+        return computeGraphLayout(notes, links, options.centerRelPath, options.maxHops);
+    }
+
+    // Safely convert an unlinked mention into [[targetTitle]] or [[targetTitle|matchedTerm]]
+    virtual QString linkMentionInMarkdown(const QString& rawMarkdown,
+                                          const UnlinkedMention& mention,
+                                          const QString& targetTitle) const
+    {
+        Q_UNUSED(mention);
+        Q_UNUSED(targetTitle);
+        return rawMarkdown;
+    }
+
+    // Truncate & preprocess markdown for hover preview cards without breaking fences or wikilinks
+    virtual QString toHoverPreviewMarkdown(
+        const QString& rawMarkdown,
+        const std::function<QString(const QString&)>& resolveTarget,
+        int maxChars = 500) const
+    {
+        const QString full = toPreviewMarkdown(rawMarkdown, resolveTarget);
+        return full.size() > maxChars ? full.left(maxChars) : full;
+    }
 };
 
 } // namespace miniobsidian

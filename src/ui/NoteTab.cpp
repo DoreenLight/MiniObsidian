@@ -3,6 +3,7 @@
 #include "ui/FuzzyMatch.h"
 #include "ui/Icons.h"
 #include "ui/MarkdownHighlighter.h"
+#include "ui/MarkdownRenderer.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -23,7 +24,9 @@
 #include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QRegularExpression>
+#include <QResizeEvent>
 #include <QScreen>
+#include <QScrollBar>
 #include <QShortcut>
 #include <QSplitter>
 #include <QTextBlock>
@@ -32,7 +35,7 @@
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTextFragment>
-#include <QTextTable>
+#include <QTextFrame>
 #include <QTimer>
 #include <QToolButton>
 #include <QUrl>
@@ -94,177 +97,6 @@ bool isBlankOrStubNote(const QString& content)
     }
     const QStringList lines = trimmed.split(QLatin1Char('\n'));
     return lines.size() == 1 && lines.first().trimmed().startsWith(QLatin1Char('#'));
-}
-
-QString calloutDisplayTitle(const QString& rawType)
-{
-    const QString key = rawType.trimmed().toLower();
-    if (key == QLatin1String("note")) {
-        return QStringLiteral("笔记");
-    }
-    if (key == QLatin1String("tip") || key == QLatin1String("hint")) {
-        return QStringLiteral("提示");
-    }
-    if (key == QLatin1String("warning") || key == QLatin1String("caution")) {
-        return QStringLiteral("注意");
-    }
-    if (key == QLatin1String("important")) {
-        return QStringLiteral("重点");
-    }
-    if (key == QLatin1String("info")) {
-        return QStringLiteral("信息");
-    }
-    if (key == QLatin1String("example")) {
-        return QStringLiteral("示例");
-    }
-    if (key == QLatin1String("quote")) {
-        return QStringLiteral("引用");
-    }
-    return rawType.trimmed();
-}
-
-QString formatMarkdownForPreview(const QString& markdown, const QString& noteTitle)
-{
-    QString normalized = markdown;
-    normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
-    normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
-    QStringList rawLines = normalized.split(QLatin1Char('\n'));
-
-    // Strip leading YAML frontmatter so metadata never renders as raw dashes.
-    QStringList metaChips;
-    int startLine = 0;
-    if (!rawLines.isEmpty() && rawLines.first().trimmed() == QLatin1String("---")) {
-        int endLine = -1;
-        for (int i = 1; i < rawLines.size() && i < 60; ++i) {
-            const QString t = rawLines.at(i).trimmed();
-            if (t == QLatin1String("---") || t == QLatin1String("...")) {
-                endLine = i;
-                break;
-            }
-        }
-        if (endLine > 0) {
-            QString activeKey;
-            for (int i = 1; i < endLine; ++i) {
-                const QString& line = rawLines.at(i);
-                const QString trimmed = line.trimmed();
-                if (trimmed.isEmpty()) {
-                    continue;
-                }
-                if (trimmed.startsWith(QLatin1Char('-')) && !activeKey.isEmpty()) {
-                    const QString item = trimmed.mid(1).trimmed();
-                    if (!item.isEmpty()) {
-                        metaChips.push_back(activeKey == QLatin1String("tags")
-                                                ? QStringLiteral("`#%1`").arg(item)
-                                                : QStringLiteral("`%1`").arg(item));
-                    }
-                    continue;
-                }
-                const int colon = trimmed.indexOf(QLatin1Char(':'));
-                if (colon > 0) {
-                    activeKey = trimmed.left(colon).trimmed().toLower();
-                    QString val = trimmed.mid(colon + 1).trimmed();
-                    if (val.startsWith(QLatin1Char('[')) && val.endsWith(QLatin1Char(']'))) {
-                        val = val.mid(1, val.size() - 2);
-                    }
-                    if (!val.isEmpty() && (activeKey == QLatin1String("tags") || activeKey == QLatin1String("aliases"))) {
-                        const QStringList parts = val.split(QLatin1Char(','), Qt::SkipEmptyParts);
-                        for (const QString& part : parts) {
-                            const QString clean = part.trimmed();
-                            if (!clean.isEmpty()) {
-                                metaChips.push_back(activeKey == QLatin1String("tags")
-                                                        ? QStringLiteral("`#%1`").arg(clean)
-                                                        : QStringLiteral("`%1`").arg(clean));
-                            }
-                        }
-                    }
-                }
-            }
-            startLine = endLine + 1;
-            while (startLine < rawLines.size() && rawLines.at(startLine).trimmed().isEmpty()) {
-                ++startLine;
-            }
-        }
-    }
-
-    QStringList outLines;
-    outLines.reserve(rawLines.size() + 4);
-
-    bool inFence = false;
-    QChar fenceChar;
-    int fenceLen = 0;
-    static const QRegularExpression uncheckedTask(QStringLiteral("^([ \\t]*[-*+]\\s+)\\[ \\](.*)$"));
-    static const QRegularExpression checkedTask(QStringLiteral("^([ \\t]*[-*+]\\s+)\\[[xX]\\](.*)$"));
-    static const QRegularExpression calloutRe(QStringLiteral("^(\\s*>\\s*)\\[!([A-Za-z0-9_-]+)\\](?:[+-])?\\s*(.*)$"));
-
-    for (int idx = startLine; idx < rawLines.size(); ++idx) {
-        const QString& line = rawLines.at(idx);
-        const QString trimmed = line.trimmed();
-        if (!inFence) {
-            if (trimmed.startsWith(QStringLiteral("```")) || trimmed.startsWith(QStringLiteral("~~~"))) {
-                const QChar ch = trimmed.at(0);
-                int count = 0;
-                while (count < trimmed.size() && trimmed.at(count) == ch) {
-                    ++count;
-                }
-                if (count >= 3) {
-                    inFence = true;
-                    fenceChar = ch;
-                    fenceLen = count;
-                    outLines.push_back(line);
-                    continue;
-                }
-            }
-            const QRegularExpressionMatch cmCallout = calloutRe.match(line);
-            if (cmCallout.hasMatch()) {
-                const QString label = calloutDisplayTitle(cmCallout.captured(2));
-                const QString extra = cmCallout.captured(3).trimmed();
-                outLines.push_back(cmCallout.captured(1)
-                                   + (extra.isEmpty()
-                                          ? QStringLiteral("**[%1]**").arg(label)
-                                          : QStringLiteral("**[%1] %2**").arg(label, extra)));
-                continue;
-            }
-            const QRegularExpressionMatch um = uncheckedTask.match(line);
-            if (um.hasMatch()) {
-                outLines.push_back(um.captured(1) + QStringLiteral("☐") + um.captured(2));
-                continue;
-            }
-            const QRegularExpressionMatch cm = checkedTask.match(line);
-            if (cm.hasMatch()) {
-                outLines.push_back(cm.captured(1) + QStringLiteral("☑") + cm.captured(2));
-                continue;
-            }
-            outLines.push_back(line);
-        } else {
-            if (trimmed.size() >= fenceLen && trimmed.at(0) == fenceChar) {
-                int count = 0;
-                while (count < trimmed.size() && trimmed.at(count) == fenceChar) {
-                    ++count;
-                }
-                if (count == trimmed.size()) {
-                    inFence = false;
-                    fenceChar = QChar();
-                    fenceLen = 0;
-                }
-            }
-            outLines.push_back(line);
-        }
-    }
-
-    QString out = outLines.join(QLatin1Char('\n'));
-    const QString trimmed = out.trimmed();
-    if (!noteTitle.trimmed().isEmpty() && !trimmed.startsWith(QStringLiteral("# "))) {
-        out = QStringLiteral("# %1\n\n").arg(noteTitle.trimmed()) + out;
-    }
-    if (!metaChips.isEmpty()) {
-        const int nl = out.indexOf(QLatin1Char('\n'));
-        if (out.startsWith(QStringLiteral("# ")) && nl > 0) {
-            out.insert(nl + 1, QStringLiteral("\n%1\n").arg(metaChips.join(QStringLiteral("  "))));
-        } else {
-            out = metaChips.join(QStringLiteral("  ")) + QStringLiteral("\n\n") + out;
-        }
-    }
-    return out;
 }
 
 } // namespace
@@ -996,12 +828,34 @@ void NoteTab::hideExternalBanner()
 void NoteTab::setVaultRoot(const QString& vaultRoot)
 {
     m_vaultRoot = vaultRoot;
-    if (!m_preview || vaultRoot.trimmed().isEmpty()) {
+    if (vaultRoot.trimmed().isEmpty()) {
+        return;
+    }
+    loadObsidianThemeFonts(vaultRoot);
+    if (!m_preview) {
         return;
     }
     const QString fullNotePath = QDir(vaultRoot).filePath(m_relPath);
     const QString baseDir = QFileInfo(fullNotePath).absolutePath();
     m_preview->document()->setBaseUrl(QUrl::fromLocalFile(baseDir + QLatin1Char('/')));
+    refreshPreview();
+}
+
+void NoteTab::updatePreviewMargins()
+{
+    if (!m_preview || !m_preview->document()) {
+        return;
+    }
+    const int avail = m_preview->viewport() ? m_preview->viewport()->width() : m_preview->width();
+    const int hPad = (m_mode == Mode::Split)
+        ? qMax(24, (avail - 680) / 2)
+        : qMax(42, (avail - 740) / 2);
+    QTextFrameFormat rootFmt = m_preview->document()->rootFrame()->frameFormat();
+    rootFmt.setLeftMargin(hPad);
+    rootFmt.setRightMargin(hPad);
+    rootFmt.setTopMargin(22);
+    rootFmt.setBottomMargin(48);
+    m_preview->document()->rootFrame()->setFrameFormat(rootFmt);
 }
 
 void NoteTab::refreshPreview()
@@ -1011,78 +865,19 @@ void NoteTab::refreshPreview()
     // render it, so [[links]] stay clickable while typing in split view.
     const QString rawMarkdown =
         (!m_previewSource.isEmpty() && current == m_liveSnapshot) ? m_previewSource : current;
-    m_preview->setMarkdown(formatMarkdownForPreview(rawMarkdown, m_title));
+    const int scrollVal = m_preview->verticalScrollBar() ? m_preview->verticalScrollBar()->value() : 0;
+    m_preview->setHtml(renderMarkdownToHtml(rawMarkdown, m_title, m_colors));
+    updatePreviewMargins();
     styleDanglingLinks();
+    if (m_preview->verticalScrollBar()) {
+        m_preview->verticalScrollBar()->setValue(scrollVal);
+    }
 }
 
 void NoteTab::styleDanglingLinks()
 {
     QTextDocument* document = m_preview->document();
-
-    // 1. Style tables with crisp Typewriter borders & padding.
-    QTextFrame* root = document->rootFrame();
-    for (QTextFrame* child : root->childFrames()) {
-        if (auto* table = qobject_cast<QTextTable*>(child)) {
-            QTextTableFormat tf = table->format();
-            tf.setBorder(1.0);
-            tf.setBorderBrush(m_colors.border);
-            tf.setBorderStyle(QTextFrameFormat::BorderStyle_Solid);
-            tf.setCellPadding(7.0);
-            tf.setCellSpacing(0.0);
-            tf.setTopMargin(10.0);
-            tf.setBottomMargin(12.0);
-            table->setFormat(tf);
-
-            if (table->rows() > 0) {
-                for (int col = 0; col < table->columns(); ++col) {
-                    QTextTableCell headerCell = table->cellAt(0, col);
-                    QTextCharFormat hcf = headerCell.format();
-                    hcf.setBackground(m_colors.tableHeaderBg.isValid()
-                                          ? m_colors.tableHeaderBg
-                                          : m_colors.surface);
-                    headerCell.setFormat(hcf);
-                }
-            }
-        }
-    }
-
-    // 2. Style dangling links, blockquote surfaces, and ==highlights==.
-    const QColor quoteBg = m_colors.blockquoteBg.isValid() ? m_colors.blockquoteBg
-                                                           : m_colors.surface;
-    const QColor markBg = m_colors.highlightBg.isValid() ? m_colors.highlightBg
-                                                         : m_colors.selection;
-    static const QRegularExpression markRe(QStringLiteral("==([^=\\n]+)=="));
-
     for (QTextBlock block = document->begin(); block.isValid(); block = block.next()) {
-        if (block.blockFormat().leftMargin() > 0.0 && !block.textList()) {
-            QTextBlockFormat bf = block.blockFormat();
-            bf.setBackground(quoteBg);
-            bf.setTopMargin(4.0);
-            bf.setBottomMargin(4.0);
-            QTextCursor blockCursor(block);
-            blockCursor.setBlockFormat(bf);
-        }
-
-        const QString blockText = block.text();
-        if (blockText.contains(QStringLiteral("=="))) {
-            QList<QRegularExpressionMatch> matches;
-            auto it = markRe.globalMatch(blockText);
-            while (it.hasNext()) {
-                matches.push_back(it.next());
-            }
-            for (int i = matches.size() - 1; i >= 0; --i) {
-                const QRegularExpressionMatch& m = matches.at(i);
-                const int start = block.position() + m.capturedStart(0);
-                const int len = m.capturedLength(0);
-                QTextCursor cursor(document);
-                cursor.setPosition(start);
-                cursor.setPosition(start + len, QTextCursor::KeepAnchor);
-                QTextCharFormat fmt = cursor.charFormat();
-                fmt.setBackground(markBg);
-                cursor.insertText(m.captured(1), fmt);
-            }
-        }
-
         for (auto it = block.begin(); !it.atEnd(); ++it) {
             const QTextFragment fragment = it.fragment();
             if (!fragment.isValid()) {
@@ -1108,7 +903,9 @@ void NoteTab::styleDanglingLinks()
 void NoteTab::handleAnchor(const QUrl& url)
 {
     const QString scheme = url.scheme().toLower();
-    if (scheme == QLatin1String("http") || scheme == QLatin1String("https")) {
+    if (scheme == QLatin1String("http")
+        || scheme == QLatin1String("https")
+        || scheme == QLatin1String("file")) {
         QDesktopServices::openUrl(url);
         return;
     }
@@ -1140,7 +937,7 @@ void NoteTab::showHoverCard(const QString& target, bool dangling)
     m_hoverTitle->setText(target);
     const auto cached = m_hoverCache.constFind(target);
     if (cached != m_hoverCache.constEnd() && cached->exists) {
-        m_hoverBody->setMarkdown(cached->previewMarkdown);
+        m_hoverBody->setHtml(renderMarkdownToHtml(cached->previewMarkdown, QString(), m_colors));
         if (cached->tags.isEmpty()) {
             m_hoverTags->clear();
             m_hoverTags->hide();
@@ -1593,40 +1390,6 @@ void NoteTab::closeCompletion()
 void NoteTab::setTheme(const ThemeColors& colors)
 {
     m_colors = colors;
-
-    const QColor codeBg = colors.codeBg.isValid() ? colors.codeBg : colors.surface;
-    const QColor codeText = colors.codeText.isValid() ? colors.codeText : colors.link;
-    const QColor quoteBg = colors.blockquoteBg.isValid() ? colors.blockquoteBg : colors.surface;
-    const QColor thBg = colors.tableHeaderBg.isValid() ? colors.tableHeaderBg : colors.surface;
-
-    QString css = QStringLiteral(
-        "body { font-family: \"iA Writer Quattro S\", \"Microsoft YaHei UI\", \"Segoe UI\", sans-serif; "
-        "font-size: 15px; line-height: 165%; color: %4; }\n"
-        "h1 { font-size: 27px; font-weight: 600; color: %1; margin-top: 4px; "
-        "margin-bottom: 14px; }\n"
-        "h2 { font-size: 22px; font-weight: 600; color: %1; margin-top: 22px; "
-        "margin-bottom: 8px; }\n"
-        "h3 { font-size: 18px; font-weight: 600; color: %1; margin-top: 16px; "
-        "margin-bottom: 6px; }\n"
-        "h4 { font-size: 15.5px; font-weight: 600; color: %1; margin-top: 12px; "
-        "margin-bottom: 4px; }\n"
-        "p { line-height: 165%; margin-top: 6px; margin-bottom: 9px; }\n"
-        "li { line-height: 162%; margin-top: 3px; margin-bottom: 4px; }\n"
-        "a { color: %2; text-decoration: underline; }\n"
-        "code { background-color: %7; color: %8; font-family: \"JetBrains Mono\", \"Cascadia Mono\", Consolas, monospace; "
-        "font-size: 13px; padding: 1px 4px; }\n"
-        "pre { background-color: %7; color: %4; font-family: \"JetBrains Mono\", \"Cascadia Mono\", Consolas, monospace; "
-        "font-size: 13px; border: 1px solid %6; padding: 10px 14px; margin-top: 8px; margin-bottom: 10px; }\n"
-        "blockquote { background-color: %9; color: %5; margin-left: 12px; padding: 6px 12px; }\n"
-        "table { border-collapse: collapse; margin-top: 10px; margin-bottom: 12px; }\n"
-        "th { background-color: %10; color: %1; font-weight: 600; "
-        "border: 1px solid %6; padding: 6px 10px; }\n"
-        "td { border: 1px solid %6; padding: 6px 10px; }\n"
-        "hr { color: %6; }\n")
-                      .arg(colors.titleColor().name(), colors.link.name(), colors.surface.name(),
-                           colors.text.name(), colors.muted.name(), colors.border.name(),
-                           codeBg.name(), codeText.name(), quoteBg.name(), thBg.name());
-    m_preview->document()->setDefaultStyleSheet(css);
     refreshPreview();
 
     if (m_highlighter) {
@@ -1707,6 +1470,13 @@ void NoteTab::applyMode()
                                                : QStringLiteral("编辑"));
     m_modeButton->setToolTip(m_mode == Mode::Edit ? QStringLiteral("切换到渲染阅读视图")
                                                   : QStringLiteral("切换到源码编辑视图"));
+    updatePreviewMargins();
+}
+
+void NoteTab::resizeEvent(QResizeEvent* event)
+{
+    QWidget::resizeEvent(event);
+    updatePreviewMargins();
 }
 
 bool NoteTab::eventFilter(QObject* watched, QEvent* event)

@@ -107,6 +107,9 @@ signals:
                                       const QString& targetTitle);
     void noteHeadingsRequested(const QString& targetTitle);
 
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
 private:
     void setupUi();
     void applyTheme();

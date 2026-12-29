@@ -25,7 +25,14 @@ protected:
 
 private:
     QSet<QString> m_titles;
+    QTextCharFormat m_h1;
+    QTextCharFormat m_h2;
+    QTextCharFormat m_h3;
     QTextCharFormat m_heading;
+    QTextCharFormat m_bold;
+    QTextCharFormat m_italic;
+    QTextCharFormat m_quote;
+    QTextCharFormat m_task;
     QTextCharFormat m_code;
     QTextCharFormat m_fence;
     QTextCharFormat m_tag;

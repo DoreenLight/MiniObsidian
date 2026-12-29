@@ -12,6 +12,7 @@
 #include <QDate>
 #include <QDialog>
 #include <QDir>
+#include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -19,6 +20,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -110,9 +112,18 @@ QToolButton#ModeToggle, QToolButton#SplitToggle {
     background: transparent;
     border: none;
     border-radius: 4px;
+    color: @muted@;
+    font-size: 11px;
+    padding: 0 6px;
 }
-QToolButton#ModeToggle:hover, QToolButton#SplitToggle:hover { background-color: @hover@; }
-QToolButton#SplitToggle:checked { background-color: @hover@; }
+QToolButton#ModeToggle:hover, QToolButton#SplitToggle:hover {
+    background-color: @hover@;
+    color: @text@;
+}
+QToolButton#SplitToggle:checked {
+    background-color: @hover@;
+    color: @link@;
+}
 QToolButton#TabClose { background: transparent; border: none; border-radius: 4px; }
 QToolButton#TabClose:hover { background-color: @hover@; }
 #EditorToolbar { background-color: @editor@; }
@@ -1111,9 +1122,10 @@ QWidget* MainWindow::createAiPage()
 
     m_aiInput = new QTextEdit(page);
     m_aiInput->setObjectName(QStringLiteral("AiInput"));
-    m_aiInput->setPlaceholderText(QStringLiteral("向 Claudian 提问…"));
+    m_aiInput->setPlaceholderText(QStringLiteral("向 Claudian 提问…（Enter 发送，Shift+Enter 换行）"));
     m_aiInput->setFrameShape(QFrame::NoFrame);
     m_aiInput->setFixedHeight(64);
+    m_aiInput->installEventFilter(this);
     layout->addWidget(m_aiInput);
 
     auto* sendRow = new QHBoxLayout();
@@ -1134,12 +1146,22 @@ QWidget* MainWindow::createAiPage()
     sendRow->addWidget(m_aiSendButton);
     layout->addLayout(sendRow);
 
-    auto* sendShortcut = new QShortcut(QKeySequence(Qt::Key_Return), m_aiInput);
-    sendShortcut->setContext(Qt::WidgetShortcut);
-    connect(sendShortcut, &QShortcut::activated, this, &MainWindow::sendAiInput);
-
     refreshAiIcons();
     return page;
+}
+
+bool MainWindow::eventFilter(QObject* watched, QEvent* event)
+{
+    if (watched == m_aiInput && event && event->type() == QEvent::KeyPress) {
+        auto* keyEvent = static_cast<QKeyEvent*>(event);
+        if ((keyEvent->key() == Qt::Key_Return || keyEvent->key() == Qt::Key_Enter)
+            && !(keyEvent->modifiers() & Qt::ShiftModifier)
+            && !(keyEvent->modifiers() & Qt::ControlModifier)) {
+            sendAiInput();
+            return true;
+        }
+    }
+    return QMainWindow::eventFilter(watched, event);
 }
 
 void MainWindow::setupShortcuts()
@@ -1802,6 +1824,11 @@ void MainWindow::setVaultPath(const QString& vaultRootPath)
     m_vaultLabel->setText(name.isEmpty() ? QStringLiteral("知识库") : name);
     m_vaultLabel->setToolTip(vaultRootPath);
     setWindowTitle(QStringLiteral("%1 — MiniObsidian").arg(name));
+    for (int i = 0; i < m_centerTabs->count(); ++i) {
+        if (auto* tab = qobject_cast<NoteTab*>(m_centerTabs->widget(i))) {
+            tab->setVaultRoot(vaultRootPath);
+        }
+    }
 }
 
 void MainWindow::setNoteTree(const QVector<NoteMeta>& notes,
@@ -1942,6 +1969,7 @@ void MainWindow::openNoteTab(const NoteDocument& doc, const QString& previewMark
     }
 
     if (NoteTab* existing = noteTabAt(doc.meta.relPath)) {
+        existing->setVaultRoot(m_vaultRoot);
         existing->updateContent(doc, previewMarkdown);
         ++m_tabSwitchGuard;
         m_centerTabs->setCurrentWidget(existing);
@@ -1957,6 +1985,7 @@ void MainWindow::openNoteTab(const NoteDocument& doc, const QString& previewMark
     }
 
     auto* tab = new NoteTab(doc, previewMarkdown, m_centerTabs);
+    tab->setVaultRoot(m_vaultRoot);
     tab->setTheme(m_colors);
     syncTabCompletion(tab);
 
@@ -2297,14 +2326,58 @@ void MainWindow::openAiSettings()
         m_aiBaseUrlEdit = makeField(QStringLiteral("https://api.openai.com/v1"), false);
         m_aiApiKeyEdit = makeField(QStringLiteral("sk-…"), true);
         m_aiModelEdit = makeField(QStringLiteral("gpt-4o-mini"), false);
-        m_aiCliPathEdit = makeField(QStringLiteral("claude.cmd / llm.exe"), false);
-        m_aiArgsEdit = makeField(QStringLiteral("--print {prompt}"), false);
+        m_aiCliPathEdit = makeField(QStringLiteral("claude / codex"), false);
+        m_aiArgsEdit = makeField(QStringLiteral("-p {prompt} 或 exec -"), false);
+
+        auto* keyRow = new QWidget(dialog);
+        auto* keyLayout = new QHBoxLayout(keyRow);
+        keyLayout->setContentsMargins(0, 0, 0, 0);
+        keyLayout->setSpacing(4);
+        auto* toggleKeyBtn = new QToolButton(keyRow);
+        toggleKeyBtn->setObjectName(QStringLiteral("AiActionDiscard"));
+        toggleKeyBtn->setText(QStringLiteral("显示"));
+        toggleKeyBtn->setCheckable(true);
+        toggleKeyBtn->setFixedHeight(24);
+        toggleKeyBtn->setCursor(Qt::PointingHandCursor);
+        connect(toggleKeyBtn, &QToolButton::toggled, this, [this, toggleKeyBtn](bool show) {
+            m_aiApiKeyEdit->setEchoMode(show ? QLineEdit::Normal : QLineEdit::Password);
+            toggleKeyBtn->setText(show ? QStringLiteral("隐藏") : QStringLiteral("显示"));
+        });
+        keyLayout->addWidget(m_aiApiKeyEdit, 1);
+        keyLayout->addWidget(toggleKeyBtn);
+
+        auto* presetRow = new QWidget(dialog);
+        auto* presetLayout = new QHBoxLayout(presetRow);
+        presetLayout->setContentsMargins(0, 0, 0, 0);
+        presetLayout->setSpacing(4);
+        auto* claudePreset = new QToolButton(presetRow);
+        claudePreset->setObjectName(QStringLiteral("AiChip"));
+        claudePreset->setText(QStringLiteral("Claude CLI"));
+        claudePreset->setFixedHeight(20);
+        claudePreset->setCursor(Qt::PointingHandCursor);
+        connect(claudePreset, &QToolButton::clicked, this, [this]() {
+            m_aiCliPathEdit->setText(QStringLiteral("claude"));
+            m_aiArgsEdit->setText(QStringLiteral("-p {prompt}"));
+        });
+        auto* codexPreset = new QToolButton(presetRow);
+        codexPreset->setObjectName(QStringLiteral("AiChip"));
+        codexPreset->setText(QStringLiteral("Codex CLI"));
+        codexPreset->setFixedHeight(20);
+        codexPreset->setCursor(Qt::PointingHandCursor);
+        connect(codexPreset, &QToolButton::clicked, this, [this]() {
+            m_aiCliPathEdit->setText(QStringLiteral("codex"));
+            m_aiArgsEdit->setText(QStringLiteral("exec -"));
+        });
+        presetLayout->addWidget(claudePreset);
+        presetLayout->addWidget(codexPreset);
+        presetLayout->addStretch();
 
         form->addRow(QStringLiteral("Base URL"), m_aiBaseUrlEdit);
-        form->addRow(QStringLiteral("API Key"), m_aiApiKeyEdit);
+        form->addRow(QStringLiteral("API Key"), keyRow);
         form->addRow(QStringLiteral("Model"), m_aiModelEdit);
         form->addRow(QStringLiteral("CLI 路径"), m_aiCliPathEdit);
         form->addRow(QStringLiteral("参数模板"), m_aiArgsEdit);
+        form->addRow(QString(), presetRow);
         layout->addLayout(form);
 
         auto* buttonRow = new QHBoxLayout();

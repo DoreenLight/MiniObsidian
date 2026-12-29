@@ -15,6 +15,7 @@ import { openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import hljs from "highlight.js";
 import katex from "katex";
 import mermaid from "mermaid";
+import { renderDocHeader, splitFrontmatter } from "./docHeader.js";
 
 let host = null;
 let view = null;
@@ -26,6 +27,8 @@ let currentZoom = 1.0;
 let knownTitles = new Set();
 let completionItems = [];
 let headingCache = {};
+let propertyTypes = {};
+let headerSyncTimer = null;
 let isComposing = false;
 let suppressEmit = false;
 let lightboxScale = 1;
@@ -412,6 +415,53 @@ class SvgWidget extends WidgetType {
 }
 
 const setModeRefreshEffect = StateEffect.define();
+
+function buildFrontmatterHideDecorations(state) {
+  if (currentMode !== "live" || state.doc.lines < 2) {
+    return Decoration.none;
+  }
+  const firstLine = state.doc.line(1);
+  if (firstLine.text.trim() !== "---") {
+    return Decoration.none;
+  }
+  let closeLine = null;
+  const maxCheck = Math.min(state.doc.lines, 256);
+  for (let ln = 2; ln <= maxCheck; ln++) {
+    const line = state.doc.line(ln);
+    const t = line.text.trim();
+    if (t === "---" || t === "...") {
+      closeLine = line;
+      break;
+    }
+  }
+  if (!closeLine) {
+    return Decoration.none;
+  }
+  let hideTo = closeLine.to;
+  if (closeLine.number < state.doc.lines) {
+    hideTo = closeLine.to + 1;
+    const nextLine = state.doc.line(closeLine.number + 1);
+    if (nextLine.text.trim() === "" && nextLine.number < state.doc.lines) {
+      hideTo = nextLine.to + 1;
+    }
+  }
+  if (hideTo <= 0) {
+    return Decoration.none;
+  }
+  return Decoration.set([Decoration.replace({}).range(0, hideTo)]);
+}
+
+const frontmatterHideField = StateField.define({
+  create: (state) => buildFrontmatterHideDecorations(state),
+  update(value, tr) {
+    const refresh = tr.effects.some((e) => e.is(setModeRefreshEffect));
+    if (tr.docChanged || refresh) {
+      return buildFrontmatterHideDecorations(tr.state);
+    }
+    return value;
+  },
+  provide: (f) => EditorView.decorations.from(f)
+});
 
 function countSvgTagDelta(lineText) {
   const opens = (lineText.match(/<svg(?=\s|>|\/)/gi) || []).length;
@@ -961,9 +1011,6 @@ function renderMarkdownBodyHtml(mdText, depth = 0) {
   }
 
   const parts = [];
-  if (depth === 0 && currentTitle && !(lines[i]?.trim().startsWith("# "))) {
-    parts.push(`<h1>${escapeHtml(currentTitle)}</h1>`);
-  }
 
   while (i < lines.length) {
     const line = lines[i];
@@ -1604,6 +1651,7 @@ function initEditor() {
         markdown(),
         search(),
         flashLineField,
+        frontmatterHideField,
         svgBlockField,
         livePreviewPlugin,
         hotkeyCompartment.of(buildDynamicEditorKeymap(null)),
@@ -1614,6 +1662,8 @@ function initEditor() {
             if (currentContent.startsWith("---")) {
               applyNoteCssClasses(currentContent);
             }
+            clearTimeout(headerSyncTimer);
+            headerSyncTimer = setTimeout(() => refreshDocHeader(), 180);
             if (!suppressEmit) {
               host?.onContentChanged?.(currentContent);
               maybeShowCompletion();
@@ -1696,6 +1746,40 @@ function initEditor() {
   });
 }
 
+function refreshDocHeader() {
+  const container = document.getElementById("doc-header");
+  if (!container) return;
+  renderDocHeader({
+    container,
+    relPath: currentRelPath,
+    title: currentTitle,
+    content: currentContent,
+    mode: currentMode,
+    propertyTypes,
+    onRename: (nextTitle) => {
+      if (nextTitle && nextTitle !== currentTitle) {
+        host?.onRenameRequested?.(nextTitle);
+      }
+    },
+    onFrontmatterChange: (nextMd) => {
+      if (!view) return;
+      if (view.state.doc.toString() !== nextMd) {
+        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: nextMd } });
+      }
+      currentContent = nextMd;
+      if (currentMode === "reading") {
+        renderReadingPane();
+      }
+      requestAnimationFrame(() => refreshDocHeader());
+    },
+    onJournalDateClick: (isoDate) => {
+      if (isoDate) {
+        host?.onJournalDateClicked?.(isoDate);
+      }
+    }
+  });
+}
+
 function syncModeUi() {
   const ed = document.getElementById("editor-pane");
   const rd = document.getElementById("reading-pane");
@@ -1709,6 +1793,7 @@ function syncModeUi() {
     rd.hidden = true;
     if (view) view.dispatch({ effects: setModeRefreshEffect.of(currentMode) });
   }
+  refreshDocHeader();
 }
 
 function openReplacePanel() {
@@ -1737,6 +1822,7 @@ window.miniObsidianBridge = {
     if (relPath !== currentRelPath) {
       embedCache.clear();
       embedRequestedKeys.clear();
+      document.getElementById("doc-scroll")?.scrollTo(0, 0);
     }
     currentRelPath = relPath || "";
     currentTitle = title || "";
@@ -1749,6 +1835,10 @@ window.miniObsidianBridge = {
     }
     applyNoteCssClasses(currentContent);
     syncModeUi();
+  },
+  setPropertyTypes(typesObj) {
+    propertyTypes = typesObj && typeof typesObj === "object" ? typesObj : {};
+    refreshDocHeader();
   },
   setMode(mode) {
     currentMode = mode || "live";

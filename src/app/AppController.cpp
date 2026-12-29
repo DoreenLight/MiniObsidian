@@ -1015,7 +1015,14 @@ void AppController::onCreateNoteRequested(const QString& relPath, const QString&
     if (!templateRelPath.isEmpty()) {
         const std::optional<QString> tpl = m_repo->readTemplate(templateRelPath);
         if (tpl.has_value()) {
-            const TemplateRenderResult rendered = m_engine->renderTemplateEx(*tpl, title);
+            QDate targetDate = QDate::fromString(title, QStringLiteral("yyyy-MM-dd"));
+            if (!targetDate.isValid()) {
+                targetDate = QDate::fromString(title, QStringLiteral("yyyy/MM/dd"));
+            }
+            const QDateTime effectiveNow = targetDate.isValid()
+                ? QDateTime(targetDate, QTime::currentTime())
+                : QDateTime::currentDateTime();
+            const TemplateRenderResult rendered = m_engine->renderTemplateEx(*tpl, title, effectiveNow);
             initialContent = rendered.content;
             if (!rendered.targetRelPath.trimmed().isEmpty()) {
                 QString moved = rendered.targetRelPath.trimmed();

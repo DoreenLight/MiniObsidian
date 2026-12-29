@@ -22,6 +22,8 @@ set(MINIOBSIDIAN_UI_SOURCES
     GraphView.cpp
     Icons.h
     Icons.cpp
+    JournalCalendarWidget.h
+    JournalCalendarWidget.cpp
     Theme.h
     ../../resources/themes.qrc
 )

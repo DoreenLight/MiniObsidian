@@ -8,6 +8,7 @@
 #include "ui/BaseViewWidget.h"
 #include "ui/GraphView.h"
 #include "ui/HotkeyManager.h"
+#include "ui/JournalCalendarWidget.h"
 #include "ui/MainWindow.h"
 #include "ui/MarkdownRenderer.h"
 #include "ui/NoteTab.h"
@@ -16,6 +17,7 @@
 
 #include <QCheckBox>
 #include <QCoreApplication>
+#include <QDate>
 #include <QDir>
 #include <QEvent>
 #include <QFile>
@@ -2798,6 +2800,73 @@ private slots:
         }
         QCOMPARE(backSpy.count(), 1);
         QCOMPARE(fwdSpy.count(), 1);
+    }
+
+    void testPhaseBJournalCalendarAndDates()
+    {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString vault = tempDir.path();
+        QDir root(vault);
+        QVERIFY(root.mkpath(QStringLiteral(".obsidian")));
+        QVERIFY(root.mkpath(QStringLiteral("_templates")));
+        QVERIFY(root.mkpath(QStringLiteral("日记")));
+
+        {
+            QFile cfg(root.filePath(QStringLiteral(".obsidian/daily-notes.json")));
+            QVERIFY(cfg.open(QIODevice::WriteOnly));
+            cfg.write("{\"folder\":\"日记\",\"format\":\"YYYY-MM-DD\",\"template\":\"_templates/日记\"}");
+        }
+        {
+            QFile tpl(root.filePath(QStringLiteral("_templates/日记.md")));
+            QVERIFY(tpl.open(QIODevice::WriteOnly));
+            tpl.write("---\njournal: 日记\njournal-date: <% tp.date.now(\"YYYY/MM/DD\") %>\n---\n\n# {{date}}\n");
+        }
+        {
+            QFile day19(root.filePath(QStringLiteral("日记/2026-12-19.md")));
+            QVERIFY(day19.open(QIODevice::WriteOnly));
+            day19.write("---\njournal: 日记\njournal-date: 2026/12/19\n---\n\n# 2026-12-19\n");
+        }
+
+        auto repo = std::make_unique<miniobsidian::SqliteNoteRepository>();
+        auto engine = std::make_unique<miniobsidian::DefaultKnowledgeEngine>();
+        miniobsidian::MainWindow window;
+        miniobsidian::AppController controller(std::move(repo), std::move(engine), &window);
+
+        emit window.openVaultRequested(vault);
+        QCoreApplication::processEvents();
+
+        auto* cal = window.findChild<miniobsidian::JournalCalendarWidget*>(QStringLiteral("JournalCalendarWidget"));
+        QVERIFY(cal != nullptr);
+        QVERIFY(cal->hasJournalDate(QDate(2026, 12, 19)));
+        QVERIFY(!cal->hasJournalDate(QDate(2026, 12, 20)));
+
+        emit window.noteSelected(QStringLiteral("日记/2026-12-19.md"));
+        QCoreApplication::processEvents();
+        QCOMPARE(cal->selectedDate(), QDate(2026, 12, 19));
+        QCOMPARE(cal->displayedMonth(), QDate(2026, 12, 1));
+
+        // Clicking 2026-12-20 on the calendar creates it with target date 2026-12-20
+        emit cal->dateActivated(QDate(2026, 12, 20));
+        QCoreApplication::processEvents();
+
+        QCOMPARE(window.activeNoteRelPath(), QStringLiteral("日记/2026-12-20.md"));
+        QVERIFY(cal->hasJournalDate(QDate(2026, 12, 20)));
+
+        QFile day20(root.filePath(QStringLiteral("日记/2026-12-20.md")));
+        QVERIFY(day20.exists());
+        QVERIFY(day20.open(QIODevice::ReadOnly));
+        const QString day20Text = QString::fromUtf8(day20.readAll());
+        QVERIFY(day20Text.contains(QStringLiteral("2026/12/20")));
+        QVERIFY(day20Text.contains(QStringLiteral("# 2026-12-20")));
+
+        // Navigating back from NoteTab's journalDateRequested opens 2026-12-19.md
+        auto* activeTab = window.findChildren<miniobsidian::NoteTab*>().last();
+        QVERIFY(activeTab != nullptr);
+        emit activeTab->journalDateRequested(QDate(2026, 12, 19));
+        QCoreApplication::processEvents();
+        QCOMPARE(window.activeNoteRelPath(), QStringLiteral("日记/2026-12-19.md"));
+        QCOMPARE(cal->selectedDate(), QDate(2026, 12, 19));
     }
 };
 

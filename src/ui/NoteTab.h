@@ -4,6 +4,7 @@
 #include "ui/HotkeyManager.h"
 #include "ui/Theme.h"
 
+#include <QDate>
 #include <QPlainTextEdit>
 #include <QPoint>
 #include <QSet>
@@ -158,6 +159,7 @@ signals:
     void zoomChanged(double scale);
     void navigateBackRequested();
     void navigateForwardRequested();
+    void journalDateRequested(const QDate& date);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;

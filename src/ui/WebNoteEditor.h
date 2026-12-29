@@ -45,6 +45,7 @@ public:
     void setCompletionItems(const QJsonArray& items);
     void setHeadings(const QString& targetTitle, const QStringList& headings);
     void setEmbedContent(const QString& key, const QString& markdown);
+    void setPropertyTypes(const QJsonObject& types);
     void setHotkeys(const QJsonObject& keymap);
     void insertText(const QString& text);
     void openFind();
@@ -62,6 +63,8 @@ signals:
     void embedRequested(const QString& key, const QString& target, const QString& anchor);
     void pasteImageRequested(const QImage& image);
     void zoomChanged(double scale);
+    void renameRequested(const QString& newTitle);
+    void journalDateClicked(const QString& isoDate);
     void contextMenuRequested(const QString& selectedText,
                               int selStart,
                               int selLength,
@@ -90,6 +93,7 @@ private:
     double m_zoom = 1.0;
     QSet<QString> m_knownTitles;
     QJsonArray m_completionItems;
+    QJsonObject m_propertyTypes;
     QJsonObject m_hotkeysJson;
 };
 

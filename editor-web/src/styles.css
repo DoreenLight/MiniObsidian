@@ -41,8 +41,7 @@ html, body {
   flex-direction: column;
 }
 
-#editor-pane,
-#reading-pane {
+#doc-scroll {
   flex: 1;
   width: 100%;
   height: 100%;
@@ -50,8 +49,16 @@ html, body {
   overflow-x: hidden;
 }
 
+#editor-pane,
+#reading-pane {
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
 .cm-editor {
-  height: 100%;
+  height: auto;
+  min-height: 55vh;
   background: var(--bg-primary);
   color: var(--text-normal);
   font-family: var(--prose-font);
@@ -60,7 +67,8 @@ html, body {
 }
 
 .cm-scroller {
-  padding: 24px max(36px, calc((100% - 760px) / 2)) 72px;
+  overflow: visible;
+  padding: 10px max(36px, calc((100% - 760px) / 2)) 96px;
   font-family: var(--prose-font);
 }
 
@@ -103,7 +111,7 @@ html, body {
 .mo-flash-line { background: color-mix(in srgb, var(--highlight-bg) 70%, transparent); border-radius: 4px; }
 
 #reading-pane {
-  padding: 26px max(42px, calc((100% - 760px) / 2)) 72px;
+  padding: 10px max(42px, calc((100% - 760px) / 2)) 96px;
   font-size: calc(15.5px * var(--editor-zoom));
   line-height: 1.72;
 }
@@ -519,4 +527,306 @@ html, body {
 
 .mo-base-card-prop span {
   color: var(--text-muted);
+}
+
+/* Unified scrolling document header: Inline Title + Visual Properties + 3-Day Journal Carousel */
+#doc-header {
+  width: 100%;
+  padding: 26px max(42px, calc((100% - 760px) / 2)) 6px;
+}
+
+#doc-header[hidden] {
+  display: none !important;
+}
+
+.mo-inline-title-wrap {
+  margin-bottom: 14px;
+}
+
+#inline-title-input {
+  width: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-title);
+  font-family: var(--prose-font);
+  font-size: calc(28px * var(--editor-zoom));
+  font-weight: 700;
+  line-height: 1.25;
+  padding: 0;
+}
+
+#props-panel {
+  margin-bottom: 18px;
+}
+
+.mo-props-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-title);
+  font-family: var(--prose-font);
+  font-size: calc(14px * var(--editor-zoom));
+  font-weight: 700;
+  padding: 2px 0 8px;
+  cursor: pointer;
+}
+
+.mo-props-caret {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.mo-props-body[hidden] {
+  display: none !important;
+}
+
+.mo-prop-row {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 2px 4px;
+  border-radius: 5px;
+  gap: 10px;
+}
+
+.mo-prop-row:hover {
+  background: color-mix(in srgb, var(--surface) 70%, transparent);
+}
+
+.mo-prop-key {
+  width: 148px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.mo-prop-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+  opacity: 0.85;
+}
+
+.mo-prop-key-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mo-prop-val {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mo-prop-input {
+  flex: 1;
+  min-width: 60px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-normal);
+  font-family: var(--prose-font);
+  font-size: 13px;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.mo-prop-input::placeholder,
+.mo-prop-empty {
+  color: var(--text-muted);
+  opacity: 0.58;
+  font-size: 13px;
+}
+
+.mo-prop-input:focus {
+  background: var(--surface);
+}
+
+.mo-prop-checkbox {
+  accent-color: var(--accent);
+  width: 15px;
+  height: 15px;
+  cursor: pointer;
+}
+
+.mo-prop-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+}
+
+.mo-prop-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--link);
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 12px;
+}
+
+.mo-prop-chip-del {
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+  font-size: 12px;
+  opacity: 0.7;
+}
+
+.mo-prop-chip-del:hover {
+  opacity: 1;
+}
+
+.mo-prop-chip-input {
+  min-width: 72px;
+  width: auto;
+}
+
+.mo-prop-date-jump {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  font-size: 12px;
+  opacity: 0.65;
+  padding: 0 2px;
+}
+
+.mo-prop-date-jump:hover {
+  opacity: 1;
+}
+
+.mo-prop-remove {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  opacity: 0;
+  font-size: 14px;
+  padding: 0 4px;
+}
+
+.mo-prop-row:hover .mo-prop-remove {
+  opacity: 0.7;
+}
+
+.mo-prop-remove:hover {
+  opacity: 1 !important;
+  color: var(--text-title);
+}
+
+.mo-prop-add-btn {
+  margin-top: 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--prose-font);
+  font-size: 12.5px;
+  padding: 3px 4px;
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.mo-prop-add-btn:hover {
+  color: var(--text-title);
+  background: var(--surface);
+}
+
+.mo-prop-add-row {
+  margin-top: 4px;
+  padding: 2px 4px;
+}
+
+/* 3-Day Journal Carousel */
+#journal-nav {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 22px;
+  margin: 14px 0 20px;
+  padding: 6px 0;
+}
+
+.mo-jcard {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 72px;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-normal);
+  font-family: var(--prose-font);
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+
+.mo-jcard:hover {
+  background: color-mix(in srgb, var(--surface) 85%, transparent);
+}
+
+.mo-jcard-weekday {
+  font-size: 12.5px;
+  color: var(--text-normal);
+  margin-bottom: 2px;
+}
+
+.mo-jcard-day {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--text-title);
+}
+
+.mo-jcard.is-current .mo-jcard-day {
+  font-size: 32px;
+}
+
+.mo-jcard-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--accent);
+  margin: 4px 0 2px;
+}
+
+.mo-jcard-rel {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-top: 3px;
+}
+
+.mo-jcard-meta {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.mo-jnav-arrow {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 20px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.mo-jnav-arrow:hover {
+  color: var(--text-title);
+  background: var(--surface);
 }

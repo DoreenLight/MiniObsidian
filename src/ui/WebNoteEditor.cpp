@@ -373,6 +373,20 @@ public:
         }
     }
 
+    Q_INVOKABLE void onRenameRequested(const QString& newTitle)
+    {
+        if (m_owner) {
+            emit m_owner->renameRequested(newTitle);
+        }
+    }
+
+    Q_INVOKABLE void onJournalDateClicked(const QString& isoDate)
+    {
+        if (m_owner) {
+            emit m_owner->journalDateClicked(isoDate);
+        }
+    }
+
     Q_INVOKABLE void onContextMenuRequested(const QString& selectedText,
                                             int selStart,
                                             int selLength,
@@ -596,6 +610,15 @@ void WebNoteEditor::setEmbedContent(const QString& key, const QString& markdown)
     }
 }
 
+void WebNoteEditor::setPropertyTypes(const QJsonObject& types)
+{
+    m_propertyTypes = types;
+    if (m_ready) {
+        const QString json = QString::fromUtf8(QJsonDocument(m_propertyTypes).toJson(QJsonDocument::Compact));
+        runJs(QStringLiteral("window.miniObsidianBridge?.setPropertyTypes(%1);").arg(json));
+    }
+}
+
 void WebNoteEditor::setHotkeys(const QJsonObject& keymap)
 {
     m_hotkeysJson = keymap;
@@ -639,6 +662,9 @@ void WebNoteEditor::syncAllToPage()
     setZoom(m_zoom);
     setKnownTitles(m_knownTitles);
     setCompletionItems(m_completionItems);
+    if (!m_propertyTypes.isEmpty()) {
+        setPropertyTypes(m_propertyTypes);
+    }
     if (!m_hotkeysJson.isEmpty()) {
         setHotkeys(m_hotkeysJson);
     }

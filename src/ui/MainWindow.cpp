@@ -4,6 +4,7 @@
 #include "ui/FuzzyMatch.h"
 #include "ui/GraphView.h"
 #include "ui/Icons.h"
+#include "ui/JournalCalendarWidget.h"
 #include "ui/MarkdownRenderer.h"
 #include "ui/NoteTab.h"
 #include "ui/OutlinePanel.h"
@@ -206,6 +207,35 @@ QToolButton#VaultButton:hover { background-color: @hover@; }
     border-radius: 8px;
 }
 #CalendarPlaceholderTitle { color: @title@; font-size: 14px; font-weight: 600; }
+QToolButton#CalPillButton {
+    background-color: @surface@;
+    border: 1px solid @border@;
+    border-radius: 6px;
+    color: @text@;
+    font-size: 11.5px;
+    padding: 3px 10px;
+}
+QToolButton#CalPillButton:hover { background-color: @hover@; border-color: @link@; }
+QToolButton#CalNavButton {
+    background: transparent;
+    border: none;
+    border-radius: 4px;
+    color: @muted@;
+    font-size: 13px;
+}
+QToolButton#CalNavButton:hover { background-color: @hover@; color: @text@; }
+QLabel#CalMonthLabel { color: @title@; font-size: 13px; font-weight: 600; }
+QLabel#CalWeekdayLabel { color: @muted@; font-size: 10.5px; padding: 2px 0; }
+QToolButton#CalWeekButton {
+    background: transparent;
+    border: none;
+    border-radius: 4px;
+    color: @title@;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 0 4px;
+}
+QToolButton#CalWeekButton:hover { background-color: @hover@; color: @link@; }
 QTreeWidget, QListWidget { background: transparent; border: none; outline: 0; }
 QTreeWidget::item, QListWidget::item { padding: 3px 4px; border-radius: 4px; color: @text@; }
 QTreeWidget::item:hover, QListWidget::item:hover { background-color: @hover@; }
@@ -810,6 +840,70 @@ QWidget* makeTagEntry(const QString& tagName, int noteCount, const ThemeColors& 
 QString noteTitleFromPath(const QString& relPath)
 {
     return QFileInfo(relPath).completeBaseName();
+}
+
+QDate parseJournalDateFromPath(const QString& relPath)
+{
+    const QString stem = QFileInfo(relPath).completeBaseName().trimmed();
+    static const QRegularExpression re(QStringLiteral("^(\\d{4})[-_](\\d{1,2})[-_](\\d{1,2})$"));
+    const QRegularExpressionMatch m = re.match(stem);
+    if (!m.hasMatch()) {
+        return {};
+    }
+    return QDate(m.captured(1).toInt(), m.captured(2).toInt(), m.captured(3).toInt());
+}
+
+struct DailyNotesSettings {
+    QString folder;
+    QString format = QStringLiteral("yyyy-MM-dd");
+    QString templatePath = QStringLiteral("_templates/日记.md");
+};
+
+DailyNotesSettings readDailyNotesSettings(const QString& vaultRoot)
+{
+    DailyNotesSettings cfg;
+    if (vaultRoot.isEmpty()) {
+        return cfg;
+    }
+    QFile f(QDir(vaultRoot).filePath(QStringLiteral(".obsidian/daily-notes.json")));
+    if (!f.open(QIODevice::ReadOnly)) {
+        return cfg;
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+    if (!doc.isObject()) {
+        return cfg;
+    }
+    const QJsonObject obj = doc.object();
+    QString cfgFolder = obj.value(QStringLiteral("folder")).toString().trimmed();
+    cfgFolder.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    while (cfgFolder.startsWith(QLatin1Char('/'))) {
+        cfgFolder.remove(0, 1);
+    }
+    while (cfgFolder.endsWith(QLatin1Char('/'))) {
+        cfgFolder.chop(1);
+    }
+    cfg.folder = cfgFolder;
+
+    const QString cfgFmt = obj.value(QStringLiteral("format")).toString().trimmed();
+    if (!cfgFmt.isEmpty()) {
+        QString qtFmt = cfgFmt;
+        qtFmt.replace(QStringLiteral("YYYY"), QStringLiteral("yyyy"));
+        qtFmt.replace(QStringLiteral("DD"), QStringLiteral("dd"));
+        cfg.format = qtFmt;
+    }
+
+    QString cfgTpl = obj.value(QStringLiteral("template")).toString().trimmed();
+    cfgTpl.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    while (cfgTpl.startsWith(QLatin1Char('/'))) {
+        cfgTpl.remove(0, 1);
+    }
+    if (!cfgTpl.isEmpty()) {
+        if (!cfgTpl.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive)) {
+            cfgTpl += QStringLiteral(".md");
+        }
+        cfg.templatePath = cfgTpl;
+    }
+    return cfg;
 }
 
 int countCharacters(const QString& text)
@@ -1997,33 +2091,43 @@ QWidget* MainWindow::createRightPanel()
     bottomBodyLayout->setSpacing(0);
     m_rightBottomStack = new QStackedWidget(bottomBody);
 
-    // Bottom Page 0: Phase A Calendar container (upgraded to full interactive calendar in Phase B)
-    auto* calPage = new QWidget(m_rightBottomStack);
-    auto* calOuter = new QVBoxLayout(calPage);
-    calOuter->setContentsMargins(0, 4, 0, 0);
-    auto* calCard = new QFrame(calPage);
-    calCard->setObjectName(QStringLiteral("CalendarPlaceholder"));
-    auto* calLayout = new QVBoxLayout(calCard);
-    calLayout->setContentsMargins(12, 12, 12, 12);
-    calLayout->setSpacing(8);
-    const QDate today = QDate::currentDate();
-    auto* calTitle = new QLabel(today.toString(QStringLiteral("yyyy年 M月")), calCard);
-    calTitle->setObjectName(QStringLiteral("CalendarPlaceholderTitle"));
-    auto* calSub = new QLabel(QStringLiteral("交互式月历与日记紫点将在下一阶段接入，当前可快捷打开今日或本周日记。"), calCard);
-    calSub->setWordWrap(true);
-    calSub->setObjectName(QStringLiteral("EmptyHint"));
-    auto* todayBtn = new QToolButton(calCard);
-    todayBtn->setObjectName(QStringLiteral("SmallPillButton"));
-    todayBtn->setText(QStringLiteral("打开今日日记 (%1)").arg(today.toString(QStringLiteral("yyyy-MM-dd"))));
-    todayBtn->setCursor(Qt::PointingHandCursor);
-    connect(todayBtn, &QToolButton::clicked, this, &MainWindow::openDailyNote);
-    calLayout->addWidget(calTitle);
-    calLayout->addWidget(calSub);
-    calLayout->addWidget(todayBtn, 0, Qt::AlignLeft);
-    calLayout->addStretch(1);
-    calOuter->addWidget(calCard, 1);
+    // Bottom Page 0: Interactive Journal Calendar
+    m_journalCalendar = new JournalCalendarWidget(m_rightBottomStack);
+    connect(m_journalCalendar, &JournalCalendarWidget::dateActivated,
+            this, &MainWindow::openJournalForDate);
+    connect(m_journalCalendar, &JournalCalendarWidget::weekActivated,
+            this, &MainWindow::openWeeklyNoteFor);
+    connect(m_journalCalendar, &JournalCalendarWidget::allJournalsRequested, this, [this]() {
+        showLeftPanel(0);
+        const DailyNotesSettings cfg = readDailyNotesSettings(m_vaultRoot);
+        if (!cfg.folder.isEmpty() && m_fileTree) {
+            std::function<QTreeWidgetItem*(QTreeWidgetItem*)> findFolder =
+                [&](QTreeWidgetItem* node) -> QTreeWidgetItem* {
+                if (!node) {
+                    return nullptr;
+                }
+                if (node->data(0, Qt::UserRole + 1).toString() == cfg.folder) {
+                    return node;
+                }
+                for (int c = 0; c < node->childCount(); ++c) {
+                    if (QTreeWidgetItem* hit = findFolder(node->child(c))) {
+                        return hit;
+                    }
+                }
+                return nullptr;
+            };
+            for (int i = 0; i < m_fileTree->topLevelItemCount(); ++i) {
+                if (QTreeWidgetItem* hit = findFolder(m_fileTree->topLevelItem(i))) {
+                    m_fileTree->setCurrentItem(hit);
+                    m_fileTree->expandItem(hit);
+                    m_fileTree->scrollToItem(hit);
+                    break;
+                }
+            }
+        }
+    });
 
-    m_rightBottomStack->addWidget(calPage);
+    m_rightBottomStack->addWidget(m_journalCalendar);
     m_rightBottomStack->addWidget(createAiPage());
     bottomBodyLayout->addWidget(m_rightBottomStack, 1);
     bottomLayout->addWidget(bottomBody, 1);
@@ -2691,6 +2795,9 @@ void MainWindow::applyTheme()
     }
     if (m_outlinePanel) {
         m_outlinePanel->setTheme(m_colors);
+    }
+    if (m_journalCalendar) {
+        m_journalCalendar->setTheme(m_colors);
     }
     for (QFrame* bubble : m_aiAssistantBubbles) {
         if (bubble) {
@@ -4135,78 +4242,93 @@ void MainWindow::renameNoteAt(const QString& relPath)
 
 void MainWindow::openDailyNote()
 {
-    QString folder;
-    QString fmt = QStringLiteral("yyyy-MM-dd");
-    QString tpl = QStringLiteral("_templates/日记.md");
+    openJournalForDate(QDate::currentDate());
+}
 
-    if (!m_vaultRoot.isEmpty()) {
-        QFile f(QDir(m_vaultRoot).filePath(QStringLiteral(".obsidian/daily-notes.json")));
-        if (f.open(QIODevice::ReadOnly)) {
-            const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
-            if (doc.isObject()) {
-                const QJsonObject obj = doc.object();
-                QString cfgFolder = obj.value(QStringLiteral("folder")).toString().trimmed();
-                cfgFolder.replace(QLatin1Char('\\'), QLatin1Char('/'));
-                while (cfgFolder.startsWith(QLatin1Char('/'))) {
-                    cfgFolder.remove(0, 1);
-                }
-                while (cfgFolder.endsWith(QLatin1Char('/'))) {
-                    cfgFolder.chop(1);
-                }
-                folder = cfgFolder;
+void MainWindow::openJournalForDate(const QDate& date)
+{
+    if (!date.isValid()) {
+        return;
+    }
+    const QString existing = m_journalPathByDate.value(date);
+    if (!existing.isEmpty() && m_knownNotes.contains(existing)) {
+        emit noteSelected(existing);
+        return;
+    }
 
-                const QString cfgFmt = obj.value(QStringLiteral("format")).toString().trimmed();
-                if (!cfgFmt.isEmpty()) {
-                    fmt = cfgFmt;
-                    fmt.replace(QStringLiteral("YYYY"), QStringLiteral("yyyy"));
-                    fmt.replace(QStringLiteral("DD"), QStringLiteral("dd"));
-                }
+    const DailyNotesSettings cfg = readDailyNotesSettings(m_vaultRoot);
+    const QString dateStr = date.toString(cfg.format);
+    const QString fileName = (dateStr.isEmpty()
+                                  ? date.toString(QStringLiteral("yyyy-MM-dd"))
+                                  : dateStr)
+        + QStringLiteral(".md");
+    const QString path = cfg.folder.isEmpty() ? fileName : (cfg.folder + QLatin1Char('/') + fileName);
+    if (m_knownNotes.contains(path)) {
+        emit noteSelected(path);
+        return;
+    }
 
-                QString cfgTpl = obj.value(QStringLiteral("template")).toString().trimmed();
-                cfgTpl.replace(QLatin1Char('\\'), QLatin1Char('/'));
-                while (cfgTpl.startsWith(QLatin1Char('/'))) {
-                    cfgTpl.remove(0, 1);
-                }
-                if (!cfgTpl.isEmpty()) {
-                    if (!cfgTpl.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive)) {
-                        cfgTpl += QStringLiteral(".md");
-                    }
-                    tpl = cfgTpl;
-                }
+    QString tpl = cfg.templatePath;
+    if (!m_vaultRoot.isEmpty() && !QFileInfo::exists(QDir(m_vaultRoot).filePath(tpl))) {
+        for (const QString& candidate : m_templateRelPaths) {
+            if (candidate.contains(QStringLiteral("日记"), Qt::CaseInsensitive)
+                || candidate.contains(QStringLiteral("daily"), Qt::CaseInsensitive)) {
+                tpl = candidate;
+                break;
             }
         }
     }
+    emit createNoteRequested(path, tpl);
+}
 
-    const QString dateStr = QDate::currentDate().toString(fmt);
-    const QString fileName = (dateStr.isEmpty()
-                                  ? QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd"))
-                                  : dateStr)
-        + QStringLiteral(".md");
+void MainWindow::openWeeklyNoteFor(int isoYear, int isoWeek)
+{
+    const DailyNotesSettings cfg = readDailyNotesSettings(m_vaultRoot);
+    QString parentRoot;
+    const int slash = cfg.folder.lastIndexOf(QLatin1Char('/'));
+    if (slash > 0) {
+        parentRoot = cfg.folder.left(slash);
+    }
+    auto resolvePeriodFolder = [&](const QStringList& candidates, const QString& fallback) {
+        for (const QString& sub : candidates) {
+            const QString candidate = parentRoot.isEmpty() ? sub : (parentRoot + QLatin1Char('/') + sub);
+            if (!m_vaultRoot.isEmpty()
+                && QFileInfo(QDir(m_vaultRoot).filePath(candidate)).isDir()) {
+                return candidate;
+            }
+            if (m_folderCounts.contains(candidate)) {
+                return candidate;
+            }
+        }
+        return fallback;
+    };
+
+    const QString folder = resolvePeriodFolder({QStringLiteral("02. 周记"), QStringLiteral("周记")},
+                                               QStringLiteral("周记"));
+    const QString fileName = QStringLiteral("%1-W%2.md").arg(isoYear).arg(isoWeek, 2, 10, QLatin1Char('0'));
     const QString path = folder.isEmpty() ? fileName : (folder + QLatin1Char('/') + fileName);
     if (m_knownNotes.contains(path)) {
         emit noteSelected(path);
         return;
     }
-    emit createNoteRequested(path, tpl);
+    emit createNoteRequested(path, QString());
 }
 
 void MainWindow::openPeriodicNote(const QString& period)
 {
-    QString dailyFolder;
-    if (!m_vaultRoot.isEmpty()) {
-        QFile f(QDir(m_vaultRoot).filePath(QStringLiteral(".obsidian/daily-notes.json")));
-        if (f.open(QIODevice::ReadOnly)) {
-            const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
-            if (doc.isObject()) {
-                dailyFolder = doc.object().value(QStringLiteral("folder")).toString().trimmed();
-                dailyFolder.replace(QLatin1Char('\\'), QLatin1Char('/'));
-            }
-        }
+    if (period == QLatin1String("weekly")) {
+        const QDate today = QDate::currentDate();
+        int weekYear = today.year();
+        const int weekNum = today.weekNumber(&weekYear);
+        openWeeklyNoteFor(weekYear, weekNum);
+        return;
     }
+
+    const DailyNotesSettings cfg = readDailyNotesSettings(m_vaultRoot);
     QString parentRoot;
-    const int slash = dailyFolder.lastIndexOf(QLatin1Char('/'));
+    const int slash = cfg.folder.lastIndexOf(QLatin1Char('/'));
     if (slash > 0) {
-        parentRoot = dailyFolder.left(slash);
+        parentRoot = cfg.folder.left(slash);
     }
 
     auto resolvePeriodFolder = [&](const QStringList& candidates, const QString& fallback) {
@@ -4226,13 +4348,7 @@ void MainWindow::openPeriodicNote(const QString& period)
     const QDate today = QDate::currentDate();
     QString folder;
     QString fileName;
-    if (period == QLatin1String("weekly")) {
-        folder = resolvePeriodFolder({QStringLiteral("02. 周记"), QStringLiteral("周记")},
-                                     QStringLiteral("周记"));
-        int weekYear = today.year();
-        const int weekNum = today.weekNumber(&weekYear);
-        fileName = QStringLiteral("%1-W%2.md").arg(weekYear).arg(weekNum, 2, 10, QLatin1Char('0'));
-    } else if (period == QLatin1String("monthly")) {
+    if (period == QLatin1String("monthly")) {
         folder = resolvePeriodFolder({QStringLiteral("03. 月记"), QStringLiteral("月记")},
                                      QStringLiteral("月记"));
         fileName = today.toString(QStringLiteral("yyyy-MM")) + QStringLiteral(".md");
@@ -4546,6 +4662,12 @@ void MainWindow::refreshActiveNote()
         m_charCount = countCharacters(text);
         m_wordCount = countWords(text);
         m_propCount = tab->propertyCount();
+    }
+    if (m_journalCalendar) {
+        const QDate activeDate = parseJournalDateFromPath(m_activeRelPath);
+        if (activeDate.isValid()) {
+            m_journalCalendar->setSelectedDate(activeDate);
+        }
     }
     if (m_graphView) {
         m_graphView->setActiveNote(m_activeRelPath);
@@ -5161,8 +5283,23 @@ void MainWindow::setNoteTree(const QVector<NoteMeta>& notes,
     m_allNotes = notes;
     m_folderCounts = folderCounts;
     m_knownNotes.clear();
+    m_journalPathByDate.clear();
+    QSet<QDate> journalDates;
+    const DailyNotesSettings dailyCfg = readDailyNotesSettings(m_vaultRoot);
     for (const NoteMeta& note : notes) {
         m_knownNotes.insert(note.relPath);
+        const QDate jd = parseJournalDateFromPath(note.relPath);
+        if (jd.isValid()) {
+            journalDates.insert(jd);
+            const bool inDailyFolder = !dailyCfg.folder.isEmpty()
+                && note.relPath.startsWith(dailyCfg.folder + QLatin1Char('/'));
+            if (!m_journalPathByDate.contains(jd) || inDailyFolder) {
+                m_journalPathByDate.insert(jd, note.relPath);
+            }
+        }
+    }
+    if (m_journalCalendar) {
+        m_journalCalendar->setJournalDates(journalDates);
     }
     refreshCompletionData();
 
@@ -5454,6 +5591,7 @@ NoteTab* MainWindow::createNoteTabWidget(const NoteDocument& doc,
     });
     connect(tab, &NoteTab::navigateBackRequested, this, &MainWindow::goBack);
     connect(tab, &NoteTab::navigateForwardRequested, this, &MainWindow::goForward);
+    connect(tab, &NoteTab::journalDateRequested, this, &MainWindow::openJournalForDate);
     connect(tab, &NoteTab::backlinkBadgeClicked, this, [this]() { showRightPage(0); });
     connect(tab, &NoteTab::outlineChanged, this, [this, tab](const QVector<OutlineEntry>&) {
         if (tab == currentNoteTab()) {

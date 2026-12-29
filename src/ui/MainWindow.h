@@ -5,6 +5,7 @@
 #include "ui/NoteTab.h"
 #include "ui/Theme.h"
 
+#include <QDate>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QMainWindow>
@@ -43,6 +44,7 @@ namespace miniobsidian {
 
 class BaseViewWidget;
 class GraphView;
+class JournalCalendarWidget;
 class OutlinePanel;
 class WorkspaceArea;
 
@@ -244,6 +246,8 @@ private:
     void applyFileTreeFilter();
     void openAttachmentTab(const QString& relPath);
     void openDailyNote();
+    void openJournalForDate(const QDate& date);
+    void openWeeklyNoteFor(int isoYear, int isoWeek);
     void closeTab(int index);
     void closeTabInPane(QTabWidget* tabs, int index);
     void attachTabCloseButton(int index);
@@ -348,6 +352,7 @@ private:
     QListWidget* m_unlinkedList = nullptr;
     QListWidget* m_rightTagList = nullptr;
     OutlinePanel* m_outlinePanel = nullptr;
+    JournalCalendarWidget* m_journalCalendar = nullptr;
     QSplitter* m_rightSplitter = nullptr;
     QStackedWidget* m_leftSidebarStack = nullptr;
     QStackedWidget* m_rightTopStack = nullptr;
@@ -434,6 +439,7 @@ private:
     QSet<QString> m_knownNotes;
     QStringList m_closedTabs;
     QStringList m_history;
+    QHash<QDate, QString> m_journalPathByDate;
     int m_historyIndex = -1;
     int m_outgoingCount = 0;
     int m_incomingCount = 0;

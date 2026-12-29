@@ -681,6 +681,18 @@ NoteTab::NoteTab(const NoteDocument& doc, const QString& previewMarkdown, QWidge
                 emit zoomChanged(clamped);
             }
         });
+        connect(m_webEditor, &WebNoteEditor::renameRequested, this, [this](const QString& newTitle) {
+            const QString trimmed = newTitle.trimmed();
+            if (!trimmed.isEmpty() && trimmed != m_title) {
+                emit renameRequested(m_relPath, trimmed);
+            }
+        });
+        connect(m_webEditor, &WebNoteEditor::journalDateClicked, this, [this](const QString& isoDate) {
+            const QDate dt = QDate::fromString(isoDate.trimmed(), QStringLiteral("yyyy-MM-dd"));
+            if (dt.isValid()) {
+                emit journalDateRequested(dt);
+            }
+        });
         connect(m_webEditor, &WebNoteEditor::contextMenuRequested, this,
                 [this](const QString& selectedText,
                        int selStart,
@@ -2606,6 +2618,9 @@ void NoteTab::applyMode()
 #ifdef MINIOBSIDIAN_HAS_WEBENGINE
     usingWeb = (m_webEditor != nullptr);
 #endif
+    if (m_propsContainer) {
+        m_propsContainer->setVisible(!usingWeb || m_mode == Mode::Split);
+    }
     if (m_mode == Mode::Split || (showPreview && !usingWeb)) {
         const QString current = m_editor->toPlainText();
         const bool needPreviewRefresh = (current != m_lastRenderedRaw)
@@ -2873,6 +2888,11 @@ void NoteTab::loadPropertyTypes(const QString& vaultRoot)
     for (auto it = typesObj.constBegin(); it != typesObj.constEnd(); ++it) {
         m_propertyTypes.insert(it.key(), it.value().toString());
     }
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+    if (m_webEditor) {
+        m_webEditor->setPropertyTypes(typesObj);
+    }
+#endif
 }
 
 void NoteTab::refreshPropertiesPanel()

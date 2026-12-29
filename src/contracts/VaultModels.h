@@ -210,6 +210,13 @@ struct AiMessage {
     QString content;
 };
 
+struct AiSessionMeta {
+    QString id;
+    QString title;
+    qint64 updatedAtMs = 0;
+    bool archived = false;
+};
+
 enum class AiActionType {
     CreateNote,
     ReplaceNote,
@@ -238,6 +245,7 @@ void registerContractMetaTypes();
 } // namespace miniobsidian
 
 Q_DECLARE_METATYPE(miniobsidian::AiFileAction)
+Q_DECLARE_METATYPE(miniobsidian::AiSessionMeta)
 Q_DECLARE_METATYPE(miniobsidian::AiToolEvent)
 Q_DECLARE_METATYPE(miniobsidian::BaseTableResult)
 Q_DECLARE_METATYPE(miniobsidian::GraphColorGroup)

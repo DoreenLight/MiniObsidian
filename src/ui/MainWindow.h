@@ -6,6 +6,7 @@
 #include "ui/Theme.h"
 
 #include <QDate>
+#include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QMainWindow>
@@ -42,6 +43,8 @@ class QVBoxLayout;
 
 namespace miniobsidian {
 
+class AiContextRing;
+class AiSessionsPanel;
 class BaseViewWidget;
 class GraphView;
 class JournalCalendarWidget;
@@ -97,6 +100,8 @@ public slots:
     void appendAiToolEvent(const miniobsidian::AiToolEvent& event);
     void setAiConversationList(const QVector<QPair<QString, QString>>& sessions,
                                const QString& activeSessionId);
+    void setAiSessionList(const QVector<miniobsidian::AiSessionMeta>& sessions,
+                          const QString& activeSessionId);
     void loadAiConversationMessages(const QVector<miniobsidian::AiMessage>& messages);
     void prepareAiResend(const QString& prompt);
     void setAiUndoDepth(int count);
@@ -152,6 +157,7 @@ signals:
     void aiNewConversationRequested();
     void aiSelectConversationRequested(const QString& sessionId);
     void aiRenameConversationRequested(const QString& sessionId, const QString& newTitle);
+    void aiToggleArchiveConversationRequested(const QString& sessionId);
     void aiDeleteConversationRequested(const QString& sessionId);
     void aiExportConversationRequested();
     void aiRegenerateRequested();
@@ -314,6 +320,7 @@ private:
     void closeAiPopup();
     void resizeAiBubbles();
     void scrollAiToBottom();
+    void updateAiContextRing();
 
     // v2.0 helpers.
     void refreshSearchTagChip();
@@ -376,8 +383,12 @@ private:
     QScrollArea* m_aiScroll = nullptr;
     QWidget* m_aiChatBody = nullptr;
     QVBoxLayout* m_aiChatLayout = nullptr;
+    QSplitter* m_aiBodySplitter = nullptr;
+    AiSessionsPanel* m_aiSessionsPanel = nullptr;
+    QToolButton* m_aiSessionsToggleBtn = nullptr;
+    AiContextRing* m_aiContextRing = nullptr;
     QComboBox* m_aiModeCombo = nullptr;
-    QCheckBox* m_aiAutoApplyBox = nullptr;
+    QComboBox* m_aiApprovalCombo = nullptr;
     QCheckBox* m_aiLinkedBox = nullptr;
     QToolButton* m_aiGearButton = nullptr;
     QToolButton* m_aiUndoButton = nullptr;
@@ -403,11 +414,15 @@ private:
     QVector<QToolButton*> m_aiChips;
     QVector<QFrame*> m_aiAssistantBubbles;
     QVector<QPair<QString, QString>> m_aiSessions;
+    QVector<AiSessionMeta> m_aiSessionMetas;
+    QVector<AiMessage> m_aiLoadedMessages;
     QString m_aiActiveSessionId;
     QStringList m_aiExtraRelPaths;
     QStringList m_aiPopupValues;
     bool m_aiPopupSlashMode = false;
     int m_aiUndoDepth = 0;
+    QElapsedTimer m_aiStreamTimer;
+    int m_aiStreamChars = 0;
     QTimer* m_aiRenderTimer = nullptr;
     QTimer* m_searchDebounce = nullptr;
     QToolButton* m_themeButton = nullptr;

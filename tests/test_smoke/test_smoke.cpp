@@ -5,6 +5,7 @@
 #include "contracts/IAiBackend.h"
 #include "core/DefaultKnowledgeEngine.h"
 #include "data/SqliteNoteRepository.h"
+#include "ui/AiSessionsPanel.h"
 #include "ui/BaseViewWidget.h"
 #include "ui/GraphView.h"
 #include "ui/HotkeyManager.h"
@@ -16,8 +17,10 @@
 #include "ui/ThemeManager.h"
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QDate>
+#include <QDateTime>
 #include <QDir>
 #include <QEvent>
 #include <QFile>
@@ -32,6 +35,7 @@
 #include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QPlainTextEdit>
 #include <QRegularExpression>
 #include <QSettings>
@@ -2867,6 +2871,159 @@ private slots:
         QCoreApplication::processEvents();
         QCOMPARE(window.activeNoteRelPath(), QStringLiteral("日记/2026-12-19.md"));
         QCOMPARE(cal->selectedDate(), QDate(2026, 12, 19));
+    }
+
+    void testPhaseCClaudianProPanel()
+    {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString vault = tempDir.path();
+        {
+            QFile f(vault + QStringLiteral("/欢迎.md"));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("# 欢迎\n\n测试内容\n");
+        }
+
+        const QByteArray prevEnv = qgetenv("MINIOBSIDIAN_FORCE_SESSION_STORE");
+        qputenv("MINIOBSIDIAN_FORCE_SESSION_STORE", "1");
+
+        auto repo = std::make_unique<miniobsidian::SqliteNoteRepository>();
+        auto engine = std::make_unique<miniobsidian::DefaultKnowledgeEngine>();
+        miniobsidian::MainWindow window;
+        miniobsidian::AppController controller(std::move(repo), std::move(engine), &window);
+
+        emit window.openVaultRequested(vault);
+        QCoreApplication::processEvents();
+
+        auto* rail = window.findChild<miniobsidian::AiSessionsPanel*>(QStringLiteral("AiSessionsRail"));
+        auto* list = window.findChild<QListWidget*>(QStringLiteral("AiSessionList"));
+        auto* ring = window.findChild<miniobsidian::AiContextRing*>(QStringLiteral("AiContextRing"));
+        auto* approval = window.findChild<QComboBox*>(QStringLiteral("AiApprovalCombo"));
+        QVERIFY(rail != nullptr);
+        QVERIFY(list != nullptr);
+        QVERIFY(ring != nullptr);
+        QVERIFY(approval != nullptr);
+
+        const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+        QVector<miniobsidian::AiSessionMeta> metas = {
+            {QStringLiteral("s1"), QStringLiteral("今天会话"), nowMs, false},
+            {QStringLiteral("s2"), QStringLiteral("五天前会话"), nowMs - 5LL * 86400LL * 1000LL, false},
+            {QStringLiteral("s3"), QStringLiteral("更早会话"), nowMs - 45LL * 86400LL * 1000LL, false},
+            {QStringLiteral("s4"), QStringLiteral("已归档会话"), nowMs - 2LL * 86400LL * 1000LL, true},
+        };
+        window.setAiSessionList(metas, QStringLiteral("s1"));
+        QCoreApplication::processEvents();
+
+        QStringList labels;
+        for (int i = 0; i < list->count(); ++i) {
+            labels.push_back(list->item(i)->text());
+        }
+        QVERIFY(labels.contains(QStringLiteral("Today")));
+        QVERIFY(labels.contains(QStringLiteral("Past 2 weeks")));
+        QVERIFY(labels.contains(QStringLiteral("Older")));
+        QVERIFY(labels.contains(QStringLiteral("今天会话")));
+        QVERIFY(!labels.contains(QStringLiteral("已归档会话")));
+
+        // Toggle Search filter
+        auto* searchEdit = rail->findChild<QLineEdit*>(QStringLiteral("AiSessionSearchInput"));
+        QVERIFY(searchEdit != nullptr);
+        searchEdit->setText(QStringLiteral("五天前"));
+        QCoreApplication::processEvents();
+        QStringList filtered;
+        for (int i = 0; i < list->count(); ++i) {
+            filtered.push_back(list->item(i)->text());
+        }
+        QVERIFY(filtered.contains(QStringLiteral("五天前会话")));
+        QVERIFY(!filtered.contains(QStringLiteral("今天会话")));
+        searchEdit->clear();
+
+        // Toggle Archive view
+        const auto railBtns = rail->findChildren<QToolButton*>(QStringLiteral("AiRailActionBtn"));
+        QToolButton* archiveBtn = nullptr;
+        for (QToolButton* btn : railBtns) {
+            if (btn->text().contains(QStringLiteral("Archive"))) {
+                archiveBtn = btn;
+                break;
+            }
+        }
+        QVERIFY(archiveBtn != nullptr);
+        archiveBtn->click();
+        QCoreApplication::processEvents();
+        QVERIFY(rail->showingArchived());
+        QStringList archLabels;
+        for (int i = 0; i < list->count(); ++i) {
+            archLabels.push_back(list->item(i)->text());
+        }
+        QVERIFY(archLabels.contains(QStringLiteral("Archived")));
+        QVERIFY(archLabels.contains(QStringLiteral("已归档会话")));
+        QVERIFY(!archLabels.contains(QStringLiteral("今天会话")));
+
+        // Approval combo updates AiConfig::autoApply deterministically regardless of saved user config
+        QSignalSpy cfgSpy(&window, &miniobsidian::MainWindow::aiConfigChanged);
+        const int nextIndex = (approval->currentIndex() == 0) ? 1 : 0;
+        const bool expectedAutoApply = (nextIndex == 1);
+        approval->setCurrentIndex(nextIndex);
+        QCoreApplication::processEvents();
+        QCOMPARE(cfgSpy.count(), 1);
+        const auto cfgArg = cfgSpy.at(0).at(0).value<miniobsidian::AiConfig>();
+        QCOMPARE(cfgArg.autoApply, expectedAutoApply);
+
+        // Archive toggle round-trips via AppController and persists to claudian_sessions.json
+        class StubReply final : public miniobsidian::IAiBackend {
+        public:
+            miniobsidian::AiBackendType backendType() const override { return miniobsidian::AiBackendType::HttpApi; }
+            void sendRequest(const miniobsidian::AiRequest&, const miniobsidian::AiConfig&) override {
+                emit chunkReceived(QStringLiteral("回复内容"));
+                emit statusChanged(QStringLiteral("完成"));
+                emit finished(QStringLiteral("回复内容"));
+            }
+            void cancel() override {}
+        };
+        controller.setAiBackend(std::make_unique<StubReply>());
+        emit window.aiNewConversationRequested();
+        QCoreApplication::processEvents();
+        emit window.aiSendRequested(QStringLiteral("归档测试"), false);
+        QCoreApplication::processEvents();
+
+        QString activeId;
+        for (int i = 0; i < list->count(); ++i) {
+            const QString id = list->item(i)->data(Qt::UserRole).toString();
+            if (!id.isEmpty()) {
+                activeId = id;
+                break;
+            }
+        }
+        // Switch back from Archive view to find active session id
+        archiveBtn->click();
+        QCoreApplication::processEvents();
+        for (int i = 0; i < list->count(); ++i) {
+            const QString id = list->item(i)->data(Qt::UserRole).toString();
+            if (!id.isEmpty() && list->item(i)->text() == QStringLiteral("归档测试")) {
+                activeId = id;
+                break;
+            }
+        }
+        QVERIFY(!activeId.isEmpty());
+        emit window.aiToggleArchiveConversationRequested(activeId);
+        QCoreApplication::processEvents();
+
+        QFile sf(vault + QStringLiteral("/.miniobsidian/claudian_sessions.json"));
+        QVERIFY(sf.open(QIODevice::ReadOnly));
+        const QJsonDocument sdoc = QJsonDocument::fromJson(sf.readAll());
+        const QJsonArray sarr = sdoc.object().value(QStringLiteral("sessions")).toArray();
+        bool foundArchived = false;
+        for (const QJsonValue& v : sarr) {
+            if (v.toObject().value(QStringLiteral("id")).toString() == activeId) {
+                foundArchived = v.toObject().value(QStringLiteral("archived")).toBool(false);
+            }
+        }
+        QVERIFY(foundArchived);
+
+        if (prevEnv.isEmpty()) {
+            qunsetenv("MINIOBSIDIAN_FORCE_SESSION_STORE");
+        } else {
+            qputenv("MINIOBSIDIAN_FORCE_SESSION_STORE", prevEnv);
+        }
     }
 };
 

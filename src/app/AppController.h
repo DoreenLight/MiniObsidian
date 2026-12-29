@@ -130,6 +130,7 @@ private slots:
     void onAiNewConversationRequested();
     void onAiSelectConversationRequested(const QString& sessionId);
     void onAiRenameConversationRequested(const QString& sessionId, const QString& newTitle);
+    void onAiToggleArchiveConversationRequested(const QString& sessionId);
     void onAiDeleteConversationRequested(const QString& sessionId);
     void onAiExportConversationRequested();
     void onAiRegenerateRequested();
@@ -150,6 +151,8 @@ private:
     struct AiConversation {
         QString id;
         QString title;
+        qint64 updatedAtMs = 0;
+        bool archived = false;
         QVector<AiMessage> messages;
     };
 

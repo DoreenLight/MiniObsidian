@@ -1,6 +1,8 @@
 set(MINIOBSIDIAN_UI_SOURCES
     MainWindow.h
     MainWindow.cpp
+    AiSessionsPanel.h
+    AiSessionsPanel.cpp
     WorkspaceArea.h
     WorkspaceArea.cpp
     HotkeyManager.h

@@ -1,5 +1,6 @@
 #include "ui/MainWindow.h"
 
+#include "ui/AiSessionsPanel.h"
 #include "ui/BaseViewWidget.h"
 #include "ui/FuzzyMatch.h"
 #include "ui/GraphView.h"
@@ -156,7 +157,7 @@ private:
     MoveFolderFn m_onMoveFolder;
 };
 
-const char* kStyleTemplate = R"(
+const char* kStyleTemplatePart1 = R"(
 QMainWindow, QWidget {
     background-color: @editor@;
     color: @text@;
@@ -365,7 +366,7 @@ QToolButton#StatusBacklinksButton:hover {
     color: @text@;
 }
 #AiTopBar { background: transparent; }
-QComboBox#AiModeCombo {
+QComboBox#AiModeCombo, QComboBox#AiApprovalCombo {
     background-color: @surface@;
     border: 1px solid @border@;
     border-radius: 5px;
@@ -373,14 +374,51 @@ QComboBox#AiModeCombo {
     color: @text@;
     font-size: 11px;
 }
-QComboBox#AiModeCombo::drop-down { width: 0px; border: none; }
-QComboBox#AiModeCombo QAbstractItemView {
+QComboBox#AiModeCombo::drop-down, QComboBox#AiApprovalCombo::drop-down { width: 0px; border: none; }
+QComboBox#AiModeCombo QAbstractItemView, QComboBox#AiApprovalCombo QAbstractItemView {
     background-color: @menuBg@;
     border: 1px solid @border@;
     color: @text@;
     selection-background-color: @hover@;
     outline: 0;
 }
+)";
+
+const char* kStyleTemplatePart2 = R"(
+#AiSessionsRail {
+    background-color: @panel@;
+    border-left: 1px solid @border@;
+}
+QToolButton#AiRailActionBtn {
+    background: transparent;
+    border: none;
+    border-radius: 5px;
+    color: @text@;
+    font-size: 11.5px;
+    padding: 2px 6px;
+    text-align: left;
+}
+QToolButton#AiRailActionBtn:hover { background-color: @hover@; }
+QToolButton#AiRailActionBtn:checked { background-color: @selected@; color: @title@; }
+QLineEdit#AiSessionSearchInput {
+    background-color: @editor@;
+    border: 1px solid @border@;
+    border-radius: 5px;
+    padding: 2px 6px;
+    color: @text@;
+    font-size: 11px;
+}
+QLabel#AiSessionGroupLabel {
+    color: @muted@;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.8px;
+}
+QListWidget#AiSessionList { background: transparent; border: none; outline: 0; font-size: 11.5px; }
+QListWidget#AiSessionList::item { padding: 3px 5px; border-radius: 4px; color: @text@; }
+QListWidget#AiSessionList::item:hover { background-color: @hover@; }
+QListWidget#AiSessionList::item:selected { background-color: @selected@; color: @title@; }
+QLabel#AiMetricLabel { color: @muted@; font-size: 10.5px; padding-right: 2px; }
 QCheckBox#AiToggle { color: @muted@; font-size: 11px; spacing: 5px; }
 QCheckBox#AiToggle::indicator {
     width: 13px;
@@ -1090,7 +1128,7 @@ void MainWindow::setupUi()
     m_mainSplitter->setStretchFactor(0, 0);
     m_mainSplitter->setStretchFactor(1, 1);
     m_mainSplitter->setStretchFactor(2, 0);
-    m_mainSplitter->setSizes({235, 845, 320});
+    m_mainSplitter->setSizes({230, 810, 360});
 
     rootLayout->addWidget(m_mainSplitter, 1);
     setCentralWidget(root);
@@ -2147,17 +2185,27 @@ QWidget* MainWindow::createRightPanel()
 QWidget* MainWindow::createAiPage()
 {
     auto* page = new QWidget(m_rightBottomStack);
-    auto* layout = new QVBoxLayout(page);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(6);
+    auto* outerLayout = new QVBoxLayout(page);
+    outerLayout->setContentsMargins(0, 0, 0, 0);
+    outerLayout->setSpacing(0);
 
-    // Top bar: New Chat, History picker, Undo (depth), Settings.
-    auto* topBar = new QWidget(page);
+    m_aiBodySplitter = new QSplitter(Qt::Horizontal, page);
+    m_aiBodySplitter->setObjectName(QStringLiteral("AiBodySplitter"));
+    m_aiBodySplitter->setHandleWidth(1);
+    m_aiBodySplitter->setChildrenCollapsible(false);
+
+    auto* chatPane = new QWidget(m_aiBodySplitter);
+    auto* layout = new QVBoxLayout(chatPane);
+    layout->setContentsMargins(0, 0, 4, 0);
+    layout->setSpacing(5);
+
+    // Top bar: New Chat, History picker, Mode (API/CLI), Undo, Settings, Sessions rail toggle.
+    auto* topBar = new QWidget(chatPane);
     topBar->setObjectName(QStringLiteral("AiTopBar"));
-    topBar->setFixedHeight(30);
+    topBar->setFixedHeight(28);
     auto* topLayout = new QHBoxLayout(topBar);
     topLayout->setContentsMargins(0, 0, 0, 0);
-    topLayout->setSpacing(4);
+    topLayout->setSpacing(3);
 
     m_aiNewChatButton = new QToolButton(topBar);
     m_aiNewChatButton->setObjectName(QStringLiteral("AiTinyAction"));
@@ -2228,7 +2276,7 @@ QWidget* MainWindow::createAiPage()
     m_aiModeCombo->addItem(QStringLiteral("API"));
     m_aiModeCombo->addItem(QStringLiteral("CLI"));
     m_aiModeCombo->setFixedHeight(21);
-    m_aiModeCombo->setMinimumWidth(52);
+    m_aiModeCombo->setMinimumWidth(48);
     m_aiModeCombo->setToolTip(QStringLiteral("在 HTTP API 与本地 CLI 之间切换"));
     connect(m_aiModeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, [this](int index) {
@@ -2244,7 +2292,7 @@ QWidget* MainWindow::createAiPage()
 
     m_aiUndoButton = new QToolButton(topBar);
     m_aiUndoButton->setObjectName(QStringLiteral("IconButton"));
-    m_aiUndoButton->setIconSize(QSize(15, 15));
+    m_aiUndoButton->setIconSize(QSize(14, 14));
     m_aiUndoButton->setFixedSize(22, 22);
     m_aiUndoButton->setToolTip(QStringLiteral("撤销上次 AI 修改"));
     connect(m_aiUndoButton, &QToolButton::clicked, this, [this]() {
@@ -2253,10 +2301,23 @@ QWidget* MainWindow::createAiPage()
 
     m_aiGearButton = new QToolButton(topBar);
     m_aiGearButton->setObjectName(QStringLiteral("IconButton"));
-    m_aiGearButton->setIconSize(QSize(15, 15));
+    m_aiGearButton->setIconSize(QSize(14, 14));
     m_aiGearButton->setFixedSize(22, 22);
     m_aiGearButton->setToolTip(QStringLiteral("Claudian 设置与连接测试"));
     connect(m_aiGearButton, &QToolButton::clicked, this, &MainWindow::openAiSettings);
+
+    m_aiSessionsToggleBtn = new QToolButton(topBar);
+    m_aiSessionsToggleBtn->setObjectName(QStringLiteral("IconButton"));
+    m_aiSessionsToggleBtn->setIconSize(QSize(14, 14));
+    m_aiSessionsToggleBtn->setFixedSize(22, 22);
+    m_aiSessionsToggleBtn->setCheckable(true);
+    m_aiSessionsToggleBtn->setChecked(true);
+    m_aiSessionsToggleBtn->setToolTip(QStringLiteral("显示/隐藏 SESSIONS 会话侧栏"));
+    connect(m_aiSessionsToggleBtn, &QToolButton::toggled, this, [this](bool visible) {
+        if (m_aiSessionsPanel) {
+            m_aiSessionsPanel->setVisible(visible);
+        }
+    });
 
     topLayout->addWidget(m_aiNewChatButton);
     topLayout->addWidget(m_aiHistoryButton);
@@ -2264,10 +2325,11 @@ QWidget* MainWindow::createAiPage()
     topLayout->addWidget(m_aiModeCombo);
     topLayout->addWidget(m_aiUndoButton);
     topLayout->addWidget(m_aiGearButton);
+    topLayout->addWidget(m_aiSessionsToggleBtn);
     layout->addWidget(topBar);
 
     // Chat stream
-    m_aiScroll = new QScrollArea(page);
+    m_aiScroll = new QScrollArea(chatPane);
     m_aiScroll->setObjectName(QStringLiteral("AiScroll"));
     m_aiScroll->setWidgetResizable(true);
     m_aiScroll->setFrameShape(QFrame::NoFrame);
@@ -2286,7 +2348,7 @@ QWidget* MainWindow::createAiPage()
     auto* statusAndChips = new QHBoxLayout();
     statusAndChips->setContentsMargins(2, 0, 2, 0);
     statusAndChips->setSpacing(4);
-    m_aiStatusLabel = new QLabel(QStringLiteral("就绪"), page);
+    m_aiStatusLabel = new QLabel(QStringLiteral("就绪"), chatPane);
     m_aiStatusLabel->setObjectName(QStringLiteral("AiStatus"));
     m_aiStatusLabel->setMinimumWidth(0);
     statusAndChips->addWidget(m_aiStatusLabel, 1);
@@ -2297,7 +2359,7 @@ QWidget* MainWindow::createAiPage()
         {QStringLiteral("润色"), QStringLiteral("润色优化当前笔记的表达与结构")},
     };
     for (const auto& chip : chipDefs) {
-        auto* button = new QToolButton(page);
+        auto* button = new QToolButton(chatPane);
         button->setObjectName(QStringLiteral("AiChip"));
         button->setText(chip.first);
         button->setToolTip(chip.second);
@@ -2315,31 +2377,25 @@ QWidget* MainWindow::createAiPage()
     }
     layout->addLayout(statusAndChips);
 
-    // Unified Obsidian-style composer frame (context pills + input + model/send footer)
-    m_aiComposerFrame = new QFrame(page);
+    // Unified Codex/Obsidian-style composer frame (input + model/context-ring/approval/send)
+    m_aiComposerFrame = new QFrame(chatPane);
     m_aiComposerFrame->setObjectName(QStringLiteral("AiComposerFrame"));
     auto* compLayout = new QVBoxLayout(m_aiComposerFrame);
     compLayout->setContentsMargins(8, 6, 8, 6);
     compLayout->setSpacing(5);
 
-    m_aiContextBar = new QWidget(m_aiComposerFrame);
-    auto* ctxLayout = new QHBoxLayout(m_aiContextBar);
-    ctxLayout->setContentsMargins(0, 0, 0, 0);
-    ctxLayout->setSpacing(4);
-    compLayout->addWidget(m_aiContextBar);
-
     m_aiInput = new QTextEdit(m_aiComposerFrame);
     m_aiInput->setObjectName(QStringLiteral("AiInput"));
-    m_aiInput->setPlaceholderText(QStringLiteral("提问、@引用笔记、/使用指令…（Enter 发送）"));
+    m_aiInput->setPlaceholderText(QStringLiteral("请求修改、@提及文件、运行 /命令"));
     m_aiInput->setFrameShape(QFrame::NoFrame);
-    m_aiInput->setFixedHeight(60);
+    m_aiInput->setFixedHeight(56);
     m_aiInput->installEventFilter(this);
     connect(m_aiInput, &QTextEdit::textChanged, this, &MainWindow::maybeShowAiInputPopup);
     compLayout->addWidget(m_aiInput);
 
     auto* sendRow = new QHBoxLayout();
     sendRow->setContentsMargins(0, 0, 0, 0);
-    sendRow->setSpacing(6);
+    sendRow->setSpacing(5);
 
     m_aiModelBadge = new QToolButton(m_aiComposerFrame);
     m_aiModelBadge->setObjectName(QStringLiteral("AiModelBadge"));
@@ -2348,7 +2404,49 @@ QWidget* MainWindow::createAiPage()
     m_aiModelBadge->setToolTip(QStringLiteral("点击配置模型或切换预设"));
     connect(m_aiModelBadge, &QToolButton::clicked, this, &MainWindow::openAiSettings);
 
-    m_aiLinkedBox = new QCheckBox(QStringLiteral("含关联"), m_aiComposerFrame);
+    m_aiContextRing = new AiContextRing(m_aiComposerFrame);
+
+    m_aiApprovalCombo = new QComboBox(m_aiComposerFrame);
+    m_aiApprovalCombo->setObjectName(QStringLiteral("AiApprovalCombo"));
+    m_aiApprovalCombo->addItem(QStringLiteral("审阅卡片"));
+    m_aiApprovalCombo->addItem(QStringLiteral("代我审批"));
+    m_aiApprovalCombo->setFixedHeight(21);
+    m_aiApprovalCombo->setToolTip(QStringLiteral("审阅卡片需确认后写盘；代我审批直接写入磁盘"));
+    connect(m_aiApprovalCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, [this](int index) {
+                const bool autoApply = (index == 1);
+                if (m_aiConfig.autoApply == autoApply) {
+                    return;
+                }
+                m_aiConfig.autoApply = autoApply;
+                emit aiConfigChanged(m_aiConfig);
+            });
+
+    m_aiSendButton = new QToolButton(m_aiComposerFrame);
+    m_aiSendButton->setObjectName(QStringLiteral("AiSendButton"));
+    m_aiSendButton->setIconSize(QSize(15, 15));
+    m_aiSendButton->setFixedSize(26, 22);
+    m_aiSendButton->setCursor(Qt::PointingHandCursor);
+    connect(m_aiSendButton, &QToolButton::clicked, this, &MainWindow::sendAiInput);
+
+    sendRow->addWidget(m_aiModelBadge);
+    sendRow->addWidget(m_aiContextRing);
+    sendRow->addStretch();
+    sendRow->addWidget(m_aiApprovalCombo);
+    sendRow->addWidget(m_aiSendButton);
+    compLayout->addLayout(sendRow);
+    layout->addWidget(m_aiComposerFrame);
+
+    // Bottom document context bar (active note pill + @mentions + linked toggle)
+    auto* docBar = new QHBoxLayout();
+    docBar->setContentsMargins(2, 0, 2, 0);
+    docBar->setSpacing(4);
+    m_aiContextBar = new QWidget(chatPane);
+    auto* ctxLayout = new QHBoxLayout(m_aiContextBar);
+    ctxLayout->setContentsMargins(0, 0, 0, 0);
+    ctxLayout->setSpacing(4);
+
+    m_aiLinkedBox = new QCheckBox(QStringLiteral("含关联"), chatPane);
     m_aiLinkedBox->setObjectName(QStringLiteral("AiToggle"));
     m_aiLinkedBox->setChecked(true);
     m_aiLinkedBox->setToolTip(QStringLiteral("附带当前笔记的出链与反链上下文"));
@@ -2356,31 +2454,37 @@ QWidget* MainWindow::createAiPage()
         rebuildAiContextPills();
     });
 
-    m_aiAutoApplyBox = new QCheckBox(QStringLiteral("自动"), m_aiComposerFrame);
-    m_aiAutoApplyBox->setObjectName(QStringLiteral("AiToggle"));
-    m_aiAutoApplyBox->setToolTip(QStringLiteral("开启后修改卡片直接写入磁盘"));
-    connect(m_aiAutoApplyBox, &QCheckBox::toggled, this, [this](bool checked) {
-        if (m_aiConfig.autoApply == checked) {
-            return;
-        }
-        m_aiConfig.autoApply = checked;
-        emit aiConfigChanged(m_aiConfig);
+    docBar->addWidget(m_aiContextBar, 1);
+    docBar->addWidget(m_aiLinkedBox);
+    layout->addLayout(docBar);
+
+    // Right SESSIONS sidebar
+    m_aiSessionsPanel = new AiSessionsPanel(m_aiBodySplitter);
+    connect(m_aiSessionsPanel, &AiSessionsPanel::newSessionRequested, this, [this]() {
+        m_aiExtraRelPaths.clear();
+        rebuildAiContextPills();
+        emit aiNewConversationRequested();
     });
+    connect(m_aiSessionsPanel, &AiSessionsPanel::sessionSelected, this, [this](const QString& id) {
+        m_aiExtraRelPaths.clear();
+        rebuildAiContextPills();
+        emit aiSelectConversationRequested(id);
+    });
+    connect(m_aiSessionsPanel, &AiSessionsPanel::renameSessionRequested,
+            this, &MainWindow::aiRenameConversationRequested);
+    connect(m_aiSessionsPanel, &AiSessionsPanel::toggleArchiveSessionRequested,
+            this, &MainWindow::aiToggleArchiveConversationRequested);
+    connect(m_aiSessionsPanel, &AiSessionsPanel::deleteSessionRequested,
+            this, &MainWindow::aiDeleteConversationRequested);
+    connect(m_aiSessionsPanel, &AiSessionsPanel::exportSessionRequested,
+            this, &MainWindow::aiExportConversationRequested);
 
-    m_aiSendButton = new QToolButton(m_aiComposerFrame);
-    m_aiSendButton->setObjectName(QStringLiteral("AiSendButton"));
-    m_aiSendButton->setIconSize(QSize(15, 15));
-    m_aiSendButton->setFixedSize(28, 22);
-    m_aiSendButton->setCursor(Qt::PointingHandCursor);
-    connect(m_aiSendButton, &QToolButton::clicked, this, &MainWindow::sendAiInput);
-
-    sendRow->addWidget(m_aiModelBadge);
-    sendRow->addStretch();
-    sendRow->addWidget(m_aiLinkedBox);
-    sendRow->addWidget(m_aiAutoApplyBox);
-    sendRow->addWidget(m_aiSendButton);
-    compLayout->addLayout(sendRow);
-    layout->addWidget(m_aiComposerFrame);
+    m_aiBodySplitter->addWidget(chatPane);
+    m_aiBodySplitter->addWidget(m_aiSessionsPanel);
+    m_aiBodySplitter->setStretchFactor(0, 3);
+    m_aiBodySplitter->setStretchFactor(1, 2);
+    m_aiBodySplitter->setSizes({215, 145});
+    outerLayout->addWidget(m_aiBodySplitter, 1);
 
     // Floating @mention / /slash popup
     m_aiPopupCard = new QFrame(this, Qt::ToolTip | Qt::FramelessWindowHint);
@@ -2628,6 +2732,14 @@ void MainWindow::restoreWindowLayout()
     const int rBot = settings.value(QStringLiteral("rightBottomPage"), 1).toInt();
     selectRightTopPage(rTop);
     selectRightBottomPage(rBot);
+    const bool railOpen = settings.value(QStringLiteral("aiSessionsRailVisible"), true).toBool();
+    if (m_aiSessionsPanel) {
+        m_aiSessionsPanel->setVisible(railOpen);
+    }
+    if (m_aiSessionsToggleBtn) {
+        const QSignalBlocker blocker(m_aiSessionsToggleBtn);
+        m_aiSessionsToggleBtn->setChecked(railOpen);
+    }
     const QStringList pinned = settings.value(QStringLiteral("pinnedTabs")).toStringList();
     m_pinnedTabs = QSet<QString>(pinned.cbegin(), pinned.cend());
     const double savedZoom = settings.value(QStringLiteral("editorZoom"), 1.0).toDouble();
@@ -2658,6 +2770,9 @@ void MainWindow::saveWindowLayout() const
     }
     if (m_rightBottomStack) {
         settings.setValue(QStringLiteral("rightBottomPage"), m_rightBottomStack->currentIndex());
+    }
+    if (m_aiSessionsPanel) {
+        settings.setValue(QStringLiteral("aiSessionsRailVisible"), !m_aiSessionsPanel->isHidden());
     }
     settings.setValue(QStringLiteral("pinnedTabs"), QStringList(m_pinnedTabs.cbegin(), m_pinnedTabs.cend()));
     settings.setValue(QStringLiteral("editorZoom"), m_editorZoom);
@@ -2714,7 +2829,8 @@ void MainWindow::applyTheme()
     const QColor aiBadgeBg = badgeBg;
     const QColor aiBadgeText = badgeText;
 
-    QString style = QString::fromUtf8(kStyleTemplate);
+    QString style = QString::fromUtf8(kStyleTemplatePart1)
+        + QString::fromUtf8(kStyleTemplatePart2);
     const QVector<QPair<QString, QColor>> tokens = {
         {QStringLiteral("@ribbon@"), colors.ribbonBg},
         {QStringLiteral("@panel@"), colors.panelBg},
@@ -2798,6 +2914,12 @@ void MainWindow::applyTheme()
     }
     if (m_journalCalendar) {
         m_journalCalendar->setTheme(m_colors);
+    }
+    if (m_aiSessionsPanel) {
+        m_aiSessionsPanel->setTheme(m_colors);
+    }
+    if (m_aiContextRing) {
+        m_aiContextRing->setTheme(m_colors);
     }
     for (QFrame* bubble : m_aiAssistantBubbles) {
         if (bubble) {
@@ -5925,9 +6047,9 @@ void MainWindow::applyAiConfigToWidgets()
         m_aiModeCombo->setCurrentIndex(
             m_aiConfig.backendType == AiBackendType::LocalCli ? 1 : 0);
     }
-    if (m_aiAutoApplyBox) {
-        const QSignalBlocker blocker(m_aiAutoApplyBox);
-        m_aiAutoApplyBox->setChecked(m_aiConfig.autoApply);
+    if (m_aiApprovalCombo) {
+        const QSignalBlocker blocker(m_aiApprovalCombo);
+        m_aiApprovalCombo->setCurrentIndex(m_aiConfig.autoApply ? 1 : 0);
     }
     if (m_aiModelBadge) {
         QString label;
@@ -5957,6 +6079,9 @@ void MainWindow::refreshAiIcons()
     }
     if (m_aiUndoButton) {
         m_aiUndoButton->setIcon(makeIcon(UiIcon::Undo, iconColor));
+    }
+    if (m_aiSessionsToggleBtn) {
+        m_aiSessionsToggleBtn->setIcon(makeIcon(UiIcon::SidebarRight, iconColor));
     }
     if (m_aiSendButton) {
         m_aiSendButton->setToolTip(m_aiBusy ? QStringLiteral("停止生成")
@@ -6317,10 +6442,15 @@ QFrame* MainWindow::ensureAiStreamBubbleWidget()
         }
     });
 
+    auto* metricLabel = new QLabel(bubble);
+    metricLabel->setObjectName(QStringLiteral("AiMetricLabel"));
+    metricLabel->hide();
+
     actionBar->addWidget(copyBtn);
     actionBar->addWidget(insertBtn);
     actionBar->addWidget(regenBtn);
     actionBar->addStretch();
+    actionBar->addWidget(metricLabel);
 
     bubbleLayout->addWidget(thinkToggle);
     bubbleLayout->addWidget(thinkBody);
@@ -6340,6 +6470,7 @@ QFrame* MainWindow::ensureAiStreamBubbleWidget()
     bubble->setProperty("thinkBody", QVariant::fromValue(static_cast<QObject*>(thinkBody)));
     bubble->setProperty("toolsContainer", QVariant::fromValue(static_cast<QObject*>(toolsContainer)));
     bubble->setProperty("browser", QVariant::fromValue(static_cast<QObject*>(browser)));
+    bubble->setProperty("metricLabel", QVariant::fromValue(static_cast<QObject*>(metricLabel)));
 
     m_aiChatLayout->insertWidget(m_aiChatLayout->count() - 1, bubble);
     m_aiAssistantBubbles.push_back(bubble);
@@ -6368,6 +6499,8 @@ void MainWindow::renderAiAssistantBubbleContent(QFrame* bubble)
     html.replace(QStringLiteral("font-size:19px"), QStringLiteral("font-size:14px"));
     html.replace(QStringLiteral("line-height: 172%"), QStringLiteral("line-height: 158%"));
     html.replace(QStringLiteral("line-height:172%"), QStringLiteral("line-height:158%"));
+    html.replace(QStringLiteral("padding:8px 10px"), QStringLiteral("padding:4px 7px"));
+    html.replace(QStringLiteral("padding:7px 9px"), QStringLiteral("padding:4px 7px"));
     browser->setHtml(html);
 
     const int availW = m_aiScroll && m_aiScroll->viewport()
@@ -6428,12 +6561,16 @@ void MainWindow::sendAiInput()
 
     closeAiPopup();
     appendUserBubble(prompt);
+    m_aiLoadedMessages.push_back(AiMessage{QStringLiteral("user"), prompt});
     m_aiInput->clear();
     m_aiStreamBubble = nullptr;
     m_aiStreamText.clear();
     m_aiStreamThinking.clear();
+    m_aiStreamChars = 0;
+    m_aiStreamTimer.start();
     m_aiStatusLabel->setText(QStringLiteral("正在思考…"));
     setAiBusy(true);
+    updateAiContextRing();
 
     const bool includeLinked = m_aiLinkedBox && m_aiLinkedBox->isChecked();
     if (!m_aiExtraRelPaths.isEmpty()) {
@@ -6699,6 +6836,8 @@ void MainWindow::prepareAiResend(const QString& prompt)
     m_aiStreamBubble = nullptr;
     m_aiStreamText.clear();
     m_aiStreamThinking.clear();
+    m_aiStreamChars = 0;
+    m_aiStreamTimer.start();
     if (m_aiStatusLabel) {
         m_aiStatusLabel->setText(QStringLiteral("正在重新生成…"));
     }
@@ -6716,12 +6855,14 @@ void MainWindow::appendAiChunk(const QString& delta)
     }
     const bool firstChunk = m_aiStreamText.isEmpty();
     m_aiStreamText += delta;
+    m_aiStreamChars += delta.size();
     bubble->setProperty("rawMarkdown", m_aiStreamText);
     if (firstChunk || !m_aiRenderTimer) {
         flushAiStreamRender();
     } else if (!m_aiRenderTimer->isActive()) {
         m_aiRenderTimer->start();
     }
+    updateAiContextRing();
 }
 
 void MainWindow::setAiStatus(const QString& status)
@@ -6731,6 +6872,20 @@ void MainWindow::setAiStatus(const QString& status)
     }
     if (!status.startsWith(QStringLiteral("正在"))) {
         flushAiStreamRender();
+        if (!m_aiStreamText.isEmpty()) {
+            m_aiLoadedMessages.push_back(AiMessage{QStringLiteral("assistant"), m_aiStreamText});
+        }
+        if (m_aiStreamBubble && m_aiStreamChars > 0 && m_aiStreamTimer.isValid()) {
+            const double sec = m_aiStreamTimer.elapsed() / 1000.0;
+            if (sec > 0.05) {
+                const double estTokens = m_aiStreamChars / 1.8;
+                if (auto* metric = qobject_cast<QLabel*>(
+                        m_aiStreamBubble->property("metricLabel").value<QObject*>())) {
+                    metric->setText(QStringLiteral("%1 tok/s").arg(estTokens / sec, 0, 'f', 1));
+                    metric->show();
+                }
+            }
+        }
         setAiBusy(false);
     }
 }
@@ -6763,11 +6918,33 @@ void MainWindow::setAiConversationList(const QVector<QPair<QString, QString>>& s
 {
     m_aiSessions = sessions;
     m_aiActiveSessionId = activeSessionId;
+    if (m_aiSessionsPanel && m_aiSessionMetas.size() != sessions.size()) {
+        QVector<AiSessionMeta> fallback;
+        fallback.reserve(sessions.size());
+        for (const auto& s : sessions) {
+            AiSessionMeta meta;
+            meta.id = s.first;
+            meta.title = s.second;
+            fallback.push_back(meta);
+        }
+        m_aiSessionsPanel->setSessions(fallback, activeSessionId);
+    }
+}
+
+void MainWindow::setAiSessionList(const QVector<AiSessionMeta>& sessions,
+                                  const QString& activeSessionId)
+{
+    m_aiSessionMetas = sessions;
+    m_aiActiveSessionId = activeSessionId;
+    if (m_aiSessionsPanel) {
+        m_aiSessionsPanel->setSessions(sessions, activeSessionId);
+    }
 }
 
 void MainWindow::loadAiConversationMessages(const QVector<AiMessage>& messages)
 {
     clearAiMessages();
+    m_aiLoadedMessages = messages;
     for (const AiMessage& msg : messages) {
         if (msg.role == QLatin1String("user")) {
             appendUserBubble(msg.content);
@@ -6784,6 +6961,7 @@ void MainWindow::loadAiConversationMessages(const QVector<AiMessage>& messages)
     if (m_aiStatusLabel) {
         m_aiStatusLabel->setText(QStringLiteral("就绪"));
     }
+    updateAiContextRing();
     scrollAiToBottom();
 }
 
@@ -6863,6 +7041,32 @@ void MainWindow::rebuildAiContextPills()
     });
     lay->addWidget(addRefBtn);
     qobject_cast<QHBoxLayout*>(lay)->addStretch();
+    updateAiContextRing();
+}
+
+void MainWindow::updateAiContextRing()
+{
+    if (!m_aiContextRing) {
+        return;
+    }
+    int totalChars = m_aiStreamText.size();
+    for (const AiMessage& m : m_aiLoadedMessages) {
+        totalChars += m.content.size();
+    }
+    if (NoteTab* tab = currentNoteTab()) {
+        totalChars += tab->content().size();
+    }
+    const int linkedCount = (m_aiLinkedBox && m_aiLinkedBox->isChecked())
+        ? (m_outgoingCount + m_incomingCount)
+        : 0;
+    totalChars += linkedCount * 1000 + m_aiExtraRelPaths.size() * 1400;
+
+    constexpr int kMaxWindowChars = 128000;
+    const int pct = qBound(0, qRound((static_cast<double>(totalChars) / kMaxWindowChars) * 100.0), 99);
+    const int estTokens = qRound(totalChars / 1.8);
+    m_aiContextRing->setUsage(
+        pct,
+        QStringLiteral("当前上下文估算约 %1 tokens（占用 %2%）").arg(estTokens).arg(pct));
 }
 
 void MainWindow::addAiMentionNote(const QString& relPath)

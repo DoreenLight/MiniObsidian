@@ -272,6 +272,8 @@ void AppController::connectWindowSignals()
             this, &AppController::onAiSelectConversationRequested);
     connect(m_window, &MainWindow::aiRenameConversationRequested,
             this, &AppController::onAiRenameConversationRequested);
+    connect(m_window, &MainWindow::aiToggleArchiveConversationRequested,
+            this, &AppController::onAiToggleArchiveConversationRequested);
     connect(m_window, &MainWindow::aiDeleteConversationRequested,
             this, &AppController::onAiDeleteConversationRequested);
     connect(m_window, &MainWindow::aiExportConversationRequested,
@@ -399,6 +401,7 @@ void AppController::connectAiBackendSignals(IAiBackend* backend)
                 if (!fullText.trimmed().isEmpty()) {
                     AiConversation& conv = ensureActiveAiConversation();
                     conv.messages.push_back(AiMessage{QStringLiteral("assistant"), fullText});
+                    conv.updatedAtMs = QDateTime::currentMSecsSinceEpoch();
                     saveAiConversations();
                     syncAiConversationsToWindow();
                 }
@@ -1788,6 +1791,7 @@ AppController::AiConversation& AppController::ensureActiveAiConversation()
     AiConversation fresh;
     fresh.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     fresh.title = QStringLiteral("新对话");
+    fresh.updatedAtMs = QDateTime::currentMSecsSinceEpoch();
     m_aiConversations.prepend(fresh);
     if (m_aiConversations.size() > 30) {
         m_aiConversations.resize(30);
@@ -1802,11 +1806,20 @@ void AppController::syncAiConversationsToWindow()
         return;
     }
     QVector<QPair<QString, QString>> list;
+    QVector<AiSessionMeta> metas;
     list.reserve(m_aiConversations.size());
+    metas.reserve(m_aiConversations.size());
     for (const AiConversation& conv : m_aiConversations) {
         list.push_back({conv.id, conv.title});
+        AiSessionMeta meta;
+        meta.id = conv.id;
+        meta.title = conv.title;
+        meta.updatedAtMs = conv.updatedAtMs;
+        meta.archived = conv.archived;
+        metas.push_back(meta);
     }
     m_window->setAiConversationList(list, m_activeAiSessionId);
+    m_window->setAiSessionList(metas, m_activeAiSessionId);
 }
 
 QString AppController::sessionsStoragePath() const
@@ -1847,6 +1860,11 @@ void AppController::loadAiConversations()
         AiConversation conv;
         conv.id = obj.value(QStringLiteral("id")).toString();
         conv.title = obj.value(QStringLiteral("title")).toString();
+        conv.updatedAtMs = obj.value(QStringLiteral("updatedAtMs")).toInteger(0);
+        if (conv.updatedAtMs <= 0) {
+            conv.updatedAtMs = QDateTime::currentMSecsSinceEpoch();
+        }
+        conv.archived = obj.value(QStringLiteral("archived")).toBool(false);
         if (conv.id.isEmpty()) {
             continue;
         }
@@ -1890,6 +1908,8 @@ void AppController::saveAiConversations() const
         QJsonObject obj;
         obj.insert(QStringLiteral("id"), conv.id);
         obj.insert(QStringLiteral("title"), conv.title);
+        obj.insert(QStringLiteral("updatedAtMs"), conv.updatedAtMs);
+        obj.insert(QStringLiteral("archived"), conv.archived);
         QJsonArray msgs;
         const int startIdx = qMax(0, conv.messages.size() - 40);
         for (int i = startIdx; i < conv.messages.size(); ++i) {
@@ -1916,6 +1936,7 @@ void AppController::onAiNewConversationRequested()
     AiConversation fresh;
     fresh.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     fresh.title = QStringLiteral("新对话");
+    fresh.updatedAtMs = QDateTime::currentMSecsSinceEpoch();
     m_aiConversations.prepend(fresh);
     if (m_aiConversations.size() > 30) {
         m_aiConversations.resize(30);
@@ -1957,6 +1978,22 @@ void AppController::onAiRenameConversationRequested(const QString& sessionId, co
     for (AiConversation& conv : m_aiConversations) {
         if (conv.id == sessionId) {
             conv.title = clean;
+            conv.updatedAtMs = QDateTime::currentMSecsSinceEpoch();
+            saveAiConversations();
+            syncAiConversationsToWindow();
+            return;
+        }
+    }
+}
+
+void AppController::onAiToggleArchiveConversationRequested(const QString& sessionId)
+{
+    if (sessionId.isEmpty()) {
+        return;
+    }
+    for (AiConversation& conv : m_aiConversations) {
+        if (conv.id == sessionId) {
+            conv.archived = !conv.archived;
             saveAiConversations();
             syncAiConversationsToWindow();
             return;
@@ -2236,6 +2273,7 @@ void AppController::onAiSendWithContextRequested(const QString& prompt,
         }
     }
     conv.messages.push_back(AiMessage{QStringLiteral("user"), prompt});
+    conv.updatedAtMs = QDateTime::currentMSecsSinceEpoch();
     m_lastAiPrompt = prompt;
     m_lastAiIncludeLinked = includeLinkedNotes;
     m_lastAiExtraPaths = extraRelPaths;

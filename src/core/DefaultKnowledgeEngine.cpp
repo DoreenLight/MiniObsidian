@@ -1,15 +1,380 @@
 #include "core/DefaultKnowledgeEngine.h"
 
 #include <QFileInfo>
+#include <QRegularExpression>
+#include <QSet>
+#include <QStringList>
+#include <QStringView>
+
+#include <algorithm>
+#include <cmath>
+#include <numeric>
 
 namespace miniobsidian {
+namespace {
+
+constexpr int kSummaryMaxChars = 150;
+
+QString normalizeMarkdown(QString text)
+{
+    if (text.startsWith(QChar(0xFEFF))) {
+        text.remove(0, 1);
+    }
+    text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    text.replace(QChar(u'\r'), QChar(u'\n'));
+    return text;
+}
+
+QString unquote(const QString& value)
+{
+    if (value.size() >= 2 &&
+        ((value.front() == QChar(u'"') && value.back() == QChar(u'"')) ||
+         (value.front() == QChar(u'\'') && value.back() == QChar(u'\'')))) {
+        return value.mid(1, value.size() - 2);
+    }
+    return value;
+}
+
+struct FrontmatterResult {
+    QMap<QString, QString> fields;
+    QString body;
+    bool found = false;
+};
+
+// Only a leading "---" fence closed by "---" or "..." is treated as YAML frontmatter.
+FrontmatterResult splitFrontmatter(const QString& markdown)
+{
+    FrontmatterResult result;
+    if (!markdown.startsWith(QStringLiteral("---"))) {
+        result.body = markdown;
+        return result;
+    }
+
+    const int firstNewline = markdown.indexOf(QChar(u'\n'));
+    const QString firstLine = firstNewline == -1 ? markdown : markdown.left(firstNewline);
+    if (firstLine.trimmed() != QStringLiteral("---")) {
+        result.body = markdown;
+        return result;
+    }
+
+    int pos = firstNewline == -1 ? markdown.size() : firstNewline + 1;
+    QStringList fmLines;
+    bool closed = false;
+    while (pos < markdown.size()) {
+        const int nl = markdown.indexOf(QChar(u'\n'), pos);
+        const int lineEnd = nl == -1 ? markdown.size() : nl;
+        const QString line = markdown.mid(pos, lineEnd - pos);
+        const QString trimmed = line.trimmed();
+        if (trimmed == QStringLiteral("---") || trimmed == QStringLiteral("...")) {
+            closed = true;
+            pos = nl == -1 ? markdown.size() : nl + 1;
+            break;
+        }
+        fmLines << line;
+        if (nl == -1) {
+            pos = markdown.size();
+            break;
+        }
+        pos = nl + 1;
+    }
+
+    if (!closed) {
+        result.body = markdown;
+        return result;
+    }
+
+    result.found = true;
+    result.body = markdown.mid(pos);
+
+    QString lastKey;
+    for (const QString& line : fmLines) {
+        const QString trimmed = line.trimmed();
+        if (trimmed.isEmpty() || trimmed.startsWith(QChar(u'#'))) {
+            continue;
+        }
+        if (trimmed.startsWith(QChar(u'-')) && !lastKey.isEmpty()) {
+            const QString item = unquote(trimmed.mid(1).trimmed());
+            if (!item.isEmpty()) {
+                const QString prev = result.fields.value(lastKey);
+                result.fields[lastKey] = prev.isEmpty() ? item : prev + QStringLiteral(", ") + item;
+            }
+            continue;
+        }
+        const int colon = trimmed.indexOf(QChar(u':'));
+        if (colon <= 0) {
+            lastKey.clear();
+            continue;
+        }
+        const QString key = trimmed.left(colon).trimmed();
+        QString value = unquote(trimmed.mid(colon + 1).trimmed());
+        if (value.startsWith(QChar(u'[')) && value.endsWith(QChar(u']'))) {
+            QStringList items = value.mid(1, value.size() - 2).split(QChar(u','), Qt::SkipEmptyParts);
+            for (QString& item : items) {
+                item = unquote(item.trimmed());
+            }
+            items.removeAll(QString());
+            value = items.join(QStringLiteral(", "));
+        }
+        result.fields[key] = value;
+        lastKey = key;
+    }
+    return result;
+}
+
+struct Span {
+    int start = 0;
+    int len = 0;
+    bool code = false;
+};
+
+void appendSpan(QVector<Span>& spans, int start, int len, bool code)
+{
+    if (len <= 0) {
+        return;
+    }
+    if (!spans.isEmpty() && spans.last().code == code &&
+        spans.last().start + spans.last().len == start) {
+        spans.last().len += len;
+        return;
+    }
+    spans.push_back({start, len, code});
+}
+
+// Classifies fenced code blocks (``` / ~~~) and inline code (`...`) as non-prose,
+// so wikilinks and tags inside code are ignored by both parser and preview.
+QVector<Span> classifySpans(const QString& text)
+{
+    QVector<Span> spans;
+    bool inFence = false;
+    QChar fenceChar;
+    int fenceLen = 0;
+
+    int pos = 0;
+    while (pos < text.size()) {
+        const int nl = text.indexOf(QChar(u'\n'), pos);
+        const int lineEnd = nl == -1 ? text.size() : nl;
+        const int stride = (nl == -1 ? text.size() : nl + 1) - pos;
+        const QString line = text.mid(pos, lineEnd - pos);
+        const QString trimmed = line.trimmed();
+
+        if (!inFence) {
+            if (trimmed.startsWith(QStringLiteral("```")) || trimmed.startsWith(QStringLiteral("~~~"))) {
+                const QChar ch = trimmed.at(0);
+                int count = 0;
+                while (count < trimmed.size() && trimmed.at(count) == ch) {
+                    ++count;
+                }
+                if (count >= 3) {
+                    inFence = true;
+                    fenceChar = ch;
+                    fenceLen = count;
+                    appendSpan(spans, pos, stride, true);
+                    pos += stride;
+                    continue;
+                }
+            }
+            int cursor = pos;
+            int i = 0;
+            while (i < line.size()) {
+                if (line.at(i) == QChar(u'`')) {
+                    const int close = line.indexOf(QChar(u'`'), i + 1);
+                    if (close == -1) {
+                        break;
+                    }
+                    appendSpan(spans, cursor, pos + i - cursor, false);
+                    appendSpan(spans, pos + i, close - i + 1, true);
+                    cursor = pos + close + 1;
+                    i = close + 1;
+                } else {
+                    ++i;
+                }
+            }
+            appendSpan(spans, cursor, pos + stride - cursor, false);
+        } else {
+            bool isClosing = false;
+            if (trimmed.size() >= fenceLen && trimmed.at(0) == fenceChar) {
+                int count = 0;
+                while (count < trimmed.size() && trimmed.at(count) == fenceChar) {
+                    ++count;
+                }
+                isClosing = (count == trimmed.size() && count >= fenceLen);
+            }
+            appendSpan(spans, pos, stride, true);
+            if (isClosing) {
+                inFence = false;
+                fenceChar = QChar();
+                fenceLen = 0;
+            }
+        }
+        pos += stride;
+    }
+    return spans;
+}
+
+struct WikiMatch {
+    int start = 0;
+    int len = 0;
+    QString target;   // Title / path before an optional #heading
+    QString anchor;   // Optional #heading part
+    QString display;  // Alias when given, otherwise target (+ anchor)
+};
+
+QVector<WikiMatch> findWikiLinks(const QString& text, const QVector<Span>& spans)
+{
+    static const QRegularExpression re(QStringLiteral(R"(\[\[([^\[\]\r\n]+?)\]\])"));
+    QVector<WikiMatch> matches;
+    for (const Span& span : spans) {
+        if (span.code) {
+            continue;
+        }
+        const QString segment = text.mid(span.start, span.len);
+        QRegularExpressionMatchIterator it = re.globalMatch(segment);
+        while (it.hasNext()) {
+            const QRegularExpressionMatch m = it.next();
+            QString inner = m.captured(1).trimmed();
+            if (inner.isEmpty()) {
+                continue;
+            }
+            QString alias;
+            const int pipe = inner.indexOf(QChar(u'|'));
+            if (pipe != -1) {
+                alias = inner.mid(pipe + 1).trimmed();
+                inner = inner.left(pipe).trimmed();
+            }
+            QString anchor;
+            const int hash = inner.indexOf(QChar(u'#'));
+            if (hash != -1) {
+                anchor = inner.mid(hash + 1).trimmed();
+                inner = inner.left(hash).trimmed();
+            }
+            if (inner.isEmpty()) {
+                continue;
+            }
+            QString display = alias;
+            if (display.isEmpty()) {
+                display = anchor.isEmpty() ? inner : inner + QChar(u'#') + anchor;
+            }
+            matches.push_back({static_cast<int>(span.start + m.capturedStart(0)),
+                               static_cast<int>(m.capturedLength(0)),
+                               inner, anchor, display});
+        }
+    }
+    return matches;
+}
+
+QStringList findTags(const QString& text, const QVector<Span>& spans)
+{
+    // #tag must start a line or follow whitespace; avoids headings (##) and URL fragments.
+    static const QRegularExpression re(
+        QStringLiteral(R"((?:^|(?<=\s))#([\p{L}\p{N}_/-]+)(?!\+))"));
+    QStringList tags;
+    for (const Span& span : spans) {
+        if (span.code) {
+            continue;
+        }
+        const QString segment = text.mid(span.start, span.len);
+        QRegularExpressionMatchIterator it = re.globalMatch(segment);
+        while (it.hasNext()) {
+            const QRegularExpressionMatch m = it.next();
+            if (m.capturedStart(0) == 0 && span.start > 0) {
+                const QChar before = text.at(span.start - 1);
+                if (!before.isSpace()) {
+                    continue;
+                }
+            }
+            const QString tag = m.captured(1);
+            if (!tags.contains(tag)) {
+                tags << tag;
+            }
+        }
+    }
+    return tags;
+}
+
+QString escapeMarkdownLinkText(const QString& text)
+{
+    QString out;
+    out.reserve(text.size());
+    for (QChar c : text) {
+        if (c == QChar(u'\\') || c == QChar(u']') || c == QChar(u'[')) {
+            out.append(QChar(u'\\'));
+        }
+        out.append(c);
+    }
+    return out;
+}
+
+QString encodeLinkUrl(const QString& text)
+{
+    QString out;
+    out.reserve(text.size());
+    for (QChar c : text) {
+        if (c == QChar(u' ')) {
+            out += QStringLiteral("%20");
+        } else if (c == QChar(u'(')) {
+            out += QStringLiteral("%28");
+        } else if (c == QChar(u')')) {
+            out += QStringLiteral("%29");
+        } else {
+            out.append(c);
+        }
+    }
+    return out;
+}
+
+QString titleFromRelPath(const QString& relPath)
+{
+    return QFileInfo(relPath).completeBaseName();
+}
+
+} // namespace
 
 ParsedNote DefaultKnowledgeEngine::parseNote(const QString& relPath, const QString& rawMarkdown) const
 {
+    const QString text = normalizeMarkdown(rawMarkdown);
+    const FrontmatterResult fm = splitFrontmatter(text);
+    const QString& body = fm.body;
+
     ParsedNote parsed;
     parsed.relPath = relPath;
-    parsed.title = QFileInfo(relPath).completeBaseName();
-    parsed.summary = rawMarkdown.left(150).simplified();
+    parsed.title = titleFromRelPath(relPath);
+    parsed.frontmatter = fm.fields;
+    parsed.summary = body.simplified().left(kSummaryMaxChars);
+
+    auto addTag = [&parsed](const QString& rawTag) {
+        const QString tag = rawTag.trimmed();
+        if (!tag.isEmpty() && !parsed.tags.contains(tag)) {
+            parsed.tags << tag;
+        }
+    };
+
+    const QString frontmatterTags = fm.fields.value(QStringLiteral("tags"));
+    if (!frontmatterTags.isEmpty()) {
+        for (const QString& tag : frontmatterTags.split(QChar(u','), Qt::SkipEmptyParts)) {
+            addTag(tag);
+        }
+    }
+
+    const QVector<Span> spans = classifySpans(body);
+    for (const QString& tag : findTags(body, spans)) {
+        addTag(tag);
+    }
+
+    QStringList seenTargets;
+    for (const WikiMatch& match : findWikiLinks(body, spans)) {
+        if (seenTargets.contains(match.target)) {
+            continue;
+        }
+        seenTargets << match.target;
+
+        NoteLink link;
+        link.sourcePath = relPath;
+        link.targetTitle = match.target;
+        link.alias = (match.display == match.target) ? QString() : match.display;
+        link.targetPath.clear(); // Core has no vault index; Data module resolves this field.
+        link.resolved = false;
+        parsed.outgoingLinks.push_back(link);
+    }
     return parsed;
 }
 
@@ -17,8 +382,36 @@ QString DefaultKnowledgeEngine::toPreviewMarkdown(
     const QString& rawMarkdown,
     const std::function<QString(const QString&)>& resolveTarget) const
 {
-    Q_UNUSED(resolveTarget);
-    return rawMarkdown;
+    const QString text = normalizeMarkdown(rawMarkdown);
+    const QString body = splitFrontmatter(text).body;
+    const QVector<Span> spans = classifySpans(body);
+    const QVector<WikiMatch> matches = findWikiLinks(body, spans);
+
+    QString out;
+    out.reserve(body.size() + matches.size() * 24);
+    int cursor = 0;
+    for (const WikiMatch& match : matches) {
+        out += QStringView(body).mid(cursor, match.start - cursor);
+
+        // Existing target -> [alias](wikilink://target)
+        // Dangling target -> [alias](wikilink://target?dangling=1)
+        bool dangling = false;
+        if (resolveTarget) {
+            dangling = resolveTarget(match.target).trimmed().isEmpty();
+        }
+        QString url = QStringLiteral("wikilink://") + encodeLinkUrl(match.target);
+        if (dangling) {
+            url += QStringLiteral("?dangling=1");
+        }
+        if (!match.anchor.isEmpty()) {
+            url += QChar(u'#') + encodeLinkUrl(match.anchor);
+        }
+        out += QChar(u'[') + escapeMarkdownLinkText(match.display) +
+               QStringLiteral("](") + url + QChar(u')');
+        cursor = match.start + match.len;
+    }
+    out += QStringView(body).mid(cursor);
+    return out;
 }
 
 RefactorResult DefaultKnowledgeEngine::refactorSelection(const QString& sourceContent,
@@ -27,12 +420,18 @@ RefactorResult DefaultKnowledgeEngine::refactorSelection(const QString& sourceCo
                                                          const QString& newTitle) const
 {
     RefactorResult res;
-    res.newNoteTitle = newTitle;
-    res.insertedWikilink = QStringLiteral("[[%1]]").arg(newTitle);
-    res.newNoteContent = sourceContent.mid(selStart, selLength);
+    res.newNoteTitle = newTitle.trimmed();
+    res.insertedWikilink = QStringLiteral("[[%1]]").arg(res.newNoteTitle);
     res.updatedSourceContent = sourceContent;
-    if (selStart >= 0 && selLength >= 0 && selStart + selLength <= sourceContent.size()) {
-        res.updatedSourceContent.replace(selStart, selLength, res.insertedWikilink);
+
+    if (selStart < 0 || selLength <= 0 || selStart >= sourceContent.size()) {
+        return res;
+    }
+    const int end = static_cast<int>(std::min(qsizetype(selStart + selLength),
+                                              sourceContent.size()));
+    res.newNoteContent = sourceContent.mid(selStart, end - selStart);
+    if (!res.newNoteTitle.isEmpty()) {
+        res.updatedSourceContent.replace(selStart, end - selStart, res.insertedWikilink);
     }
     return res;
 }
@@ -55,19 +454,270 @@ GraphData DefaultKnowledgeEngine::computeGraphLayout(const QVector<NoteMeta>& no
                                                        int maxHops,
                                                        const QSizeF& canvasSize) const
 {
-    Q_UNUSED(links);
-    Q_UNUSED(centerRelPath);
-    Q_UNUSED(maxHops);
-    Q_UNUSED(canvasSize);
     GraphData graph;
-    for (int i = 0; i < notes.size(); ++i) {
+    QHash<QString, int> indexOf;
+
+    auto ensureNode = [&](const QString& id, const QString& title, const QString& relPath,
+                          const QString& primaryTag, bool dangling) -> int {
+        if (indexOf.contains(id)) {
+            return indexOf.value(id);
+        }
         GraphNode node;
-        node.id = notes[i].relPath;
-        node.title = notes[i].title;
-        node.relPath = notes[i].relPath;
-        node.x = 120.0 + (i % 4) * 180.0;
-        node.y = 120.0 + (i / 4) * 140.0;
+        node.id = id;
+        node.title = title;
+        node.relPath = relPath;
+        node.primaryTag = primaryTag;
+        node.isDangling = dangling;
+        indexOf.insert(id, graph.nodes.size());
         graph.nodes.push_back(node);
+        return graph.nodes.size() - 1;
+    };
+
+    for (const NoteMeta& meta : notes) {
+        if (meta.relPath.isEmpty()) {
+            continue;
+        }
+        ensureNode(meta.relPath,
+                   meta.title.isEmpty() ? titleFromRelPath(meta.relPath) : meta.title,
+                   meta.relPath,
+                   meta.tags.isEmpty() ? QString() : meta.tags.first(),
+                   false);
+    }
+
+    QSet<QString> seenEdges;
+    for (const NoteLink& link : links) {
+        if (link.sourcePath.isEmpty()) {
+            continue;
+        }
+        const int srcIdx = indexOf.contains(link.sourcePath)
+                               ? indexOf.value(link.sourcePath)
+                               : ensureNode(link.sourcePath, titleFromRelPath(link.sourcePath),
+                                            link.sourcePath, QString(), false);
+
+        int dstIdx = -1;
+        bool dangling = false;
+        if (link.resolved && !link.targetPath.isEmpty()) {
+            const QString targetTitle = indexOf.contains(link.targetPath)
+                                            ? graph.nodes[indexOf.value(link.targetPath)].title
+                                            : titleFromRelPath(link.targetPath);
+            dstIdx = ensureNode(link.targetPath, targetTitle, link.targetPath, QString(), false);
+        } else {
+            QString title = link.targetTitle.trimmed();
+            if (title.isEmpty()) {
+                title = titleFromRelPath(link.targetPath);
+            }
+            if (title.isEmpty()) {
+                continue;
+            }
+            dstIdx = ensureNode(QStringLiteral("dangling:") + title, title, QString(), QString(), true);
+            dangling = true;
+        }
+        if (dstIdx == srcIdx) {
+            continue;
+        }
+        const QString edgeKey = graph.nodes[srcIdx].id + QChar(0x001F) + graph.nodes[dstIdx].id;
+        if (seenEdges.contains(edgeKey)) {
+            continue;
+        }
+        seenEdges.insert(edgeKey);
+
+        GraphEdge edge;
+        edge.sourceId = graph.nodes[srcIdx].id;
+        edge.targetId = graph.nodes[dstIdx].id;
+        edge.isDangling = dangling || graph.nodes[srcIdx].isDangling;
+        graph.edges.push_back(edge);
+    }
+
+    // Local N-hop subgraph when a center note is specified.
+    if (!centerRelPath.isEmpty()) {
+        if (!indexOf.contains(centerRelPath)) {
+            return {};
+        }
+        QHash<QString, QSet<QString>> adjacency;
+        for (const GraphEdge& edge : graph.edges) {
+            adjacency[edge.sourceId].insert(edge.targetId);
+            adjacency[edge.targetId].insert(edge.sourceId);
+        }
+        QSet<QString> visited{centerRelPath};
+        QStringList frontier{centerRelPath};
+        const int hops = qMax(1, maxHops);
+        for (int hop = 0; hop < hops && !frontier.isEmpty(); ++hop) {
+            QStringList nextFrontier;
+            for (const QString& current : frontier) {
+                for (const QString& neighbor : adjacency.value(current)) {
+                    if (!visited.contains(neighbor)) {
+                        visited.insert(neighbor);
+                        nextFrontier << neighbor;
+                    }
+                }
+            }
+            frontier = nextFrontier;
+        }
+        QVector<GraphNode> keptNodes;
+        for (const GraphNode& node : graph.nodes) {
+            if (visited.contains(node.id)) {
+                keptNodes.push_back(node);
+            }
+        }
+        QVector<GraphEdge> keptEdges;
+        for (const GraphEdge& edge : graph.edges) {
+            if (visited.contains(edge.sourceId) && visited.contains(edge.targetId)) {
+                keptEdges.push_back(edge);
+            }
+        }
+        graph.nodes = keptNodes;
+        graph.edges = keptEdges;
+        indexOf.clear();
+        for (int i = 0; i < graph.nodes.size(); ++i) {
+            indexOf.insert(graph.nodes[i].id, i);
+        }
+    }
+
+    QHash<QString, QSet<QString>> neighbors;
+    for (const GraphEdge& edge : graph.edges) {
+        neighbors[edge.sourceId].insert(edge.targetId);
+        neighbors[edge.targetId].insert(edge.sourceId);
+    }
+    for (GraphNode& node : graph.nodes) {
+        node.degree = neighbors.value(node.id).size();
+    }
+
+    const int count = graph.nodes.size();
+    if (count == 0) {
+        return graph;
+    }
+    const double w = canvasSize.width() > 0.0 ? canvasSize.width() : 1000.0;
+    const double h = canvasSize.height() > 0.0 ? canvasSize.height() : 700.0;
+    const double cx = w * 0.5;
+    const double cy = h * 0.5;
+    if (count == 1) {
+        graph.nodes[0].x = cx;
+        graph.nodes[0].y = cy;
+        return graph;
+    }
+
+    // Deterministic ring initialization: high-degree notes near the center.
+    QVector<int> order(count);
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(), [&graph](int a, int b) {
+        if (graph.nodes[a].degree != graph.nodes[b].degree) {
+            return graph.nodes[a].degree > graph.nodes[b].degree;
+        }
+        return graph.nodes[a].id < graph.nodes[b].id;
+    });
+
+    graph.nodes[order[0]].x = cx;
+    graph.nodes[order[0]].y = cy;
+    const double shortSide = std::min(w, h);
+    int placed = 1;
+    for (int ring = 1; placed < count; ++ring) {
+        const int capacity = 6 * ring;
+        const double radius = std::min(shortSide * 0.42, ring * shortSide * 0.16);
+        const double phase = ring * 0.5235987755982988; // 30 degrees per ring
+        for (int slot = 0; slot < capacity && placed < count; ++slot) {
+            const double angle = 2.0 * M_PI * slot / capacity + phase;
+            const int nodeIndex = order[placed++];
+            graph.nodes[nodeIndex].x = cx + radius * std::cos(angle);
+            graph.nodes[nodeIndex].y = cy + radius * std::sin(angle);
+        }
+    }
+
+    // Force-directed refinement with deterministic, bounded steps.
+    const double margin = std::min(48.0, shortSide * 0.08);
+    const double minDist = qBound(30.0, shortSide / (std::sqrt(double(count)) * 1.7), 96.0);
+    const double idealLen = qBound(minDist * 1.6, shortSide * 0.22, 180.0);
+    const double repulsion = minDist * minDist * 0.9;
+    const double spring = 0.035;
+    const double gravity = 0.012;
+    const double damping = 0.82;
+    QVector<double> vx(count, 0.0);
+    QVector<double> vy(count, 0.0);
+
+    for (int iter = 0; iter < 240; ++iter) {
+        for (int i = 0; i < count; ++i) {
+            for (int j = i + 1; j < count; ++j) {
+                double dx = graph.nodes[i].x - graph.nodes[j].x;
+                double dy = graph.nodes[i].y - graph.nodes[j].y;
+                double d2 = dx * dx + dy * dy;
+                if (d2 < 1e-6) {
+                    dx = 0.001 * ((i % 7) - 3);
+                    dy = 0.001 * ((j % 7) - 3);
+                    d2 = dx * dx + dy * dy;
+                    if (d2 < 1e-6) {
+                        dx = 0.001;
+                        dy = 0.0;
+                        d2 = dx * dx;
+                    }
+                }
+                const double d = std::sqrt(d2);
+                const double f = repulsion / d2;
+                const double fx = f * dx / d;
+                const double fy = f * dy / d;
+                vx[i] += fx;
+                vy[i] += fy;
+                vx[j] -= fx;
+                vy[j] -= fy;
+            }
+        }
+        for (const GraphEdge& edge : graph.edges) {
+            const int a = indexOf.value(edge.sourceId, -1);
+            const int b = indexOf.value(edge.targetId, -1);
+            if (a < 0 || b < 0) {
+                continue;
+            }
+            const double dx = graph.nodes[b].x - graph.nodes[a].x;
+            const double dy = graph.nodes[b].y - graph.nodes[a].y;
+            const double d = std::max(1e-3, std::sqrt(dx * dx + dy * dy));
+            const double f = (d - idealLen) * spring;
+            const double fx = f * dx / d;
+            const double fy = f * dy / d;
+            vx[a] += fx;
+            vy[a] += fy;
+            vx[b] -= fx;
+            vy[b] -= fy;
+        }
+        for (int i = 0; i < count; ++i) {
+            vx[i] = qBound(-12.0, (vx[i] + (cx - graph.nodes[i].x) * gravity) * damping, 12.0);
+            vy[i] = qBound(-12.0, (vy[i] + (cy - graph.nodes[i].y) * gravity) * damping, 12.0);
+            graph.nodes[i].x = qBound(margin, graph.nodes[i].x + vx[i], w - margin);
+            graph.nodes[i].y = qBound(margin, graph.nodes[i].y + vy[i], h - margin);
+        }
+    }
+
+    // Collision relaxation guarantees a visible gap between nodes.
+    for (int pass = 0; pass < 80; ++pass) {
+        bool moved = false;
+        for (int i = 0; i < count; ++i) {
+            for (int j = i + 1; j < count; ++j) {
+                double dx = graph.nodes[i].x - graph.nodes[j].x;
+                double dy = graph.nodes[i].y - graph.nodes[j].y;
+                double d = std::sqrt(dx * dx + dy * dy);
+                if (d >= minDist) {
+                    continue;
+                }
+                if (d < 1e-6) {
+                    const double angle = 2.0 * M_PI * double(i * count + j) / double(count * count);
+                    dx = std::cos(angle);
+                    dy = std::sin(angle);
+                    d = 1.0;
+                }
+                const double push = (minDist - d) * 0.5;
+                const double ux = dx / d;
+                const double uy = dy / d;
+                graph.nodes[i].x += ux * push;
+                graph.nodes[i].y += uy * push;
+                graph.nodes[j].x -= ux * push;
+                graph.nodes[j].y -= uy * push;
+                moved = true;
+            }
+        }
+        for (GraphNode& node : graph.nodes) {
+            node.x = qBound(margin, node.x, w - margin);
+            node.y = qBound(margin, node.y, h - margin);
+        }
+        if (!moved) {
+            break;
+        }
     }
     return graph;
 }

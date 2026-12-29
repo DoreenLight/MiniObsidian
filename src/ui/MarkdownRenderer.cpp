@@ -1486,6 +1486,9 @@ QString renderBlocksToHtml(const QStringList& lines,
                     ++i;
                 }
                 const QString rawCode = codeLines.join(QLatin1Char('\n'));
+                if (lang.compare(QLatin1String("calendar-nav"), Qt::CaseInsensitive) == 0) {
+                    continue;
+                }
                 if (lang.compare(QLatin1String("svg"), Qt::CaseInsensitive) == 0) {
                     const QString svgImg = buildInlineSvgImageHtml(rawCode, ctx.maxImageWidth);
                     if (!svgImg.isEmpty()) {

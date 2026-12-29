@@ -417,38 +417,77 @@ class SvgWidget extends WidgetType {
 const setModeRefreshEffect = StateEffect.define();
 
 function buildFrontmatterHideDecorations(state) {
-  if (currentMode !== "live" || state.doc.lines < 2) {
+  if (currentMode !== "live" || state.doc.lines < 1) {
     return Decoration.none;
   }
-  const firstLine = state.doc.line(1);
-  if (firstLine.text.trim() !== "---") {
-    return Decoration.none;
+  const ranges = [];
+  let scanFromLine = 1;
+
+  if (state.doc.lines >= 2 && state.doc.line(1).text.trim() === "---") {
+    let closeLine = null;
+    const maxCheck = Math.min(state.doc.lines, 256);
+    for (let ln = 2; ln <= maxCheck; ln++) {
+      const line = state.doc.line(ln);
+      const t = line.text.trim();
+      if (t === "---" || t === "...") {
+        closeLine = line;
+        break;
+      }
+    }
+    if (closeLine) {
+      let hideTo = closeLine.to;
+      scanFromLine = closeLine.number + 1;
+      if (closeLine.number < state.doc.lines) {
+        hideTo = closeLine.to + 1;
+        const nextLine = state.doc.line(closeLine.number + 1);
+        if (nextLine.text.trim() === "" && nextLine.number < state.doc.lines) {
+          hideTo = nextLine.to + 1;
+          scanFromLine = nextLine.number + 1;
+        }
+      }
+      if (hideTo > 0) {
+        ranges.push(Decoration.replace({}).range(0, hideTo));
+      }
+    }
   }
-  let closeLine = null;
-  const maxCheck = Math.min(state.doc.lines, 256);
-  for (let ln = 2; ln <= maxCheck; ln++) {
+
+  for (let ln = scanFromLine; ln <= state.doc.lines; ln++) {
     const line = state.doc.line(ln);
-    const t = line.text.trim();
-    if (t === "---" || t === "...") {
-      closeLine = line;
-      break;
+    const trimmed = line.text.trim();
+    if (/^(`{3,}|~{3,})\s*calendar-nav\s*$/i.test(trimmed)) {
+      const fenceChar = trimmed[0];
+      const fenceLen = trimmed.match(/^`+|^~+/)[0].length;
+      let endLine = null;
+      for (let k = ln + 1; k <= state.doc.lines; k++) {
+        const cur = state.doc.line(k);
+        const ct = cur.text.trim();
+        if (ct.length >= fenceLen && ct === fenceChar.repeat(ct.length)) {
+          endLine = cur;
+          break;
+        }
+      }
+      if (endLine) {
+        let endTo = endLine.to;
+        if (endLine.number < state.doc.lines) {
+          endTo = endLine.to + 1;
+          const after = state.doc.line(endLine.number + 1);
+          if (after.text.trim() === "" && after.number < state.doc.lines) {
+            endTo = after.to + 1;
+            ln = after.number;
+          } else {
+            ln = endLine.number;
+          }
+        } else {
+          ln = endLine.number;
+        }
+        if (line.from < endTo) {
+          ranges.push(Decoration.replace({}).range(line.from, endTo));
+        }
+      }
     }
   }
-  if (!closeLine) {
-    return Decoration.none;
-  }
-  let hideTo = closeLine.to;
-  if (closeLine.number < state.doc.lines) {
-    hideTo = closeLine.to + 1;
-    const nextLine = state.doc.line(closeLine.number + 1);
-    if (nextLine.text.trim() === "" && nextLine.number < state.doc.lines) {
-      hideTo = nextLine.to + 1;
-    }
-  }
-  if (hideTo <= 0) {
-    return Decoration.none;
-  }
-  return Decoration.set([Decoration.replace({}).range(0, hideTo)]);
+
+  return ranges.length ? Decoration.set(ranges) : Decoration.none;
 }
 
 const frontmatterHideField = StateField.define({
@@ -1058,7 +1097,9 @@ function renderMarkdownBodyHtml(mdText, depth = 0) {
       }
       i++;
       const codeText = codeLines.join("\n");
-      if (lang.toLowerCase() === "miniobsidian-base-cards") {
+      if (lang.toLowerCase() === "calendar-nav") {
+        continue;
+      } else if (lang.toLowerCase() === "miniobsidian-base-cards") {
         parts.push(renderBaseCardsHtml(codeText));
       } else if (lang.toLowerCase() === "mermaid") {
         parts.push(`<div class="mo-mermaid-wrap"><div class="mermaid">${escapeHtml(codeText)}</div></div>`);

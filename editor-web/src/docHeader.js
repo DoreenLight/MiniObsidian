@@ -124,6 +124,7 @@ export function serializeFrontmatter(props, body, propertyTypes = {}) {
 
 export function inferPropertyType(key, prop, propertyTypes = {}) {
   const explicit = propertyTypes[key];
+  if (explicit === "tags" || explicit === "aliases") return "multitext";
   if (explicit) return explicit;
   const lk = String(key || "").toLowerCase();
   if (lk === "tags" || lk === "tag" || lk === "aliases" || lk === "cssclasses" || prop?.isList) {

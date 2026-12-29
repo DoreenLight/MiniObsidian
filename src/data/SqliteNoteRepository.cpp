@@ -5,6 +5,7 @@
 #include <QRegularExpression>
 #include <QDateTime>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -59,6 +60,29 @@ QString checkedPath(const QString& root, const QString& rel, bool templ = false)
         QFileInfo info(path);
         if (info.isSymLink() || info.isJunction())
             return {};
+    }
+    return path;
+}
+
+QString checkedFolderPath(const QString& root, const QString& relFolder)
+{
+    if (root.isEmpty() || relFolder.isEmpty()
+        || relFolder.contains('\\') || relFolder.contains(':') || relFolder.contains(QChar::Null)) {
+        return {};
+    }
+    QString path = root;
+    const QStringList parts = relFolder.split('/');
+    for (const QString& part : parts) {
+        if (part.isEmpty() || part == QLatin1String(".") || part == QLatin1String("..")
+            || part.endsWith('.') || part.endsWith(' ')
+            || isIgnoredDirName(part, false)) {
+            return {};
+        }
+        path = QDir(path).filePath(part);
+        const QFileInfo info(path);
+        if (info.isSymLink() || info.isJunction()) {
+            return {};
+        }
     }
     return path;
 }
@@ -730,7 +754,7 @@ bool SqliteNoteRepository::renameNote(const QString& oldPath, const QString& pat
 bool SqliteNoteRepository::deleteNote(const QString& path, QString* error)
 {
     const auto full = checkedPath(m_vaultRootPath, path);
-    if (full.isEmpty() || !QFile::remove(full))
+    if (full.isEmpty() || (!QFile::moveToTrash(full) && !QFile::remove(full)))
         return fail(error, "Cannot delete note: " + path);
     return removeNoteIndex(path, error);
 }
@@ -940,6 +964,145 @@ QVector<QPair<int, QString>> SqliteNoteRepository::getNoteHeadings(const QString
         while (q.next())
             result.append(qMakePair(q.value(0).toInt(), q.value(1).toString()));
     }
+    return result;
+}
+
+bool SqliteNoteRepository::createFolder(const QString& relFolder, QString* error)
+{
+    if (!isOpen())
+        return fail(error, "Vault is not open");
+    const QString norm = normalizeRelFolder(relFolder);
+    const QString absDir = checkedFolderPath(m_vaultRootPath, norm);
+    if (absDir.isEmpty())
+        return fail(error, "Invalid folder path: " + relFolder);
+    if (!QDir().mkpath(absDir))
+        return fail(error, "Cannot create folder: " + norm);
+    return true;
+}
+
+bool SqliteNoteRepository::renameFolder(const QString& oldFolder,
+                                        const QString& newFolder,
+                                        QString* error)
+{
+    if (!isOpen())
+        return fail(error, "Vault is not open");
+    const QString normOld = normalizeRelFolder(oldFolder);
+    const QString normNew = normalizeRelFolder(newFolder);
+    if (normOld.isEmpty() || normNew.isEmpty() || normOld == normNew)
+        return fail(error, "Invalid folder rename target");
+    if (normNew.startsWith(normOld + QLatin1Char('/')))
+        return fail(error, "Cannot move a folder inside itself");
+
+    const QString oldAbs = checkedFolderPath(m_vaultRootPath, normOld);
+    const QString newAbs = checkedFolderPath(m_vaultRootPath, normNew);
+    if (oldAbs.isEmpty() || newAbs.isEmpty() || !QFileInfo(oldAbs).isDir() || QFileInfo::exists(newAbs))
+        return fail(error, "Cannot rename folder to " + normNew);
+
+    QString escapedPrefix = normOld;
+    escapedPrefix.replace('!', "!!").replace('%', "!%").replace('_', "!_");
+    QStringList childNotes;
+    auto q = query(m_db, "SELECT path FROM notes WHERE path LIKE ? ESCAPE '!' ORDER BY path",
+                   {escapedPrefix + QStringLiteral("/%")});
+    while (q.next()) {
+        childNotes << q.value(0).toString();
+    }
+
+    if (!QDir().mkpath(newAbs))
+        return fail(error, "Cannot create destination folder: " + normNew);
+
+    for (const QString& oldNotePath : childNotes) {
+        const QString newNotePath = normNew + oldNotePath.mid(normOld.size());
+        const auto doc = readNote(oldNotePath, error);
+        if (!doc.has_value())
+            return false;
+        ParsedNote parsed;
+        parsed.relPath = newNotePath;
+        parsed.title = QFileInfo(newNotePath).completeBaseName();
+        parsed.summary = doc->meta.summary;
+        parsed.tags = doc->meta.tags;
+        parsed.aliases = doc->meta.aliases;
+        parsed.outgoingLinks = getOutgoingLinks(oldNotePath);
+        parsed.headings = getNoteHeadings(oldNotePath);
+        if (!renameNote(oldNotePath, newNotePath, parsed, error))
+            return false;
+    }
+
+    // Move remaining non-markdown attachments and subdirectories
+    const QDir oldDir(oldAbs);
+    const QDir newDir(newAbs);
+    QStringList subdirs;
+    QDirIterator dirIt(oldAbs, QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks, QDirIterator::Subdirectories);
+    while (dirIt.hasNext()) {
+        subdirs << oldDir.relativeFilePath(dirIt.next());
+    }
+    for (const QString& sub : subdirs) {
+        QDir().mkpath(newDir.filePath(sub));
+    }
+    QDirIterator fileIt(oldAbs, QDir::Files | QDir::NoSymLinks, QDirIterator::Subdirectories);
+    while (fileIt.hasNext()) {
+        const QString srcFile = fileIt.next();
+        const QString rel = oldDir.relativeFilePath(srcFile);
+        const QString dstFile = newDir.filePath(rel);
+        QDir().mkpath(QFileInfo(dstFile).absolutePath());
+        QFile::rename(srcFile, dstFile);
+    }
+    QDir(oldAbs).removeRecursively();
+    return true;
+}
+
+bool SqliteNoteRepository::deleteFolder(const QString& relFolder, QString* error)
+{
+    if (!isOpen())
+        return fail(error, "Vault is not open");
+    const QString norm = normalizeRelFolder(relFolder);
+    const QString absDir = checkedFolderPath(m_vaultRootPath, norm);
+    if (absDir.isEmpty() || !QFileInfo(absDir).isDir())
+        return fail(error, "Folder does not exist: " + relFolder);
+
+    QString escapedPrefix = norm;
+    escapedPrefix.replace('!', "!!").replace('%', "!%").replace('_', "!_");
+    QStringList childNotes;
+    auto q = query(m_db, "SELECT path FROM notes WHERE path LIKE ? ESCAPE '!'",
+                   {escapedPrefix + QStringLiteral("/%")});
+    while (q.next()) {
+        childNotes << q.value(0).toString();
+    }
+
+    if (!QFile::moveToTrash(absDir) && !QDir(absDir).removeRecursively())
+        return fail(error, "Cannot delete folder: " + norm);
+
+    for (const QString& notePath : childNotes) {
+        if (!removeNoteIndex(notePath, error))
+            return false;
+    }
+    return true;
+}
+
+QStringList SqliteNoteRepository::listAttachments() const
+{
+    QStringList result;
+    if (!isOpen())
+        return result;
+    QStringList dirs{QString()};
+    while (!dirs.isEmpty()) {
+        const QString prefix = dirs.takeLast();
+        QDir dir(QDir(m_vaultRootPath).filePath(prefix));
+        for (const auto& info : dir.entryInfoList(QDir::AllEntries | QDir::Hidden
+                                                 | QDir::NoDotAndDotDot | QDir::NoSymLinks)) {
+            const auto name = info.fileName();
+            if (info.isJunction() || isIgnoredDirName(name, false))
+                continue;
+            const QString rel = prefix + name;
+            if (info.isDir()) {
+                dirs << rel + QLatin1Char('/');
+            } else if (!name.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive)) {
+                result << rel;
+            }
+        }
+    }
+    std::sort(result.begin(), result.end(), [](const QString& a, const QString& b) {
+        return QString::localeAwareCompare(a, b) < 0;
+    });
     return result;
 }
 

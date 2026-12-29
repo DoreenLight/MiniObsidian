@@ -91,6 +91,9 @@ public slots:
                              const QVector<miniobsidian::UnlinkedMention>& mentions);
     void setNoteHeadings(const QString& targetTitle, const QStringList& headings);
     void setGraphLoading(bool loading);
+    void setAttachments(const QStringList& attachmentRelPaths);
+    void togglePinCurrentTab();
+    void splitCurrentTabRight();
 
 signals:
     void openVaultRequested(const QString& vaultRootPath);
@@ -132,6 +135,9 @@ signals:
     void linkUnlinkedMentionRequested(const miniobsidian::UnlinkedMention& mention,
                                       const QString& targetTitle);
     void noteHeadingsRequested(const QString& targetTitle);
+    void createFolderRequested(const QString& relFolder);
+    void renameFolderRequested(const QString& oldFolder, const QString& newFolder);
+    void deleteFolderRequested(const QString& relFolder);
     void aboutToClose();
 
 protected:
@@ -171,9 +177,24 @@ private:
     void rebuildTemplateMenu();
     void deleteNoteAt(const QString& relPath);
     void renameNoteAt(const QString& relPath);
+    void createFolderIn(const QString& parentFolder);
+    void renameFolderAt(const QString& oldFolder);
+    void deleteFolderAt(const QString& relFolder);
+    void revealActiveNoteInTree();
+    void applyFileTreeFilter();
+    void openAttachmentTab(const QString& relPath);
     void openDailyNote();
     void closeTab(int index);
+    void closeTabInPane(QTabWidget* tabs, int index);
     void attachTabCloseButton(int index);
+    void attachTabCloseButton(QTabWidget* tabs, int index);
+    void configureTabWidget(QTabWidget* tabs);
+    QTabWidget* activeTabs() const;
+    QTabWidget* paneForWidget(QWidget* page) const;
+    void showTabContextMenu(QTabWidget* tabs, const QPoint& pos);
+    void moveTabToPane(QTabWidget* source, int index, Qt::Orientation orientation);
+    void togglePinTab(QTabWidget* tabs, int index);
+    void refreshPinBadge(QTabWidget* tabs, int index);
     void refreshRibbonIcons();
 
     void openQuickSwitcher();
@@ -231,8 +252,16 @@ private:
     void syncTabCompletion(NoteTab* tab) const;
 
     QTabWidget* m_centerTabs = nullptr;
+    QTabWidget* m_secondaryTabs = nullptr;
+    QTabWidget* m_activeTabWidget = nullptr;
+    QSplitter* m_workspaceSplitter = nullptr;
     QSplitter* m_mainSplitter = nullptr;
     QTreeWidget* m_fileTree = nullptr;
+    QLineEdit* m_fileFilterEdit = nullptr;
+    int m_fileSortMode = 0;
+    QStringList m_attachments;
+    QSet<QString> m_createdFolders;
+    QSet<QString> m_pinnedTabs;
     QLineEdit* m_searchEdit = nullptr;
     QWidget* m_tagChipRow = nullptr;
     QLabel* m_tagChipLabel = nullptr;

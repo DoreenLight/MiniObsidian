@@ -4,6 +4,12 @@
 #include "ui/Icons.h"
 #include "ui/MarkdownHighlighter.h"
 #include "ui/MarkdownRenderer.h"
+#include "ui/ThemeManager.h"
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+#include "ui/WebNoteEditor.h"
+#include <QJsonArray>
+#include <QJsonObject>
+#endif
 
 #include <QApplication>
 #include <QClipboard>
@@ -625,6 +631,47 @@ NoteTab::NoteTab(const NoteDocument& doc, const QString& previewMarkdown, QWidge
     m_splitter->setSizes({10000, 0});
     layout->addWidget(m_splitter, 1);
 
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+    if (WebNoteEditor::isRuntimeEnabled()) {
+        m_webEditor = new WebNoteEditor(this);
+        layout->addWidget(m_webEditor, 1);
+        connect(m_webEditor, &WebNoteEditor::contentChanged, this, [this](const QString& text) {
+            if (m_loading || text == m_lastText) {
+                return;
+            }
+            m_loading = true;
+            m_editor->setPlainText(text);
+            m_loading = false;
+            m_lastText = m_editor->toPlainText();
+            emit saveRequested(m_relPath, m_lastText);
+            emitOutline();
+            emitStatus();
+        });
+        connect(m_webEditor, &WebNoteEditor::wikilinkClicked, this,
+                [this](const QString& target, const QString& anchor) {
+                    activateWikilink(target, anchor);
+                });
+        connect(m_webEditor, &WebNoteEditor::externalUrlClicked, this,
+                [](const QUrl& url) { QDesktopServices::openUrl(url); });
+        connect(m_webEditor, &WebNoteEditor::hoverPreviewRequested, this,
+                [this](const QString& target, const QString& fromRel, const QPoint& pos) {
+                    if (target.trimmed().isEmpty()) {
+                        return;
+                    }
+                    const bool dangling = !m_noteTitles.contains(target.trimmed().toCaseFolded());
+                    m_hoverTarget = target;
+                    m_hoverDangling = dangling;
+                    emit hoverPreviewRequested(target, fromRel.isEmpty() ? m_relPath : fromRel);
+                    showHoverCard(target, dangling, pos);
+                });
+        connect(m_webEditor, &WebNoteEditor::hoverPreviewHidden, this, &NoteTab::hideHoverCard);
+        connect(m_webEditor, &WebNoteEditor::noteHeadingsRequested, this,
+                &NoteTab::noteHeadingsRequested);
+        connect(m_webEditor, &WebNoteEditor::pasteImageRequested, this,
+                [this](const QImage& image) { handlePasteImage(image); });
+    }
+#endif
+
     m_hoverTimer = new QTimer(this);
     m_hoverTimer->setSingleShot(true);
     m_hoverTimer->setInterval(300);
@@ -644,6 +691,13 @@ NoteTab::NoteTab(const NoteDocument& doc, const QString& previewMarkdown, QWidge
     m_lastText = m_loadedContent;
     m_previewSource = previewMarkdown;
     m_mode = isBlankOrStubNote(doc.content) ? Mode::Edit : Mode::Preview;
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+    if (m_webEditor) {
+        m_webEditor->setDocument(m_relPath, m_title, m_loadedContent,
+                                 m_mode == Mode::Preview ? QStringLiteral("reading")
+                                                         : QStringLiteral("live"));
+    }
+#endif
     setTheme(m_colors);
     refreshPreview();
     applyMode();
@@ -828,9 +882,18 @@ void NoteTab::buildTopBar()
     m_moreButton->setToolTip(QStringLiteral("更多"));
     connect(m_moreButton, &QToolButton::clicked, this, [this]() {
         QMenu menu(this);
-        QAction* liveSyntax = menu.addAction(QStringLiteral("编辑态保留源码标记"));
-        liveSyntax->setCheckable(true);
-        liveSyntax->setChecked(m_highlighter && !m_highlighter->isLivePreviewEnabled());
+        QAction* liveAct = menu.addAction(QStringLiteral("实时预览模式"));
+        liveAct->setCheckable(true);
+        liveAct->setChecked(m_mode == Mode::Edit
+                            && (!m_highlighter || m_highlighter->isLivePreviewEnabled()));
+        QAction* sourceAct = menu.addAction(QStringLiteral("源码模式"));
+        sourceAct->setCheckable(true);
+        sourceAct->setChecked(m_mode == Mode::Source
+                            || (m_mode == Mode::Edit && m_highlighter
+                                && !m_highlighter->isLivePreviewEnabled()));
+        QAction* readingAct = menu.addAction(QStringLiteral("阅读模式"));
+        readingAct->setCheckable(true);
+        readingAct->setChecked(m_mode == Mode::Preview);
         menu.addSeparator();
         QAction* localGraph = menu.addAction(QStringLiteral("打开局部图谱"));
         QAction* rename = menu.addAction(QStringLiteral("重命名"));
@@ -840,10 +903,21 @@ void NoteTab::buildTopBar()
         if (!chosen) {
             return;
         }
-        if (chosen == liveSyntax) {
+        if (chosen == liveAct) {
             if (m_highlighter) {
-                m_highlighter->setLivePreviewEnabled(!liveSyntax->isChecked());
+                m_highlighter->setLivePreviewEnabled(true);
             }
+            m_mode = Mode::Edit;
+            applyMode();
+        } else if (chosen == sourceAct) {
+            if (m_highlighter) {
+                m_highlighter->setLivePreviewEnabled(false);
+            }
+            m_mode = Mode::Source;
+            applyMode();
+        } else if (chosen == readingAct) {
+            m_mode = Mode::Preview;
+            applyMode();
         } else if (chosen == localGraph) {
             emit localGraphRequested(m_relPath);
         } else if (chosen == rename) {
@@ -1157,6 +1231,16 @@ void NoteTab::emitStatus()
 void NoteTab::goToLine(int lineNumber, const QString& highlightTerm)
 {
     const QString term = highlightTerm.trimmed();
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+    if (m_webEditor && m_mode != Mode::Split) {
+        if (m_mode == Mode::Preview && !term.isEmpty()) {
+            m_mode = Mode::Edit;
+            applyMode();
+        }
+        m_webEditor->goToLine(lineNumber, term);
+        return;
+    }
+#endif
     if (m_mode == Mode::Preview && term.isEmpty() && lineNumber >= 0 && m_preview) {
         m_preview->scrollToAnchor(QStringLiteral("heading-line-%1").arg(lineNumber));
         return;
@@ -1277,7 +1361,15 @@ void NoteTab::updateContent(const NoteDocument& doc, const QString& previewMarkd
     const bool previewChanged = (previewMarkdown != m_previewSource);
     m_previewSource = previewMarkdown;
     updateBacklinkCount(doc.meta.backlinkCount);
-    if ((textChanged || previewChanged) && m_mode != Mode::Edit) {
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+    if (m_webEditor && textChanged) {
+        const QString webMode = (m_mode == Mode::Preview)
+            ? QStringLiteral("reading")
+            : ((m_mode == Mode::Source) ? QStringLiteral("source") : QStringLiteral("live"));
+        m_webEditor->setDocument(m_relPath, m_title, m_loadedContent, webMode);
+    }
+#endif
+    if ((textChanged || previewChanged) && m_mode != Mode::Edit && m_mode != Mode::Source) {
         refreshPreview();
     }
     if (textChanged) {
@@ -1303,6 +1395,12 @@ void NoteTab::setVaultRoot(const QString& vaultRoot)
         return;
     }
     m_vaultRoot = vaultRoot;
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+    if (m_webEditor) {
+        m_webEditor->setVaultRoot(vaultRoot);
+        m_webEditor->setCustomCss(ThemeManager::instance().loadVaultCustomCss(vaultRoot));
+    }
+#endif
     if (vaultRoot.trimmed().isEmpty()) {
         return;
     }
@@ -1337,6 +1435,12 @@ void NoteTab::insertTextAtCursor(const QString& text)
         m_mode = Mode::Edit;
         applyMode();
     }
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+    if (m_webEditor && m_mode != Mode::Split) {
+        m_webEditor->insertText(text);
+        return;
+    }
+#endif
     QTextCursor cursor = m_editor->textCursor();
     cursor.insertText(text);
     m_editor->setTextCursor(cursor);
@@ -1409,7 +1513,14 @@ bool NoteTab::handlePasteImage(const QImage& image)
     }
 
     invalidateVaultRenderCache(m_vaultRoot);
-    m_editor->textCursor().insertText(QStringLiteral("![[%1]]").arg(fileName));
+    const QString wiki = QStringLiteral("![[%1]]").arg(fileName);
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+    if (m_webEditor && m_mode != Mode::Split) {
+        m_webEditor->insertText(wiki);
+        return true;
+    }
+#endif
+    m_editor->textCursor().insertText(wiki);
     return true;
 }
 
@@ -1596,7 +1707,7 @@ void NoteTab::activateWikilink(const QString& target, const QString& anchor)
     }
 }
 
-void NoteTab::showHoverCard(const QString& target, bool dangling)
+void NoteTab::showHoverCard(const QString& target, bool dangling, const QPoint& anchorPos)
 {
     m_hoverTitle->setText(target);
     const auto cached = m_hoverCache.constFind(target);
@@ -1623,8 +1734,9 @@ void NoteTab::showHoverCard(const QString& target, bool dangling)
     m_hoverCard->setMaximumWidth(340);
     m_hoverCard->adjustSize();
 
-    QPoint position = QCursor::pos() + QPoint(16, 20);
-    const QScreen* screen = QApplication::screenAt(QCursor::pos());
+    const QPoint origin = anchorPos.isNull() ? QCursor::pos() : anchorPos;
+    QPoint position = origin + QPoint(16, 20);
+    const QScreen* screen = QApplication::screenAt(origin);
     if (screen) {
         const QRect available = screen->availableGeometry();
         if (position.x() + m_hoverCard->width() > available.right()) {
@@ -1650,17 +1762,40 @@ void NoteTab::setNoteTitles(const QSet<QString>& titles)
     if (m_highlighter) {
         m_highlighter->setKnownTitles(titles);
     }
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+    if (m_webEditor) {
+        m_webEditor->setKnownTitles(titles);
+    }
+#endif
 }
 
 void NoteTab::setCompletionItems(const QVector<CompletionItem>& items)
 {
     m_completionItems = items;
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+    if (m_webEditor) {
+        QJsonArray arr;
+        for (const CompletionItem& item : items) {
+            QJsonObject obj;
+            obj.insert(QStringLiteral("label"), item.label);
+            obj.insert(QStringLiteral("insert"), item.insert);
+            obj.insert(QStringLiteral("search"), item.search);
+            arr.append(obj);
+        }
+        m_webEditor->setCompletionItems(arr);
+    }
+#endif
 }
 
 void NoteTab::setHeadings(const QString& targetTitle, const QStringList& headings)
 {
     m_headingTarget = targetTitle;
     m_headingCache = headings;
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+    if (m_webEditor) {
+        m_webEditor->setHeadings(targetTitle, headings);
+    }
+#endif
     maybeShowCompletion();
 }
 
@@ -1668,7 +1803,7 @@ void NoteTab::setLivePreviewMarkdown(const QString& previewMarkdown)
 {
     const bool changed = (m_previewSource != previewMarkdown);
     m_previewSource = previewMarkdown;
-    if (m_mode == Mode::Edit) {
+    if (m_mode == Mode::Edit || m_mode == Mode::Source) {
         return;
     }
     const QString current = m_editor ? m_editor->toPlainText() : QString();
@@ -1692,6 +1827,12 @@ void NoteTab::showPageFind()
         m_mode = Mode::Edit;
         applyMode();
     }
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+    if (m_webEditor && m_mode != Mode::Split) {
+        m_webEditor->openFind();
+        return;
+    }
+#endif
     m_findBar->show();
     if (m_findEdit->text().isEmpty()) {
         const QTextCursor cursor = m_editor->textCursor();
@@ -2181,6 +2322,11 @@ void NoteTab::setTheme(const ThemeColors& colors)
     m_colors = colors;
     refreshPreview();
 
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+    if (m_webEditor) {
+        m_webEditor->setTheme(colors);
+    }
+#endif
     if (m_highlighter) {
         m_highlighter->setTheme(colors);
     }
@@ -2230,18 +2376,38 @@ void NoteTab::setTheme(const ThemeColors& colors)
 void NoteTab::applyMode()
 {
     const bool showEditor = (m_mode != Mode::Preview);
-    const bool showPreview = (m_mode != Mode::Edit);
+    const bool showPreview = (m_mode != Mode::Edit && m_mode != Mode::Source);
+
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+    if (m_webEditor) {
+        if (m_mode == Mode::Split) {
+            m_webEditor->hide();
+            m_splitter->show();
+        } else {
+            m_splitter->hide();
+            m_webEditor->show();
+            const QString webMode = (m_mode == Mode::Preview)
+                ? QStringLiteral("reading")
+                : ((m_mode == Mode::Source) ? QStringLiteral("source") : QStringLiteral("live"));
+            m_webEditor->setMode(webMode);
+        }
+    }
+#endif
 
     m_editor->setVisible(showEditor);
     m_preview->setVisible(showPreview);
     m_splitButton->setChecked(m_mode == Mode::Split);
     m_modeButton->setVisible(m_mode != Mode::Split);
 
-    if (m_mode != Mode::Edit) {
+    if (m_mode != Mode::Edit && m_mode != Mode::Source) {
         closeCompletion();
     }
 
-    if (m_mode == Mode::Split || m_mode == Mode::Preview) {
+    bool usingWeb = false;
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+    usingWeb = (m_webEditor != nullptr);
+#endif
+    if (m_mode == Mode::Split || (showPreview && !usingWeb)) {
         const QString current = m_editor->toPlainText();
         const bool needPreviewRefresh = (current != m_lastRenderedRaw)
             || (current == m_liveSnapshot && m_previewSource != m_lastRenderedPreview);
@@ -2264,12 +2430,12 @@ void NoteTab::applyMode()
     }
 
     const QColor iconColor = m_colors.dark ? QColor(0xac, 0xac, 0xb2) : QColor(0x4b, 0x4b, 0x52);
-    m_modeButton->setIcon(makeIcon(m_mode == Mode::Edit ? UiIcon::Book : UiIcon::Pencil,
-                                   iconColor));
-    m_modeButton->setText(m_mode == Mode::Edit ? QStringLiteral("阅读")
-                                               : QStringLiteral("实时编辑"));
-    m_modeButton->setToolTip(m_mode == Mode::Edit ? QStringLiteral("切换到沉浸阅读视图（Ctrl+E）")
-                                                  : QStringLiteral("切换到实时预览编辑（Ctrl+E，或双击正文编辑）"));
+    const bool isEditing = (m_mode == Mode::Edit || m_mode == Mode::Source);
+    m_modeButton->setIcon(makeIcon(isEditing ? UiIcon::Book : UiIcon::Pencil, iconColor));
+    m_modeButton->setText(isEditing ? QStringLiteral("阅读")
+                                    : QStringLiteral("实时编辑"));
+    m_modeButton->setToolTip(isEditing ? QStringLiteral("切换到沉浸阅读视图（Ctrl+E）")
+                                       : QStringLiteral("切换到实时预览编辑（Ctrl+E，或双击正文编辑）"));
     updatePreviewMargins();
     updateEditorMargins();
 }

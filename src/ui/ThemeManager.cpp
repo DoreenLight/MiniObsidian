@@ -5,11 +5,13 @@
 #include <QFileInfo>
 #include <QFontDatabase>
 #include <QHash>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QSettings>
 #include <QtMath>
+#include <cmath>
 
 namespace miniobsidian {
 
@@ -78,6 +80,29 @@ QColor blendColors(const QColor& a, const QColor& b, qreal t)
                             a.blueF() * (1.0 - clamped) + b.blueF() * clamped);
 }
 
+QString evaluateSimpleCalcTokens(QString val)
+{
+    static const QRegularExpression calcRe(
+        QStringLiteral("calc\\(\\s*([0-9.+-]+)(%?)\\s*([+-])\\s*([0-9.+-]+)(%?)\\s*\\)"));
+    int guard = 0;
+    while (guard++ < 8) {
+        const QRegularExpressionMatch m = calcRe.match(val);
+        if (!m.hasMatch()) {
+            break;
+        }
+        const double lhs = m.captured(1).toDouble();
+        const QString lhsUnit = m.captured(2);
+        const QString op = m.captured(3);
+        const double rhs = m.captured(4).toDouble();
+        const QString rhsUnit = m.captured(5);
+        const double res = (op == QLatin1String("-")) ? (lhs - rhs) : (lhs + rhs);
+        const QString unit = !lhsUnit.isEmpty() ? lhsUnit : rhsUnit;
+        val.replace(m.capturedStart(0), m.capturedLength(0),
+                    QString::number(res, 'f', 2) + unit);
+    }
+    return val;
+}
+
 QColor parseColorToken(const QString& raw,
                        const QHash<QString, QString>& vars,
                        int depth = 0)
@@ -90,11 +115,11 @@ QColor parseColorToken(const QString& raw,
         return {};
     }
 
-    // Resolve var(--name[, fallback])
+    // Resolve var(--name[, fallback]) recursively (including nested calc/hsl args)
     static const QRegularExpression varRe(
         QStringLiteral("var\\(\\s*(--[A-Za-z0-9_-]+)\\s*(?:,\\s*([^\\)]+))?\\)"));
     int guard = 0;
-    while (val.contains(QStringLiteral("var(")) && guard++ < 8) {
+    while (val.contains(QStringLiteral("var(")) && guard++ < 16) {
         const QRegularExpressionMatch m = varRe.match(val);
         if (!m.hasMatch()) {
             break;
@@ -108,6 +133,10 @@ QColor parseColorToken(const QString& raw,
             break;
         }
         val.replace(m.capturedStart(0), m.capturedLength(0), replacement);
+    }
+
+    if (val.contains(QStringLiteral("calc("))) {
+        val = evaluateSimpleCalcTokens(val);
     }
 
     if (val.startsWith(QLatin1Char('#'))) {
@@ -127,7 +156,7 @@ QColor parseColorToken(const QString& raw,
     }
 
     static const QRegularExpression hslRe(
-        QStringLiteral("^hsla?\\(\\s*([0-9.+-]+)(?:deg)?\\s*,\\s*([0-9.+-]+)%\\s*,\\s*([0-9.+-]+)%"));
+        QStringLiteral("^hsla?\\(\\s*([0-9.+-]+)(?:deg)?\\s*(?:,|\\s)\\s*([0-9.+-]+)%\\s*(?:,|\\s)\\s*([0-9.+-]+)%"));
     const QRegularExpressionMatch hslM = hslRe.match(val);
     if (hslM.hasMatch()) {
         double h = std::fmod(hslM.captured(1).toDouble(), 360.0);
@@ -688,6 +717,108 @@ void ThemeManager::saveSelectedThemeId(const QString& id) const
     }
     QSettings settings(QStringLiteral("MiniObsidianTeam"), QStringLiteral("MiniObsidian"));
     settings.setValue(QStringLiteral("Theme/selectedId"), id);
+}
+
+QString ThemeManager::preferredVaultThemeId(const QString& vaultRoot) const
+{
+    if (vaultRoot.trimmed().isEmpty()) {
+        return {};
+    }
+    QFile f(QDir(vaultRoot).filePath(QStringLiteral(".obsidian/appearance.json")));
+    if (!f.open(QIODevice::ReadOnly)) {
+        return {};
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+    if (!doc.isObject()) {
+        return {};
+    }
+    const QJsonObject obj = doc.object();
+    const QString cssTheme = obj.value(QStringLiteral("cssTheme")).toString().trimmed();
+    const QString mode = obj.value(QStringLiteral("theme")).toString().trimmed().toLower();
+    const bool hasMode = (mode == QLatin1String("obsidian") || mode == QLatin1String("moonstone"));
+    const bool wantDark = (mode == QLatin1String("obsidian"));
+
+    if (!cssTheme.isEmpty()) {
+        QString slug = cssTheme.toLower();
+        slug.replace(QRegularExpression(QStringLiteral("[^a-z0-9_-]+")), QStringLiteral("-"));
+        for (const ThemeColors& t : m_themes) {
+            if (hasMode && t.dark != wantDark) {
+                continue;
+            }
+            if (t.familyId.compare(slug, Qt::CaseInsensitive) == 0
+                || t.familyId.compare(QStringLiteral("obs-") + slug, Qt::CaseInsensitive) == 0
+                || t.displayName.contains(cssTheme, Qt::CaseInsensitive)) {
+                return t.id;
+            }
+        }
+        // Fallback when only one polarity (light or dark) of the theme exists
+        for (const ThemeColors& t : m_themes) {
+            if (t.familyId.compare(slug, Qt::CaseInsensitive) == 0
+                || t.familyId.compare(QStringLiteral("obs-") + slug, Qt::CaseInsensitive) == 0
+                || t.displayName.contains(cssTheme, Qt::CaseInsensitive)) {
+                return t.id;
+            }
+        }
+    }
+    if (hasMode) {
+        return wantDark ? QStringLiteral("typewriter-dark") : QStringLiteral("typewriter-light");
+    }
+    return {};
+}
+
+QString ThemeManager::loadVaultCustomCss(const QString& vaultRoot) const
+{
+    if (vaultRoot.trimmed().isEmpty()) {
+        return {};
+    }
+    const QDir obsDir(QDir(vaultRoot).filePath(QStringLiteral(".obsidian")));
+    if (!obsDir.exists()) {
+        return {};
+    }
+    QFile appFile(obsDir.filePath(QStringLiteral("appearance.json")));
+    if (!appFile.open(QIODevice::ReadOnly)) {
+        return {};
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(appFile.readAll());
+    if (!doc.isObject()) {
+        return {};
+    }
+    const QJsonArray snippets = doc.object().value(QStringLiteral("enabledCssSnippets")).toArray();
+    if (snippets.isEmpty()) {
+        return {};
+    }
+
+    const QDir snippetsDir(obsDir.filePath(QStringLiteral("snippets")));
+    const QString snippetsCanon = QFileInfo(snippetsDir.absolutePath()).canonicalFilePath();
+    if (snippetsCanon.isEmpty()) {
+        return {};
+    }
+
+    QString combined;
+    for (const QJsonValue& val : snippets) {
+        QString name = val.toString().trimmed();
+        if (name.isEmpty()) {
+            continue;
+        }
+        if (!name.endsWith(QStringLiteral(".css"), Qt::CaseInsensitive)) {
+            name += QStringLiteral(".css");
+        }
+        const QFileInfo fi(snippetsDir.filePath(name));
+        if (!fi.isFile()) {
+            continue;
+        }
+        const QString canon = fi.canonicalFilePath();
+        if (!canon.startsWith(snippetsCanon + QLatin1Char('/'))
+            && !canon.startsWith(snippetsCanon + QLatin1Char('\\'))) {
+            continue;
+        }
+        QFile cssFile(canon);
+        if (cssFile.open(QIODevice::ReadOnly)) {
+            combined.append(QStringLiteral("\n/* snippet: %1 */\n").arg(name));
+            combined.append(QString::fromUtf8(cssFile.readAll()));
+        }
+    }
+    return combined;
 }
 
 } // namespace miniobsidian

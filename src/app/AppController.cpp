@@ -226,6 +226,12 @@ void AppController::connectWindowSignals()
             this, &AppController::onRenameNoteRequested);
     connect(m_window, &MainWindow::deleteNoteRequested,
             this, &AppController::onDeleteNoteRequested);
+    connect(m_window, &MainWindow::createFolderRequested,
+            this, &AppController::onCreateFolderRequested);
+    connect(m_window, &MainWindow::renameFolderRequested,
+            this, &AppController::onRenameFolderRequested);
+    connect(m_window, &MainWindow::deleteFolderRequested,
+            this, &AppController::onDeleteFolderRequested);
     connect(m_window, &MainWindow::wikilinkClicked,
             this, &AppController::onWikilinkClicked);
     connect(m_window, &MainWindow::searchRequested,
@@ -958,6 +964,100 @@ void AppController::onDeleteNoteRequested(const QString& relPath)
     }
 
     if (m_activeRelPath == relPath) {
+        m_activeRelPath.clear();
+    }
+    invalidateVaultRenderCache(m_repo->vaultRootPath());
+    refreshVaultViews(true, false);
+    rebuildFileWatcher();
+}
+
+void AppController::onCreateFolderRequested(const QString& relFolder)
+{
+    if (!m_repo || !m_repo->isOpen()) {
+        return;
+    }
+    suppressWatcherTemporarily();
+    QString err;
+    if (!m_repo->createFolder(relFolder, &err)) {
+        emit errorOccurred(err.isEmpty() ? QStringLiteral("创建文件夹失败: ") + relFolder : err);
+        return;
+    }
+    rebuildFileWatcher();
+    refreshVaultViews(true, false);
+}
+
+void AppController::onRenameFolderRequested(const QString& oldFolder, const QString& newFolder)
+{
+    if (!m_repo || !m_repo->isOpen() || oldFolder.trimmed().isEmpty()) {
+        return;
+    }
+    flushPendingSaves();
+    suppressWatcherTemporarily();
+    QString err;
+    if (!m_repo->renameFolder(oldFolder, newFolder, &err)) {
+        emit errorOccurred(err.isEmpty() ? QStringLiteral("重命名文件夹失败: ") + newFolder : err);
+        return;
+    }
+
+    QString normOld = oldFolder.trimmed();
+    QString normNew = newFolder.trimmed();
+    normOld.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    normNew.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    while (normOld.endsWith(QLatin1Char('/'))) normOld.chop(1);
+    while (normNew.endsWith(QLatin1Char('/'))) normNew.chop(1);
+
+    const QString oldPrefix = normOld + QLatin1Char('/');
+    const QStringList tracked = m_loadedMtimeMs.keys();
+    for (const QString& p : tracked) {
+        if (p.startsWith(oldPrefix)) {
+            m_loadedMtimeMs.remove(p);
+            m_dirtyNotes.remove(p);
+            m_pendingSaves.remove(p);
+        } else if (!m_dirtyNotes.contains(p)) {
+            const qint64 mtime = m_repo->getDiskMtimeMs(p);
+            if (mtime > 0) {
+                m_loadedMtimeMs.insert(p, mtime);
+            }
+        }
+    }
+    if (m_activeRelPath.startsWith(oldPrefix)) {
+        m_activeRelPath = normNew + QLatin1Char('/') + m_activeRelPath.mid(oldPrefix.size());
+    }
+
+    invalidateVaultRenderCache(m_repo->vaultRootPath());
+    refreshVaultViews(true, false);
+    rebuildFileWatcher();
+    if (!m_activeRelPath.isEmpty() && m_repo->readNote(m_activeRelPath).has_value()) {
+        openAndRenderNote(m_activeRelPath);
+    }
+}
+
+void AppController::onDeleteFolderRequested(const QString& relFolder)
+{
+    if (!m_repo || !m_repo->isOpen() || relFolder.trimmed().isEmpty()) {
+        return;
+    }
+    flushPendingSaves();
+    suppressWatcherTemporarily();
+
+    QString norm = relFolder.trimmed();
+    norm.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    while (norm.endsWith(QLatin1Char('/'))) norm.chop(1);
+    const QString prefix = norm + QLatin1Char('/');
+
+    QString err;
+    if (!m_repo->deleteFolder(norm, &err)) {
+        emit errorOccurred(err.isEmpty() ? QStringLiteral("删除文件夹失败: ") + norm : err);
+        return;
+    }
+    for (const QString& p : m_loadedMtimeMs.keys()) {
+        if (p.startsWith(prefix)) {
+            m_loadedMtimeMs.remove(p);
+            m_dirtyNotes.remove(p);
+            m_pendingSaves.remove(p);
+        }
+    }
+    if (m_activeRelPath.startsWith(prefix)) {
         m_activeRelPath.clear();
     }
     invalidateVaultRenderCache(m_repo->vaultRootPath());
@@ -1923,6 +2023,7 @@ void AppController::refreshVaultViews(bool structureChanged, bool immediateGraph
         const QVector<NoteMeta> notes = m_repo->listAllNotes();
         const QHash<QString, int> folderCounts = m_repo->folderNoteCounts();
         m_window->setNoteTree(notes, folderCounts);
+        m_window->setAttachments(m_repo->listAttachments());
         m_window->setTemplates(m_repo->listTemplates());
     }
 

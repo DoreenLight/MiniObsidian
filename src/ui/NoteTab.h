@@ -26,6 +26,9 @@ class QUrl;
 namespace miniobsidian {
 
 class MarkdownHighlighter;
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+class WebNoteEditor;
+#endif
 
 struct OutlineEntry {
     int level = 1;   // 1..6, parsed from # .. ######
@@ -146,6 +149,7 @@ private:
     enum class Mode {
         Edit,
         Preview,
+        Source,
         Split
     };
 
@@ -166,7 +170,7 @@ private:
     void emitStatus();
     void updateBreadcrumb();
     void updateBadge();
-    void showHoverCard(const QString& target, bool dangling);
+    void showHoverCard(const QString& target, bool dangling, const QPoint& anchorPos = {});
     void hideHoverCard();
 
     bool handleEditorKey(QKeyEvent* event);
@@ -209,6 +213,9 @@ private:
     QSplitter* m_splitter = nullptr;
     QToolButton* m_modeButton = nullptr;
     QToolButton* m_splitButton = nullptr;
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+    WebNoteEditor* m_webEditor = nullptr;
+#endif
 
     // Page find & replace (Ctrl+F / Ctrl+H)
     QWidget* m_findBar = nullptr;

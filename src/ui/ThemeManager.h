@@ -32,6 +32,8 @@ public:
 
     QString savedThemeId() const;
     void saveSelectedThemeId(const QString& id) const;
+    QString preferredVaultThemeId(const QString& vaultRoot) const;
+    QString loadVaultCustomCss(const QString& vaultRoot) const;
 
     static void registerEmbeddedCssFonts(const QByteArray& rawCss);
 

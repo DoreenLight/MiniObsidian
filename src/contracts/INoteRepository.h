@@ -97,6 +97,33 @@ public:
         Q_UNUSED(relPath);
         return {};
     }
+
+    // --- [v3.0] Folder management & vault attachments ---
+    virtual bool createFolder(const QString& relFolder, QString* errorMsg = nullptr)
+    {
+        Q_UNUSED(relFolder);
+        Q_UNUSED(errorMsg);
+        return false;
+    }
+
+    virtual bool renameFolder(const QString& oldFolder,
+                              const QString& newFolder,
+                              QString* errorMsg = nullptr)
+    {
+        Q_UNUSED(oldFolder);
+        Q_UNUSED(newFolder);
+        Q_UNUSED(errorMsg);
+        return false;
+    }
+
+    virtual bool deleteFolder(const QString& relFolder, QString* errorMsg = nullptr)
+    {
+        Q_UNUSED(relFolder);
+        Q_UNUSED(errorMsg);
+        return false;
+    }
+
+    virtual QStringList listAttachments() const { return {}; }
 };
 
 } // namespace miniobsidian

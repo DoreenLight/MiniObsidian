@@ -631,6 +631,45 @@ private slots:
         QCOMPARE(repo.readTemplate(QStringLiteral("资料库/插件模版/采集模版.md")).value_or(""),
                  QStringLiteral("<% tp.date.now(\"YYYY-MM-DD\") %>"));
     }
+
+    void folderCrudAndAttachments()
+    {
+        QString err;
+        QVERIFY2(repo.createFolder(QStringLiteral("旧目录/子目录"), &err), qPrintable(err));
+        QVERIFY(QFileInfo(vault->filePath(QStringLiteral("旧目录/子目录"))).isDir());
+
+        // Add note inside folder, an explicit-path incoming link, and a PDF attachment
+        ParsedNote targetParsed;
+        targetParsed.title = QStringLiteral("目标");
+        QVERIFY(repo.createNote(QStringLiteral("旧目录/子目录/目标.md"),
+                                QStringLiteral("# 目标\n正文"),
+                                targetParsed));
+        ParsedNote homeParsed;
+        homeParsed.title = QStringLiteral("首页");
+        homeParsed.outgoingLinks = {
+            NoteLink{QStringLiteral("首页.md"), QStringLiteral("旧目录/子目录/目标"), QString(), QString(), false}};
+        QVERIFY(repo.createNote(QStringLiteral("首页.md"),
+                                QStringLiteral("引用 [[旧目录/子目录/目标]]"),
+                                homeParsed));
+        write("旧目录/手册.pdf", "%PDF-1.4\n");
+
+        const QStringList attachments = repo.listAttachments();
+        QVERIFY(attachments.contains(QStringLiteral("旧目录/手册.pdf")));
+
+        // Rename folder and verify note, wikilink, and attachment all move cleanly
+        QVERIFY2(repo.renameFolder(QStringLiteral("旧目录"), QStringLiteral("新目录"), &err), qPrintable(err));
+        QVERIFY(!QFileInfo::exists(vault->filePath(QStringLiteral("旧目录"))));
+        QVERIFY(repo.readNote(QStringLiteral("新目录/子目录/目标.md")).has_value());
+        const auto home = repo.readNote(QStringLiteral("首页.md"));
+        QVERIFY(home.has_value());
+        QVERIFY(home->content.contains(QStringLiteral("[[新目录/子目录/目标]]")));
+        QVERIFY(repo.listAttachments().contains(QStringLiteral("新目录/手册.pdf")));
+
+        // Delete folder and verify note index & disk are removed
+        QVERIFY2(repo.deleteFolder(QStringLiteral("新目录"), &err), qPrintable(err));
+        QVERIFY(!QFileInfo::exists(vault->filePath(QStringLiteral("新目录"))));
+        QVERIFY(!repo.readNote(QStringLiteral("新目录/子目录/目标.md")).has_value());
+    }
 };
 
 QTEST_GUILESS_MAIN(TestData)

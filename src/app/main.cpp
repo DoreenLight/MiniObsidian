@@ -2,6 +2,9 @@
 #include "core/DefaultKnowledgeEngine.h"
 #include "data/SqliteNoteRepository.h"
 #include "ui/MainWindow.h"
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+#include "ui/WebNoteEditor.h"
+#endif
 
 #include <QApplication>
 #include <QIcon>
@@ -10,6 +13,9 @@
 
 int main(int argc, char* argv[])
 {
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+    miniobsidian::WebNoteEditor::registerUrlSchemes();
+#endif
     QApplication app(argc, argv);
     miniobsidian::registerContractMetaTypes();
     app.setApplicationName(QStringLiteral("MiniObsidian"));

@@ -66,6 +66,13 @@ public:
     QVector<UnlinkedMention> findUnlinkedMentions(const QString& relPath, int maxResults = 50) const override;
     QVector<QPair<int, QString>> getNoteHeadings(const QString& relPath) const override;
 
+    bool createFolder(const QString& relFolder, QString* errorMsg = nullptr) override;
+    bool renameFolder(const QString& oldFolder,
+                      const QString& newFolder,
+                      QString* errorMsg = nullptr) override;
+    bool deleteFolder(const QString& relFolder, QString* errorMsg = nullptr) override;
+    QStringList listAttachments() const override;
+
     bool beginBulkIndex(QString* errorMsg = nullptr);
     bool endBulkIndex(QString* errorMsg = nullptr);
     void rollbackBulkIndex();

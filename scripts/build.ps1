@@ -3,6 +3,9 @@ param(
     [switch]$Run,
     [switch]$Deploy,
     [switch]$Clean,
+    [ValidateSet("MinGW", "MSVC")]
+    [string]$Toolchain = "MinGW",
+    [switch]$EnableWebEngine,
     [string]$BuildType = "Debug"
 )
 
@@ -28,17 +31,44 @@ if ($RepoRoot -match '[^\x00-\x7F]') {
     $EffectiveRoot = $linkPath
 }
 
-$BuildDir = Join-Path $EffectiveRoot "build"
+$BuildDir = Join-Path $EffectiveRoot ($(if ($Toolchain -eq "MSVC") { "build-msvc" } else { "build" }))
 
-function Resolve-QtPrefix {
+function Import-Vs2022Env {
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    if (-not (Test-Path $vswhere)) {
+        throw "Could not locate vswhere.exe to initialize Visual Studio 2022 environment."
+    }
+    $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    if (-not $vsPath) {
+        $vsPath = & $vswhere -latest -property installationPath
+    }
+    $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+    if (-not (Test-Path $vcvars)) {
+        throw "Could not locate vcvars64.bat under '$vsPath'."
+    }
+    Write-Host "Loading MSVC env from: $vcvars"
+    $envDump = cmd /c "`"$vcvars`" >nul && set"
+    foreach ($line in $envDump) {
+        $eq = $line.IndexOf('=')
+        if ($eq -gt 0) {
+            $name = $line.Substring(0, $eq)
+            $val = $line.Substring($eq + 1)
+            [System.Environment]::SetEnvironmentVariable($name, $val, "Process")
+        }
+    }
+}
+
+function Resolve-QtPrefix([string]$SelectedToolchain) {
     if ($env:QT_PREFIX_PATH -and (Test-Path $env:QT_PREFIX_PATH)) {
         return $env:QT_PREFIX_PATH
     }
 
+    $kitFolder = if ($SelectedToolchain -eq "MSVC") { "msvc2022_64" } else { "mingw_64" }
+
     $qmakeCmd = Get-Command qmake -ErrorAction SilentlyContinue
     if ($qmakeCmd) {
         $prefix = & $qmakeCmd.Source -query QT_INSTALL_PREFIX 2>$null
-        if ($prefix -and (Test-Path $prefix)) {
+        if ($prefix -and (Test-Path $prefix) -and ($prefix -match [regex]::Escape($kitFolder))) {
             return $prefix.Trim()
         }
     }
@@ -51,9 +81,9 @@ function Resolve-QtPrefix {
                 Where-Object { $_.Name -match '^6\.8(\.\d+)?$' } |
                 Sort-Object Name -Descending
             foreach ($verDir in $found) {
-                $mingwDir = Join-Path $verDir.FullName "mingw_64"
-                if (Test-Path (Join-Path $mingwDir "bin\qmake.exe")) {
-                    $candidates += $mingwDir
+                $kitDir = Join-Path $verDir.FullName $kitFolder
+                if (Test-Path (Join-Path $kitDir "bin\qmake.exe")) {
+                    $candidates += $kitDir
                 }
             }
         }
@@ -63,7 +93,7 @@ function Resolve-QtPrefix {
         return $candidates[0]
     }
 
-    throw "Could not find Qt 6.8 mingw_64 installation. Set QT_PREFIX_PATH or ensure qmake is in PATH."
+    throw "Could not find Qt 6.8 $kitFolder installation. Set QT_PREFIX_PATH or install Qt 6.8 $kitFolder."
 }
 
 function Find-ToolInTools([string]$QtRoot, [string]$SubPattern, [string]$ExeRelPath) {
@@ -82,27 +112,14 @@ function Find-ToolInTools([string]$QtRoot, [string]$SubPattern, [string]$ExeRelP
     return $null
 }
 
-$QtPrefix = Resolve-QtPrefix
-# QtPrefix looks like <QtRoot>\6.8.x\mingw_64
+if ($Toolchain -eq "MSVC") {
+    Import-Vs2022Env
+}
+
+$QtPrefix = Resolve-QtPrefix $Toolchain
+# QtPrefix looks like <QtRoot>\6.8.x\<kit>
 $QtVerDir = Split-Path -Parent $QtPrefix
 $QtRoot = Split-Path -Parent $QtVerDir
-
-# Strictly prioritize Qt-bundled MinGW 13.x (prevents picking up older system MinGW like 8.1.0)
-$GxxExe = Find-ToolInTools -QtRoot $QtRoot -SubPattern '^mingw.*13.*' -ExeRelPath "bin\g++.exe"
-if (-not $GxxExe) {
-    $GxxExe = Find-ToolInTools -QtRoot $QtRoot -SubPattern '^mingw.*' -ExeRelPath "bin\g++.exe"
-}
-if (-not $GxxExe) {
-    $gxxCmd = Get-Command g++ -ErrorAction SilentlyContinue
-    if ($gxxCmd) {
-        $GxxExe = $gxxCmd.Source
-    }
-}
-if (-not $GxxExe -or -not (Test-Path $GxxExe)) {
-    throw "Could not locate MinGW g++.exe under '$QtRoot\Tools' or PATH."
-}
-
-$MingwBin = Split-Path -Parent $GxxExe
 
 $CmakeExe = Find-ToolInTools -QtRoot $QtRoot -SubPattern '^CMake.*' -ExeRelPath "bin\cmake.exe"
 if (-not $CmakeExe) {
@@ -124,20 +141,53 @@ if (-not (Test-Path $CtestExe)) {
     if ($ctestCmd) { $CtestExe = $ctestCmd.Source }
 }
 
+$MingwBin = $null
+$CxxCompiler = $null
+if ($Toolchain -eq "MinGW") {
+    # Strictly prioritize Qt-bundled MinGW 13.x (prevents picking up older system MinGW like 8.1.0)
+    $GxxExe = Find-ToolInTools -QtRoot $QtRoot -SubPattern '^mingw.*13.*' -ExeRelPath "bin\g++.exe"
+    if (-not $GxxExe) {
+        $GxxExe = Find-ToolInTools -QtRoot $QtRoot -SubPattern '^mingw.*' -ExeRelPath "bin\g++.exe"
+    }
+    if (-not $GxxExe) {
+        $gxxCmd = Get-Command g++ -ErrorAction SilentlyContinue
+        if ($gxxCmd) { $GxxExe = $gxxCmd.Source }
+    }
+    if (-not $GxxExe -or -not (Test-Path $GxxExe)) {
+        throw "Could not locate MinGW g++.exe under '$QtRoot\Tools' or PATH."
+    }
+    $MingwBin = Split-Path -Parent $GxxExe
+    $CxxCompiler = $GxxExe
+} else {
+    $clCmd = Get-Command cl.exe -ErrorAction SilentlyContinue
+    if (-not $clCmd) {
+        throw "Could not locate cl.exe after loading MSVC environment."
+    }
+    $CxxCompiler = $clCmd.Source
+}
+
 $QtBin = Join-Path $QtPrefix "bin"
 $QtPlugins = Join-Path $QtPrefix "plugins"
 $CmakeBin = Split-Path -Parent $CmakeExe
 $NinjaBin = Split-Path -Parent $NinjaExe
 
-$env:PATH = "$QtBin;$MingwBin;$CmakeBin;$NinjaBin;$env:PATH"
+if ($MingwBin) {
+    $env:PATH = "$QtBin;$MingwBin;$CmakeBin;$NinjaBin;$env:PATH"
+} else {
+    $env:PATH = "$QtBin;$CmakeBin;$NinjaBin;$env:PATH"
+}
 $env:QT_PLUGIN_PATH = $QtPlugins
 
+$WebEngineFlag = if ($EnableWebEngine) { "ON" } else { "OFF" }
+
 Write-Host "=== MiniObsidian Build Environment ==="
-Write-Host "WorkRoot : $EffectiveRoot"
-Write-Host "QtPrefix : $QtPrefix"
-Write-Host "MinGW    : $MingwBin"
-Write-Host "CMake    : $CmakeExe"
-Write-Host "Ninja    : $NinjaExe"
+Write-Host "Toolchain  : $Toolchain (WebEngine=$WebEngineFlag)"
+Write-Host "WorkRoot   : $EffectiveRoot"
+Write-Host "BuildDir   : $BuildDir"
+Write-Host "QtPrefix   : $QtPrefix"
+if ($MingwBin) { Write-Host "MinGW      : $MingwBin" } else { Write-Host "Compiler   : $CxxCompiler" }
+Write-Host "CMake      : $CmakeExe"
+Write-Host "Ninja      : $NinjaExe"
 
 $CacheFile = Join-Path $BuildDir "CMakeCache.txt"
 if (-not $Clean -and (Test-Path $CacheFile)) {
@@ -154,12 +204,21 @@ if ($Clean -and (Test-Path $BuildDir)) {
     Remove-Item -Recurse -Force $BuildDir
 }
 
-if (-not (Test-Path (Join-Path $BuildDir "build.ninja"))) {
+$NeedConfigure = $Clean -or (-not (Test-Path (Join-Path $BuildDir "build.ninja")))
+if (-not $NeedConfigure -and (Test-Path $CacheFile)) {
+    $weLine = Select-String -Path $CacheFile -Pattern '^MINIOBSIDIAN_ENABLE_WEBENGINE:BOOL=(.*)$' | Select-Object -First 1
+    if ($weLine -and ($weLine.Matches[0].Groups[1].Value.Trim() -ne $WebEngineFlag)) {
+        $NeedConfigure = $true
+    }
+}
+
+if ($NeedConfigure) {
     & $CmakeExe -S $EffectiveRoot -B $BuildDir -G "Ninja" `
         "-DCMAKE_BUILD_TYPE=$BuildType" `
         "-DCMAKE_PREFIX_PATH=$QtPrefix" `
-        "-DCMAKE_CXX_COMPILER=$GxxExe" `
-        "-DCMAKE_MAKE_PROGRAM=$NinjaExe"
+        "-DCMAKE_CXX_COMPILER=$CxxCompiler" `
+        "-DCMAKE_MAKE_PROGRAM=$NinjaExe" `
+        "-DMINIOBSIDIAN_ENABLE_WEBENGINE=$WebEngineFlag"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
@@ -175,15 +234,17 @@ if (($Deploy -or -not $HasQtDll) -and (Test-Path $ExePath)) {
         $WindeployExe = Join-Path $QtBin "windeployqt.exe"
     }
     if (Test-Path $WindeployExe) {
-        Write-Host "=== Deploying Qt & MinGW runtime DLLs ==="
+        Write-Host "=== Deploying Qt runtime DLLs ($Toolchain) ==="
         & $WindeployExe --no-translations --no-opengl-sw --dir $AppDir $ExePath
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
-    foreach ($dll in @("libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll")) {
-        $srcDll = Join-Path $MingwBin $dll
-        $dstDll = Join-Path $AppDir $dll
-        if ((Test-Path $srcDll) -and (-not (Test-Path $dstDll))) {
-            Copy-Item $srcDll $dstDll -Force
+    if ($Toolchain -eq "MinGW" -and $MingwBin) {
+        foreach ($dll in @("libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll")) {
+            $srcDll = Join-Path $MingwBin $dll
+            $dstDll = Join-Path $AppDir $dll
+            if ((Test-Path $srcDll) -and (-not (Test-Path $dstDll))) {
+                Copy-Item $srcDll $dstDll -Force
+            }
         }
     }
     $sqlDir = Join-Path $AppDir "sqldrivers"

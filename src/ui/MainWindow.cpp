@@ -6,6 +6,11 @@
 #include "ui/MarkdownRenderer.h"
 #include "ui/NoteTab.h"
 #include "ui/ThemeManager.h"
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+#include "ui/WebNoteEditor.h"
+#include <QWebEngineSettings>
+#include <QWebEngineView>
+#endif
 
 #include <QAction>
 #include <QActionGroup>
@@ -20,6 +25,7 @@
 #include <QDesktopServices>
 #include <QDialog>
 #include <QDir>
+#include <QDropEvent>
 #include <QEvent>
 #include <QFile>
 #include <QFileDialog>
@@ -61,16 +67,87 @@
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
+#include <QUrl>
 #include <QVBoxLayout>
 #include <QWidget>
 #include <QtMath>
 #include <algorithm>
 #include <functional>
-#include <algorithm>
 
 namespace miniobsidian {
 
 namespace {
+
+class VaultFileTree final : public QTreeWidget {
+public:
+    using MoveNoteFn = std::function<void(const QString& oldRelPath, const QString& targetFolder)>;
+    using MoveFolderFn = std::function<void(const QString& oldFolder, const QString& newFolder)>;
+
+    explicit VaultFileTree(QWidget* parent = nullptr)
+        : QTreeWidget(parent)
+    {
+        setDragEnabled(true);
+        setAcceptDrops(true);
+        setDropIndicatorShown(true);
+        setDragDropMode(QAbstractItemView::InternalMove);
+        setDefaultDropAction(Qt::MoveAction);
+    }
+
+    void setMoveHandlers(MoveNoteFn onMoveNote, MoveFolderFn onMoveFolder)
+    {
+        m_onMoveNote = std::move(onMoveNote);
+        m_onMoveFolder = std::move(onMoveFolder);
+    }
+
+protected:
+    void dropEvent(QDropEvent* event) override
+    {
+        QTreeWidgetItem* dragged = currentItem();
+        if (!dragged) {
+            event->ignore();
+            return;
+        }
+        QTreeWidgetItem* target = itemAt(event->position().toPoint());
+        QString targetFolder;
+        if (target != nullptr) {
+            const QString tFolder = target->data(0, Qt::UserRole + 1).toString();
+            const QString tRel = target->data(0, Qt::UserRole).toString();
+            if (tRel.isEmpty() && !tFolder.isEmpty()) {
+                targetFolder = tFolder;
+            } else if (target->parent() != nullptr) {
+                targetFolder = target->parent()->data(0, Qt::UserRole + 1).toString();
+            }
+        }
+
+        const QString draggedRel = dragged->data(0, Qt::UserRole).toString();
+        const bool isAttachment = dragged->data(0, Qt::UserRole + 2).toBool();
+        const QString draggedFolder = dragged->data(0, Qt::UserRole + 1).toString();
+
+        if (!draggedRel.isEmpty() && !isAttachment && m_onMoveNote) {
+            const QString fileName = QFileInfo(draggedRel).fileName();
+            const QString expectedRel = targetFolder.isEmpty()
+                ? fileName
+                : (targetFolder + QLatin1Char('/') + fileName);
+            if (expectedRel != draggedRel) {
+                m_onMoveNote(draggedRel, targetFolder);
+            }
+        } else if (draggedRel.isEmpty() && !draggedFolder.isEmpty() && m_onMoveFolder) {
+            const QString base = QFileInfo(draggedFolder).fileName();
+            const QString nextFolder = targetFolder.isEmpty()
+                ? base
+                : (targetFolder + QLatin1Char('/') + base);
+            if (nextFolder != draggedFolder
+                && !nextFolder.startsWith(draggedFolder + QLatin1Char('/'))) {
+                m_onMoveFolder(draggedFolder, nextFolder);
+            }
+        }
+        event->ignore();
+    }
+
+private:
+    MoveNoteFn m_onMoveNote;
+    MoveFolderFn m_onMoveFolder;
+};
 
 const char* kStyleTemplate = R"(
 QMainWindow, QWidget {
@@ -791,14 +868,14 @@ void MainWindow::setupUi()
     rootLayout->addWidget(createRibbon());
 
     m_leftSidebar = createLeftSidebar();
-    m_centerTabs = qobject_cast<QTabWidget*>(createCenterTabs());
+    QWidget* workspaceWidget = createCenterTabs();
     m_rightPanel = createRightPanel();
 
     m_mainSplitter = new QSplitter(Qt::Horizontal, root);
     m_mainSplitter->setHandleWidth(1);
     m_mainSplitter->setChildrenCollapsible(false);
     m_mainSplitter->addWidget(m_leftSidebar);
-    m_mainSplitter->addWidget(m_centerTabs);
+    m_mainSplitter->addWidget(workspaceWidget);
     m_mainSplitter->addWidget(m_rightPanel);
     m_mainSplitter->setStretchFactor(0, 0);
     m_mainSplitter->setStretchFactor(1, 1);
@@ -948,6 +1025,16 @@ QWidget* MainWindow::createFileTreePage()
         createNoteInFolder(defaultNewNoteFolder());
     });
 
+    auto* newFolderButton = new QToolButton(page);
+    newFolderButton->setObjectName(QStringLiteral("IconButton"));
+    newFolderButton->setIcon(makeIcon(UiIcon::Folder));
+    newFolderButton->setIconSize(QSize(15, 15));
+    newFolderButton->setToolTip(QStringLiteral("新建文件夹"));
+    newFolderButton->setFixedSize(22, 22);
+    connect(newFolderButton, &QToolButton::clicked, this, [this]() {
+        createFolderIn(QString());
+    });
+
     auto* templateButton = new QToolButton(page);
     templateButton->setObjectName(QStringLiteral("IconButton"));
     templateButton->setIcon(makeIcon(UiIcon::Book));
@@ -958,6 +1045,43 @@ QWidget* MainWindow::createFileTreePage()
     m_templateMenu = new QMenu(templateButton);
     templateButton->setMenu(m_templateMenu);
     rebuildTemplateMenu();
+
+    auto* sortButton = new QToolButton(page);
+    sortButton->setObjectName(QStringLiteral("IconButton"));
+    sortButton->setText(QStringLiteral("⇅"));
+    sortButton->setToolTip(QStringLiteral("文件排序方式"));
+    sortButton->setFixedSize(22, 22);
+    connect(sortButton, &QToolButton::clicked, this, [this]() {
+        QMenu menu(this);
+        auto* grp = new QActionGroup(&menu);
+        grp->setExclusive(true);
+        const QStringList labels = {
+            QStringLiteral("名称 (A → Z)"),
+            QStringLiteral("名称 (Z → A)"),
+            QStringLiteral("修改时间 (新 → 旧)"),
+            QStringLiteral("修改时间 (旧 → 新)")
+        };
+        for (int m = 0; m < labels.size(); ++m) {
+            QAction* act = menu.addAction(labels.at(m));
+            act->setCheckable(true);
+            act->setChecked(m_fileSortMode == m);
+            grp->addAction(act);
+            connect(act, &QAction::triggered, this, [this, m]() {
+                if (m_fileSortMode != m) {
+                    m_fileSortMode = m;
+                    setNoteTree(m_allNotes, m_folderCounts);
+                }
+            });
+        }
+        menu.exec(QCursor::pos());
+    });
+
+    auto* revealButton = new QToolButton(page);
+    revealButton->setObjectName(QStringLiteral("IconButton"));
+    revealButton->setText(QStringLiteral("◎"));
+    revealButton->setToolTip(QStringLiteral("在文件树中定位当前笔记"));
+    revealButton->setFixedSize(22, 22);
+    connect(revealButton, &QToolButton::clicked, this, &MainWindow::revealActiveNoteInTree);
 
     auto* collapseButton = new QToolButton(page);
     collapseButton->setObjectName(QStringLiteral("IconButton"));
@@ -970,11 +1094,35 @@ QWidget* MainWindow::createFileTreePage()
     });
 
     actions->addWidget(newNoteButton);
+    actions->addWidget(newFolderButton);
     actions->addWidget(templateButton);
+    actions->addWidget(sortButton);
+    actions->addWidget(revealButton);
     actions->addWidget(collapseButton);
     layout->addLayout(actions);
 
-    m_fileTree = new QTreeWidget(page);
+    m_fileFilterEdit = new QLineEdit(page);
+    m_fileFilterEdit->setObjectName(QStringLiteral("SearchInput"));
+    m_fileFilterEdit->setPlaceholderText(QStringLiteral("筛选文件…"));
+    m_fileFilterEdit->setClearButtonEnabled(true);
+    m_fileFilterEdit->setFixedHeight(24);
+    connect(m_fileFilterEdit, &QLineEdit::textChanged,
+            this, [this](const QString&) { applyFileTreeFilter(); });
+    layout->addWidget(m_fileFilterEdit);
+
+    auto* tree = new VaultFileTree(page);
+    tree->setMoveHandlers(
+        [this](const QString& oldRel, const QString& targetFolder) {
+            const QString fileName = QFileInfo(oldRel).fileName();
+            const QString targetSpec = targetFolder.isEmpty()
+                ? (QStringLiteral("./") + fileName)
+                : (targetFolder + QLatin1Char('/') + fileName);
+            emit renameNoteRequested(oldRel, targetSpec);
+        },
+        [this](const QString& oldFolder, const QString& newFolder) {
+            emit renameFolderRequested(oldFolder, newFolder);
+        });
+    m_fileTree = tree;
     m_fileTree->setHeaderHidden(true);
     m_fileTree->setFrameShape(QFrame::NoFrame);
     m_fileTree->setIndentation(12);
@@ -987,7 +1135,12 @@ QWidget* MainWindow::createFileTreePage()
 
     connect(m_fileTree, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* item, int) {
         const QString relPath = item->data(0, Qt::UserRole).toString();
-        if (!relPath.isEmpty()) {
+        if (relPath.isEmpty()) {
+            return;
+        }
+        if (item->data(0, Qt::UserRole + 2).toBool()) {
+            openAttachmentTab(relPath);
+        } else {
             emit noteSelected(relPath);
         }
     });
@@ -1104,16 +1257,52 @@ QWidget* MainWindow::createTagsPage()
 
 QWidget* MainWindow::createCenterTabs()
 {
-    m_centerTabs = new QTabWidget(this);
-    m_centerTabs->setObjectName(QStringLiteral("CenterTabs"));
-    m_centerTabs->setDocumentMode(true);
-    m_centerTabs->setTabsClosable(true);
-    m_centerTabs->setMovable(true);
-    m_centerTabs->tabBar()->setExpanding(false);
-    m_centerTabs->tabBar()->setDrawBase(false);
+    m_workspaceSplitter = new QSplitter(Qt::Horizontal, this);
+    m_workspaceSplitter->setObjectName(QStringLiteral("WorkspaceSplitter"));
+    m_workspaceSplitter->setHandleWidth(2);
+    m_workspaceSplitter->setChildrenCollapsible(false);
 
-    connect(m_centerTabs, &QTabWidget::tabCloseRequested, this, &MainWindow::closeTab);
-    connect(m_centerTabs, &QTabWidget::currentChanged, this, [this](int index) {
+    m_centerTabs = new QTabWidget(m_workspaceSplitter);
+    m_centerTabs->setObjectName(QStringLiteral("CenterTabs"));
+    configureTabWidget(m_centerTabs);
+
+    m_secondaryTabs = new QTabWidget(m_workspaceSplitter);
+    m_secondaryTabs->setObjectName(QStringLiteral("SecondaryTabs"));
+    configureTabWidget(m_secondaryTabs);
+    m_secondaryTabs->hide();
+
+    m_workspaceSplitter->addWidget(m_centerTabs);
+    m_workspaceSplitter->addWidget(m_secondaryTabs);
+    m_activeTabWidget = m_centerTabs;
+
+    createWelcomeTab();
+    return m_workspaceSplitter;
+}
+
+void MainWindow::configureTabWidget(QTabWidget* tabs)
+{
+    if (!tabs) {
+        return;
+    }
+    tabs->setDocumentMode(true);
+    tabs->setTabsClosable(true);
+    tabs->setMovable(true);
+    tabs->tabBar()->setExpanding(false);
+    tabs->tabBar()->setDrawBase(false);
+    tabs->tabBar()->setContextMenuPolicy(Qt::CustomContextMenu);
+    tabs->tabBar()->installEventFilter(this);
+
+    connect(tabs->tabBar(), &QWidget::customContextMenuRequested, this,
+            [this, tabs](const QPoint& pos) {
+                showTabContextMenu(tabs, pos);
+            });
+    connect(tabs, &QTabWidget::tabCloseRequested, this, [this, tabs](int index) {
+        closeTabInPane(tabs, index);
+    });
+    connect(tabs, &QTabWidget::currentChanged, this, [this, tabs](int index) {
+        if (m_tabSwitchGuard == 0) {
+            m_activeTabWidget = tabs;
+        }
         refreshActiveNote();
         refreshOutline();
         updateStatusBar();
@@ -1122,16 +1311,32 @@ QWidget* MainWindow::createCenterTabs()
             // back into the controller.
             return;
         }
-        auto* tab = qobject_cast<NoteTab*>(m_centerTabs->widget(index));
+        auto* tab = qobject_cast<NoteTab*>(tabs->widget(index));
         if (tab && !tab->relPath().isEmpty()) {
             // Re-announce the active note so the controller refreshes its
             // content, backlink counts and the relations rail.
             emit noteSelected(tab->relPath());
         }
     });
+}
 
-    createWelcomeTab();
+QTabWidget* MainWindow::activeTabs() const
+{
+    if (m_activeTabWidget && m_activeTabWidget->isVisible()) {
+        return m_activeTabWidget;
+    }
     return m_centerTabs;
+}
+
+QTabWidget* MainWindow::paneForWidget(QWidget* page) const
+{
+    if (page && m_secondaryTabs && m_secondaryTabs->indexOf(page) >= 0) {
+        return m_secondaryTabs;
+    }
+    if (page && m_centerTabs && m_centerTabs->indexOf(page) >= 0) {
+        return m_centerTabs;
+    }
+    return nullptr;
 }
 
 QWidget* MainWindow::createWelcomeTab()
@@ -1509,6 +1714,13 @@ QWidget* MainWindow::createAiPage()
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event)
 {
+    if (event && (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::FocusIn)) {
+        if (m_centerTabs && watched == m_centerTabs->tabBar()) {
+            m_activeTabWidget = m_centerTabs;
+        } else if (m_secondaryTabs && watched == m_secondaryTabs->tabBar()) {
+            m_activeTabWidget = m_secondaryTabs;
+        }
+    }
     if (m_aiScroll && watched == m_aiScroll->viewport() && event && event->type() == QEvent::Resize) {
         resizeAiBubbles();
     }
@@ -1577,13 +1789,15 @@ void MainWindow::closeEvent(QCloseEvent* event)
 QStringList MainWindow::openNoteRelPaths() const
 {
     QStringList paths;
-    if (!m_centerTabs) {
-        return paths;
-    }
-    for (int i = 0; i < m_centerTabs->count(); ++i) {
-        if (auto* tab = qobject_cast<NoteTab*>(m_centerTabs->widget(i))) {
-            if (!tab->relPath().isEmpty()) {
-                paths.push_back(tab->relPath());
+    for (QTabWidget* tabs : {m_centerTabs, m_secondaryTabs}) {
+        if (!tabs) {
+            continue;
+        }
+        for (int i = 0; i < tabs->count(); ++i) {
+            if (auto* tab = qobject_cast<NoteTab*>(tabs->widget(i))) {
+                if (!tab->relPath().isEmpty()) {
+                    paths.push_back(tab->relPath());
+                }
             }
         }
     }
@@ -1614,6 +1828,8 @@ void MainWindow::restoreWindowLayout()
     if (!split.isEmpty() && m_mainSplitter) {
         m_mainSplitter->restoreState(split);
     }
+    const QStringList pinned = settings.value(QStringLiteral("pinnedTabs")).toStringList();
+    m_pinnedTabs = QSet<QString>(pinned.cbegin(), pinned.cend());
     settings.endGroup();
 }
 
@@ -1630,6 +1846,7 @@ void MainWindow::saveWindowLayout() const
     if (m_mainSplitter) {
         settings.setValue(QStringLiteral("splitterState"), m_mainSplitter->saveState());
     }
+    settings.setValue(QStringLiteral("pinnedTabs"), QStringList(m_pinnedTabs.cbegin(), m_pinnedTabs.cend()));
     settings.endGroup();
     settings.sync();
 }
@@ -1718,9 +1935,14 @@ void MainWindow::applyTheme()
     refreshRibbonIcons();
     refreshAiIcons();
 
-    for (int i = 0; i < m_centerTabs->count(); ++i) {
-        if (auto* tab = qobject_cast<NoteTab*>(m_centerTabs->widget(i))) {
-            tab->setTheme(m_colors);
+    for (QTabWidget* tabs : {m_centerTabs, m_secondaryTabs}) {
+        if (!tabs) {
+            continue;
+        }
+        for (int i = 0; i < tabs->count(); ++i) {
+            if (auto* tab = qobject_cast<NoteTab*>(tabs->widget(i))) {
+                tab->setTheme(m_colors);
+            }
         }
     }
     if (m_graphView) {
@@ -1884,7 +2106,10 @@ void MainWindow::showRightPage(int page)
 void MainWindow::showGraphTab()
 {
     createGraphTab();
-    m_centerTabs->setCurrentWidget(m_graphPage);
+    if (QTabWidget* pane = paneForWidget(m_graphPage)) {
+        m_activeTabWidget = pane;
+        pane->setCurrentWidget(m_graphPage);
+    }
 }
 
 void MainWindow::createGraphTab()
@@ -1925,23 +2150,233 @@ void MainWindow::createGraphTab()
 
 void MainWindow::attachTabCloseButton(int index)
 {
-    QWidget* page = m_centerTabs->widget(index);
+    attachTabCloseButton(m_centerTabs, index);
+}
+
+void MainWindow::attachTabCloseButton(QTabWidget* tabs, int index)
+{
+    if (!tabs) {
+        return;
+    }
+    QWidget* page = tabs->widget(index);
     if (!page) {
         return;
     }
 
-    auto* button = new QToolButton(m_centerTabs->tabBar());
+    auto* button = new QToolButton(tabs->tabBar());
     button->setObjectName(QStringLiteral("TabClose"));
     button->setIcon(makeIcon(UiIcon::Close));
     button->setIconSize(QSize(11, 11));
     button->setFixedSize(16, 16);
-    connect(button, &QToolButton::clicked, this, [this, page]() {
-        const int current = m_centerTabs->indexOf(page);
+    connect(button, &QToolButton::clicked, this, [this, tabs, page]() {
+        const int current = tabs->indexOf(page);
         if (current >= 0) {
-            closeTab(current);
+            closeTabInPane(tabs, current);
         }
     });
-    m_centerTabs->tabBar()->setTabButton(index, QTabBar::RightSide, button);
+    tabs->tabBar()->setTabButton(index, QTabBar::RightSide, button);
+}
+
+void MainWindow::refreshPinBadge(QTabWidget* tabs, int index)
+{
+    if (!tabs || index < 0 || index >= tabs->count()) {
+        return;
+    }
+    auto* tab = qobject_cast<NoteTab*>(tabs->widget(index));
+    if (!tab) {
+        return;
+    }
+    const bool pinned = m_pinnedTabs.contains(tab->relPath());
+    tabs->setTabText(index, pinned ? (QStringLiteral("📌 ") + tab->title()) : tab->title());
+    if (pinned) {
+        tabs->tabBar()->setTabButton(index, QTabBar::RightSide, nullptr);
+    } else if (tabs->tabBar()->tabButton(index, QTabBar::RightSide) == nullptr) {
+        attachTabCloseButton(tabs, index);
+    }
+}
+
+void MainWindow::togglePinTab(QTabWidget* tabs, int index)
+{
+    if (!tabs || index < 0 || index >= tabs->count()) {
+        return;
+    }
+    auto* tab = qobject_cast<NoteTab*>(tabs->widget(index));
+    if (!tab || tab->relPath().isEmpty()) {
+        return;
+    }
+    if (m_pinnedTabs.contains(tab->relPath())) {
+        m_pinnedTabs.remove(tab->relPath());
+    } else {
+        m_pinnedTabs.insert(tab->relPath());
+    }
+    refreshPinBadge(tabs, index);
+}
+
+void MainWindow::togglePinCurrentTab()
+{
+    if (QTabWidget* tabs = activeTabs()) {
+        togglePinTab(tabs, tabs->currentIndex());
+    }
+}
+
+void MainWindow::splitCurrentTabRight()
+{
+    if (QTabWidget* tabs = activeTabs()) {
+        moveTabToPane(tabs, tabs->currentIndex(), Qt::Horizontal);
+    }
+}
+
+void MainWindow::moveTabToPane(QTabWidget* source, int index, Qt::Orientation orientation)
+{
+    if (!source || !m_centerTabs || !m_secondaryTabs || !m_workspaceSplitter
+        || index < 0 || index >= source->count()) {
+        return;
+    }
+    QWidget* page = source->widget(index);
+    if (!page) {
+        return;
+    }
+    QTabWidget* dest = (source == m_centerTabs) ? m_secondaryTabs : m_centerTabs;
+    if (dest == m_secondaryTabs) {
+        m_workspaceSplitter->setOrientation(orientation);
+    }
+
+    const QString text = source->tabText(index);
+    const QString tip = source->tabToolTip(index);
+
+    ++m_tabSwitchGuard;
+    source->removeTab(index);
+    if (dest == m_centerTabs && m_welcomePage && m_centerTabs->count() == 1) {
+        const int wi = m_centerTabs->indexOf(m_welcomePage);
+        if (wi >= 0) {
+            m_centerTabs->removeTab(wi);
+            m_welcomePage->deleteLater();
+            m_welcomePage = nullptr;
+        }
+    }
+    const int destIdx = dest->addTab(page, text);
+    dest->setTabToolTip(destIdx, tip);
+    if (auto* noteTab = qobject_cast<NoteTab*>(page)) {
+        refreshPinBadge(dest, destIdx);
+        Q_UNUSED(noteTab);
+    } else {
+        attachTabCloseButton(dest, destIdx);
+    }
+    dest->show();
+    dest->setCurrentIndex(destIdx);
+    m_activeTabWidget = dest;
+    --m_tabSwitchGuard;
+
+    if (dest == m_secondaryTabs && m_workspaceSplitter->sizes().value(1, 0) <= 0) {
+        const int total = qMax(400, orientation == Qt::Horizontal ? m_workspaceSplitter->width()
+                                                                : m_workspaceSplitter->height());
+        m_workspaceSplitter->setSizes({total / 2, total / 2});
+    }
+    if (m_secondaryTabs->count() == 0) {
+        m_secondaryTabs->hide();
+        m_activeTabWidget = m_centerTabs;
+    }
+    if (m_centerTabs->count() == 0) {
+        createWelcomeTab();
+    }
+    refreshActiveNote();
+    refreshOutline();
+    updateStatusBar();
+}
+
+void MainWindow::showTabContextMenu(QTabWidget* tabs, const QPoint& pos)
+{
+    if (!tabs) {
+        return;
+    }
+    const int index = tabs->tabBar()->tabAt(pos);
+    if (index < 0) {
+        return;
+    }
+    QWidget* page = tabs->widget(index);
+    auto* noteTab = qobject_cast<NoteTab*>(page);
+    const QString relPath = noteTab ? noteTab->relPath()
+                                    : page->property("attachmentRelPath").toString();
+
+    QMenu menu(this);
+    QAction* pinAct = nullptr;
+    if (noteTab) {
+        pinAct = menu.addAction(m_pinnedTabs.contains(relPath) ? QStringLiteral("取消固定标签")
+                                                               : QStringLiteral("固定标签"));
+        menu.addSeparator();
+    }
+
+    QAction* splitRightAct = (tabs == m_centerTabs)
+        ? menu.addAction(QStringLiteral("向右分屏"))
+        : nullptr;
+    QAction* splitDownAct = (tabs == m_centerTabs)
+        ? menu.addAction(QStringLiteral("向下分屏"))
+        : nullptr;
+    QAction* movePrimaryAct = (tabs == m_secondaryTabs)
+        ? menu.addAction(QStringLiteral("移回主标签栏"))
+        : nullptr;
+
+    menu.addSeparator();
+    QAction* closeOtherAct = menu.addAction(QStringLiteral("关闭其他标签"));
+    QAction* closeRightAct = menu.addAction(QStringLiteral("关闭右侧标签"));
+
+    QAction* copyWikiAct = nullptr;
+    QAction* copyPathAct = nullptr;
+    QAction* revealExplorerAct = nullptr;
+    if (!relPath.isEmpty()) {
+        menu.addSeparator();
+        if (noteTab) {
+            copyWikiAct = menu.addAction(QStringLiteral("复制 [[双链]]"));
+        }
+        copyPathAct = menu.addAction(QStringLiteral("复制相对路径"));
+        revealExplorerAct = menu.addAction(QStringLiteral("在资源管理器中显示"));
+    }
+
+    QAction* chosen = menu.exec(tabs->tabBar()->mapToGlobal(pos));
+    if (!chosen) {
+        return;
+    }
+    if (pinAct && chosen == pinAct) {
+        togglePinTab(tabs, index);
+    } else if (splitRightAct && chosen == splitRightAct) {
+        moveTabToPane(tabs, index, Qt::Horizontal);
+    } else if (splitDownAct && chosen == splitDownAct) {
+        moveTabToPane(tabs, index, Qt::Vertical);
+    } else if (movePrimaryAct && chosen == movePrimaryAct) {
+        moveTabToPane(tabs, index, Qt::Horizontal);
+    } else if (chosen == closeOtherAct) {
+        for (int i = tabs->count() - 1; i >= 0; --i) {
+            if (i == index) {
+                continue;
+            }
+            if (auto* nt = qobject_cast<NoteTab*>(tabs->widget(i))) {
+                if (m_pinnedTabs.contains(nt->relPath())) {
+                    continue;
+                }
+            }
+            closeTabInPane(tabs, i);
+        }
+    } else if (chosen == closeRightAct) {
+        for (int i = tabs->count() - 1; i > index; --i) {
+            if (auto* nt = qobject_cast<NoteTab*>(tabs->widget(i))) {
+                if (m_pinnedTabs.contains(nt->relPath())) {
+                    continue;
+                }
+            }
+            closeTabInPane(tabs, i);
+        }
+    } else if (copyWikiAct && chosen == copyWikiAct) {
+        if (QClipboard* cb = QApplication::clipboard()) {
+            cb->setText(QStringLiteral("[[%1]]").arg(noteTitleFromPath(relPath)));
+        }
+    } else if (copyPathAct && chosen == copyPathAct) {
+        if (QClipboard* cb = QApplication::clipboard()) {
+            cb->setText(relPath);
+        }
+    } else if (revealExplorerAct && chosen == revealExplorerAct && !m_vaultRoot.isEmpty()) {
+        const QString absPath = QDir(m_vaultRoot).filePath(relPath);
+        QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(absPath).absolutePath()));
+    }
 }
 
 void MainWindow::chooseVaultDirectory()
@@ -1958,20 +2393,37 @@ void MainWindow::showTreeContextMenu(const QPoint& pos)
     QTreeWidgetItem* item = m_fileTree->itemAt(pos);
     QString relPath;
     QString folder;
+    bool isAttachment = false;
+    bool isFolder = false;
     if (item) {
         relPath = item->data(0, Qt::UserRole).toString();
-        QStringList parts;
-        for (QTreeWidgetItem* parent = relPath.isEmpty() ? item : item->parent(); parent;
-             parent = parent->parent()) {
-            parts.prepend(parent->text(0));
+        isAttachment = item->data(0, Qt::UserRole + 2).toBool();
+        if (relPath.isEmpty()) {
+            isFolder = true;
+            folder = item->data(0, Qt::UserRole + 1).toString();
+        } else {
+            folder = item->parent() ? item->parent()->data(0, Qt::UserRole + 1).toString() : QString();
         }
-        folder = parts.join(QLatin1Char('/'));
     }
 
     QMenu menu(this);
     QAction* newNoteAction = menu.addAction(QStringLiteral("新建笔记"));
-    QAction* renameAction = relPath.isEmpty() ? nullptr : menu.addAction(QStringLiteral("重命名"));
-    QAction* deleteAction = relPath.isEmpty() ? nullptr : menu.addAction(QStringLiteral("删除"));
+    QAction* newFolderAction = menu.addAction(QStringLiteral("新建文件夹…"));
+    QAction* renameAction = (!relPath.isEmpty() && !isAttachment)
+        ? menu.addAction(QStringLiteral("重命名"))
+        : nullptr;
+    QAction* renameFolderAction = (isFolder && !folder.isEmpty())
+        ? menu.addAction(QStringLiteral("重命名文件夹…"))
+        : nullptr;
+    QAction* revealAction = (!relPath.isEmpty() || !folder.isEmpty())
+        ? menu.addAction(QStringLiteral("在资源管理器中显示"))
+        : nullptr;
+    QAction* deleteAction = (!relPath.isEmpty() && !isAttachment)
+        ? menu.addAction(QStringLiteral("删除（移入回收站）"))
+        : nullptr;
+    QAction* deleteFolderAction = (isFolder && !folder.isEmpty())
+        ? menu.addAction(QStringLiteral("删除文件夹（移入回收站）"))
+        : nullptr;
     menu.addSeparator();
     QAction* openDirAction = menu.addAction(QStringLiteral("打开知识库目录…"));
 
@@ -1982,13 +2434,237 @@ void MainWindow::showTreeContextMenu(const QPoint& pos)
 
     if (chosen == newNoteAction) {
         createNoteInFolder(folder);
+    } else if (chosen == newFolderAction) {
+        createFolderIn(folder);
     } else if (renameAction && chosen == renameAction) {
         renameNoteAt(relPath);
+    } else if (renameFolderAction && chosen == renameFolderAction) {
+        renameFolderAt(folder);
+    } else if (revealAction && chosen == revealAction && !m_vaultRoot.isEmpty()) {
+        const QString abs = QDir(m_vaultRoot).filePath(!relPath.isEmpty() ? relPath : folder);
+        const QFileInfo fi(abs);
+        QDesktopServices::openUrl(
+            QUrl::fromLocalFile(fi.isDir() ? fi.absoluteFilePath() : fi.absolutePath()));
     } else if (deleteAction && chosen == deleteAction) {
         deleteNoteAt(relPath);
+    } else if (deleteFolderAction && chosen == deleteFolderAction) {
+        deleteFolderAt(folder);
     } else if (chosen == openDirAction) {
         chooseVaultDirectory();
     }
+}
+
+void MainWindow::createFolderIn(const QString& parentFolder)
+{
+    bool confirmed = false;
+    const QString name = QInputDialog::getText(
+        this, QStringLiteral("新建文件夹"), QStringLiteral("文件夹名称"),
+        QLineEdit::Normal, QString(), &confirmed);
+    QString clean = name.trimmed();
+    clean.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    while (clean.startsWith(QLatin1Char('/'))) clean.remove(0, 1);
+    while (clean.endsWith(QLatin1Char('/'))) clean.chop(1);
+    if (!confirmed || clean.isEmpty()) {
+        return;
+    }
+    const QString fullFolder = parentFolder.isEmpty() ? clean : (parentFolder + QLatin1Char('/') + clean);
+    m_createdFolders.insert(fullFolder);
+    emit createFolderRequested(fullFolder);
+}
+
+void MainWindow::renameFolderAt(const QString& oldFolder)
+{
+    if (oldFolder.isEmpty()) {
+        return;
+    }
+    const QString curName = QFileInfo(oldFolder).fileName();
+    bool confirmed = false;
+    const QString nextName = QInputDialog::getText(
+        this, QStringLiteral("重命名文件夹"), QStringLiteral("新名称"),
+        QLineEdit::Normal, curName, &confirmed);
+    QString clean = nextName.trimmed();
+    clean.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    if (!confirmed || clean.isEmpty() || clean == curName) {
+        return;
+    }
+    const QString parent = QFileInfo(oldFolder).path();
+    const QString newFolder = (parent == QLatin1String(".") || parent.isEmpty())
+        ? clean
+        : (parent + QLatin1Char('/') + clean);
+    m_createdFolders.remove(oldFolder);
+    m_createdFolders.insert(newFolder);
+    emit renameFolderRequested(oldFolder, newFolder);
+}
+
+void MainWindow::deleteFolderAt(const QString& relFolder)
+{
+    if (relFolder.isEmpty()) {
+        return;
+    }
+    if (shouldPromptBeforeDelete()) {
+        const auto answer = QMessageBox::question(
+            this, QStringLiteral("删除文件夹"),
+            QStringLiteral("确定将文件夹「%1」移入回收站？").arg(relFolder));
+        if (answer != QMessageBox::Yes) {
+            return;
+        }
+    }
+    m_createdFolders.remove(relFolder);
+    emit deleteFolderRequested(relFolder);
+}
+
+void MainWindow::revealActiveNoteInTree()
+{
+    if (!m_fileTree || m_activeRelPath.isEmpty()) {
+        return;
+    }
+    showLeftPanel(0);
+    std::function<QTreeWidgetItem*(QTreeWidgetItem*)> findItem =
+        [&](QTreeWidgetItem* node) -> QTreeWidgetItem* {
+            if (!node) {
+                return nullptr;
+            }
+            if (node->data(0, Qt::UserRole).toString() == m_activeRelPath) {
+                return node;
+            }
+            for (int i = 0; i < node->childCount(); ++i) {
+                if (QTreeWidgetItem* hit = findItem(node->child(i))) {
+                    return hit;
+                }
+            }
+            return nullptr;
+        };
+    for (int i = 0; i < m_fileTree->topLevelItemCount(); ++i) {
+        if (QTreeWidgetItem* hit = findItem(m_fileTree->topLevelItem(i))) {
+            for (QTreeWidgetItem* p = hit->parent(); p; p = p->parent()) {
+                p->setExpanded(true);
+            }
+            m_fileTree->setCurrentItem(hit);
+            m_fileTree->scrollToItem(hit);
+            return;
+        }
+    }
+}
+
+void MainWindow::applyFileTreeFilter()
+{
+    if (!m_fileTree) {
+        return;
+    }
+    const QString needle = m_fileFilterEdit ? m_fileFilterEdit->text().trimmed() : QString();
+    std::function<bool(QTreeWidgetItem*)> applyNode = [&](QTreeWidgetItem* node) -> bool {
+        if (!node) {
+            return false;
+        }
+        const bool isFolder = node->data(0, Qt::UserRole).toString().isEmpty();
+        if (!isFolder) {
+            const QString rel = node->data(0, Qt::UserRole).toString();
+            const bool match = needle.isEmpty()
+                || node->text(0).contains(needle, Qt::CaseInsensitive)
+                || rel.contains(needle, Qt::CaseInsensitive);
+            node->setHidden(!match);
+            return match;
+        }
+        bool anyChildVisible = false;
+        for (int i = 0; i < node->childCount(); ++i) {
+            if (applyNode(node->child(i))) {
+                anyChildVisible = true;
+            }
+        }
+        const bool folderSelfMatch = needle.isEmpty()
+            || node->text(0).contains(needle, Qt::CaseInsensitive);
+        const bool visible = folderSelfMatch || anyChildVisible;
+        node->setHidden(!visible);
+        if (!needle.isEmpty() && anyChildVisible) {
+            node->setExpanded(true);
+        }
+        return visible;
+    };
+    for (int i = 0; i < m_fileTree->topLevelItemCount(); ++i) {
+        applyNode(m_fileTree->topLevelItem(i));
+    }
+}
+
+void MainWindow::openAttachmentTab(const QString& relPath)
+{
+    if (m_vaultRoot.isEmpty() || relPath.isEmpty()) {
+        return;
+    }
+    const QString absPath = QDir(m_vaultRoot).filePath(relPath);
+    if (!QFileInfo::exists(absPath)) {
+        return;
+    }
+
+    QTabWidget* tabs = activeTabs();
+    for (QTabWidget* pane : {m_centerTabs, m_secondaryTabs}) {
+        if (!pane) {
+            continue;
+        }
+        for (int i = 0; i < pane->count(); ++i) {
+            if (pane->widget(i)->property("attachmentRelPath").toString() == relPath) {
+                m_activeTabWidget = pane;
+                pane->setCurrentIndex(i);
+                return;
+            }
+        }
+    }
+
+    const QString ext = QFileInfo(absPath).suffix().toLower();
+    const bool isPdf = (ext == QLatin1String("pdf"));
+    const bool isImg = (ext == QLatin1String("png") || ext == QLatin1String("jpg")
+                        || ext == QLatin1String("jpeg") || ext == QLatin1String("gif")
+                        || ext == QLatin1String("webp") || ext == QLatin1String("bmp")
+                        || ext == QLatin1String("svg"));
+
+    QWidget* viewer = nullptr;
+    if (isPdf) {
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+        if (WebNoteEditor::isRuntimeEnabled()) {
+            auto* web = new QWebEngineView(tabs);
+            if (QWebEngineSettings* st = web->settings()) {
+                st->setAttribute(QWebEngineSettings::PdfViewerEnabled, true);
+                st->setAttribute(QWebEngineSettings::PluginsEnabled, true);
+            }
+            web->load(QUrl::fromLocalFile(absPath));
+            viewer = web;
+        }
+#endif
+    } else if (isImg) {
+        auto* scroll = new QScrollArea(tabs);
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        auto* lbl = new QLabel(scroll);
+        lbl->setAlignment(Qt::AlignCenter);
+        const QPixmap pm(absPath);
+        if (!pm.isNull()) {
+            lbl->setPixmap(pm);
+        } else {
+            lbl->setText(QStringLiteral("无法加载图片: ") + relPath);
+        }
+        scroll->setWidget(lbl);
+        viewer = scroll;
+    }
+
+    if (!viewer) {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(absPath));
+        return;
+    }
+
+    viewer->setProperty("attachmentRelPath", relPath);
+    if (m_welcomePage && tabs == m_centerTabs && tabs->count() == 1) {
+        const int wi = tabs->indexOf(m_welcomePage);
+        if (wi >= 0) {
+            tabs->removeTab(wi);
+            m_welcomePage->deleteLater();
+            m_welcomePage = nullptr;
+        }
+    }
+    ++m_tabSwitchGuard;
+    const int idx = tabs->addTab(viewer, QFileInfo(relPath).fileName());
+    tabs->setTabToolTip(idx, relPath);
+    attachTabCloseButton(tabs, idx);
+    tabs->setCurrentIndex(idx);
+    --m_tabSwitchGuard;
 }
 
 void MainWindow::showTagContextMenu(const QPoint& pos)
@@ -2195,14 +2871,20 @@ void MainWindow::openDailyNote()
 
 void MainWindow::closeTab(int index)
 {
-    if (!m_centerTabs || index < 0 || index >= m_centerTabs->count()) {
+    closeTabInPane(m_centerTabs, index);
+}
+
+void MainWindow::closeTabInPane(QTabWidget* tabs, int index)
+{
+    if (!tabs || index < 0 || index >= tabs->count()) {
         return;
     }
-    QWidget* page = m_centerTabs->widget(index);
+    QWidget* page = tabs->widget(index);
     auto* closedNoteTab = qobject_cast<NoteTab*>(page);
     const bool wasNote = (closedNoteTab != nullptr);
     if (closedNoteTab && !closedNoteTab->relPath().isEmpty()
         && m_knownNotes.contains(closedNoteTab->relPath())) {
+        m_pinnedTabs.remove(closedNoteTab->relPath());
         m_closedTabs.removeAll(closedNoteTab->relPath());
         m_closedTabs.push_back(closedNoteTab->relPath());
         if (m_closedTabs.size() > 20) {
@@ -2216,12 +2898,16 @@ void MainWindow::closeTab(int index)
         m_welcomePage = nullptr;
     }
     ++m_tabSwitchGuard;
-    m_centerTabs->removeTab(index);
+    tabs->removeTab(index);
     --m_tabSwitchGuard;
     if (page) {
         page->deleteLater();
     }
 
+    if (m_secondaryTabs && tabs == m_secondaryTabs && m_secondaryTabs->count() == 0) {
+        m_secondaryTabs->hide();
+        m_activeTabWidget = m_centerTabs;
+    }
     if (wasNote && !hasNoteTabs()) {
         // Tell the controller that no note is active any more.
         m_activeRelPath.clear();
@@ -2233,7 +2919,7 @@ void MainWindow::closeTab(int index)
         }
         emit noteSelected(QString());
     }
-    if (m_centerTabs->count() == 0) {
+    if (m_centerTabs && m_centerTabs->count() == 0) {
         createWelcomeTab();
     }
     refreshActiveNote();
@@ -2243,9 +2929,14 @@ void MainWindow::closeTab(int index)
 
 bool MainWindow::hasNoteTabs() const
 {
-    for (int i = 0; i < m_centerTabs->count(); ++i) {
-        if (qobject_cast<NoteTab*>(m_centerTabs->widget(i))) {
-            return true;
+    for (QTabWidget* tabs : {m_centerTabs, m_secondaryTabs}) {
+        if (!tabs) {
+            continue;
+        }
+        for (int i = 0; i < tabs->count(); ++i) {
+            if (qobject_cast<NoteTab*>(tabs->widget(i))) {
+                return true;
+            }
         }
     }
     return false;
@@ -2253,10 +2944,15 @@ bool MainWindow::hasNoteTabs() const
 
 NoteTab* MainWindow::noteTabAt(const QString& relPath) const
 {
-    for (int i = 0; i < m_centerTabs->count(); ++i) {
-        auto* tab = qobject_cast<NoteTab*>(m_centerTabs->widget(i));
-        if (tab && tab->relPath() == relPath) {
-            return tab;
+    for (QTabWidget* tabs : {m_centerTabs, m_secondaryTabs}) {
+        if (!tabs) {
+            continue;
+        }
+        for (int i = 0; i < tabs->count(); ++i) {
+            auto* tab = qobject_cast<NoteTab*>(tabs->widget(i));
+            if (tab && tab->relPath() == relPath) {
+                return tab;
+            }
         }
     }
     return nullptr;
@@ -2264,7 +2960,8 @@ NoteTab* MainWindow::noteTabAt(const QString& relPath) const
 
 NoteTab* MainWindow::currentNoteTab() const
 {
-    return qobject_cast<NoteTab*>(m_centerTabs->currentWidget());
+    QTabWidget* tabs = activeTabs();
+    return tabs ? qobject_cast<NoteTab*>(tabs->currentWidget()) : nullptr;
 }
 
 void MainWindow::refreshActiveNote()
@@ -2477,6 +3174,23 @@ void MainWindow::openCommandPalette()
              }
          }},
         {QStringLiteral("关闭当前标签页"), QStringLiteral("Ctrl+W"), [this]() { closeCurrentTab(); }},
+        {QStringLiteral("向右分屏当前标签页"), QString(), [this]() {
+             if (QTabWidget* tabs = activeTabs()) {
+                 moveTabToPane(tabs, tabs->currentIndex(), Qt::Horizontal);
+             }
+         }},
+        {QStringLiteral("向下分屏当前标签页"), QString(), [this]() {
+             if (QTabWidget* tabs = activeTabs()) {
+                 moveTabToPane(tabs, tabs->currentIndex(), Qt::Vertical);
+             }
+         }},
+        {QStringLiteral("固定 / 取消固定当前标签页"), QString(), [this]() {
+             if (QTabWidget* tabs = activeTabs()) {
+                 togglePinTab(tabs, tabs->currentIndex());
+             }
+         }},
+        {QStringLiteral("在文件树中定位当前笔记"), QString(), [this]() { revealActiveNoteInTree(); }},
+        {QStringLiteral("新建文件夹…"), QString(), [this]() { createFolderIn(QString()); }},
         {QStringLiteral("恢复刚关闭的标签页"), QStringLiteral("Ctrl+Shift+T"), [this]() { reopenClosedTab(); }},
         {QStringLiteral("下一个标签页"), QStringLiteral("Ctrl+Tab"), [this]() { nextTab(); }},
         {QStringLiteral("上一个标签页"), QStringLiteral("Ctrl+Shift+Tab"), [this]() { prevTab(); }},
@@ -2663,13 +3377,20 @@ void MainWindow::moveCurrentNote()
 
 void MainWindow::closeCurrentTab()
 {
-    if (!m_centerTabs || m_centerTabs->count() == 0) {
+    QTabWidget* tabs = activeTabs();
+    if (!tabs || tabs->count() == 0) {
         return;
     }
-    const int idx = m_centerTabs->currentIndex();
-    if (idx >= 0) {
-        closeTab(idx);
+    const int idx = tabs->currentIndex();
+    if (idx < 0) {
+        return;
     }
+    if (auto* noteTab = qobject_cast<NoteTab*>(tabs->widget(idx))) {
+        if (m_pinnedTabs.contains(noteTab->relPath())) {
+            return;
+        }
+    }
+    closeTabInPane(tabs, idx);
 }
 
 void MainWindow::reopenClosedTab()
@@ -2685,21 +3406,23 @@ void MainWindow::reopenClosedTab()
 
 void MainWindow::nextTab()
 {
-    if (!m_centerTabs || m_centerTabs->count() <= 1) {
+    QTabWidget* tabs = activeTabs();
+    if (!tabs || tabs->count() <= 1) {
         return;
     }
-    const int next = (m_centerTabs->currentIndex() + 1) % m_centerTabs->count();
-    m_centerTabs->setCurrentIndex(next);
+    const int next = (tabs->currentIndex() + 1) % tabs->count();
+    tabs->setCurrentIndex(next);
 }
 
 void MainWindow::prevTab()
 {
-    if (!m_centerTabs || m_centerTabs->count() <= 1) {
+    QTabWidget* tabs = activeTabs();
+    if (!tabs || tabs->count() <= 1) {
         return;
     }
-    const int count = m_centerTabs->count();
-    const int prev = (m_centerTabs->currentIndex() - 1 + count) % count;
-    m_centerTabs->setCurrentIndex(prev);
+    const int count = tabs->count();
+    const int prev = (tabs->currentIndex() - 1 + count) % count;
+    tabs->setCurrentIndex(prev);
 }
 
 void MainWindow::focusGlobalSearch()
@@ -2766,6 +3489,8 @@ void MainWindow::setVaultPath(const QString& vaultRootPath)
 {
     m_vaultRoot = vaultRootPath;
     m_fileTreeInitialized = false;
+    m_attachments.clear();
+    m_createdFolders.clear();
     if (vaultRootPath.isEmpty()) {
         m_vaultLabel->setText(QStringLiteral("未打开知识库"));
         m_vaultLabel->setToolTip(QString());
@@ -2780,7 +3505,10 @@ void MainWindow::setVaultPath(const QString& vaultRootPath)
     loadObsidianThemeFonts(vaultRootPath);
     auto& tm = ThemeManager::instance();
     tm.scanObsidianVaultThemes(vaultRootPath);
-    const QString wantedTheme = tm.savedThemeId();
+    QString wantedTheme = tm.preferredVaultThemeId(vaultRootPath);
+    if (wantedTheme.isEmpty()) {
+        wantedTheme = tm.savedThemeId();
+    }
     if (!wantedTheme.isEmpty() && wantedTheme != m_colors.id) {
         for (const ThemeColors& t : tm.themes()) {
             if (t.id == wantedTheme) {
@@ -2790,10 +3518,23 @@ void MainWindow::setVaultPath(const QString& vaultRootPath)
             }
         }
     }
-    for (int i = 0; i < m_centerTabs->count(); ++i) {
-        if (auto* tab = qobject_cast<NoteTab*>(m_centerTabs->widget(i))) {
-            tab->setVaultRoot(vaultRootPath);
+    for (QTabWidget* tabs : {m_centerTabs, m_secondaryTabs}) {
+        if (!tabs) {
+            continue;
         }
+        for (int i = 0; i < tabs->count(); ++i) {
+            if (auto* tab = qobject_cast<NoteTab*>(tabs->widget(i))) {
+                tab->setVaultRoot(vaultRootPath);
+            }
+        }
+    }
+}
+
+void MainWindow::setAttachments(const QStringList& attachmentRelPaths)
+{
+    m_attachments = attachmentRelPaths;
+    if (!m_vaultRoot.isEmpty() && m_fileTreeInitialized) {
+        setNoteTree(m_allNotes, m_folderCounts);
     }
 }
 
@@ -2810,10 +3551,15 @@ void MainWindow::setNoteTree(const QVector<NoteMeta>& notes,
 
     // Close tabs whose note is gone from disk (renamed or deleted) so an old
     // title cannot survive next to the fresh one.
-    for (int i = m_centerTabs->count() - 1; i >= 0; --i) {
-        auto* tab = qobject_cast<NoteTab*>(m_centerTabs->widget(i));
-        if (tab && !m_knownNotes.contains(tab->relPath())) {
-            closeTab(i);
+    for (QTabWidget* tabs : {m_centerTabs, m_secondaryTabs}) {
+        if (!tabs) {
+            continue;
+        }
+        for (int i = tabs->count() - 1; i >= 0; --i) {
+            auto* tab = qobject_cast<NoteTab*>(tabs->widget(i));
+            if (tab && !m_knownNotes.contains(tab->relPath())) {
+                closeTabInPane(tabs, i);
+            }
         }
     }
 
@@ -2851,42 +3597,64 @@ void MainWindow::setNoteTree(const QVector<NoteMeta>& notes,
     m_fileTree->clear();
 
     QVector<NoteMeta> sorted = notes;
-    std::sort(sorted.begin(), sorted.end(), [](const NoteMeta& left, const NoteMeta& right) {
-        return QString::localeAwareCompare(left.relPath, right.relPath) < 0;
+    std::sort(sorted.begin(), sorted.end(), [this](const NoteMeta& left, const NoteMeta& right) {
+        switch (m_fileSortMode) {
+        case 1:
+            return QString::localeAwareCompare(left.relPath, right.relPath) > 0;
+        case 2:
+            if (left.mtimeMs != right.mtimeMs) {
+                return left.mtimeMs > right.mtimeMs;
+            }
+            return QString::localeAwareCompare(left.relPath, right.relPath) < 0;
+        case 3:
+            if (left.mtimeMs != right.mtimeMs) {
+                return left.mtimeMs < right.mtimeMs;
+            }
+            return QString::localeAwareCompare(left.relPath, right.relPath) < 0;
+        case 0:
+        default:
+            return QString::localeAwareCompare(left.relPath, right.relPath) < 0;
+        }
     });
 
     const QBrush countBrush(m_colors.muted);
     QHash<QString, QTreeWidgetItem*> folders;
+    auto ensureFolderChain = [&](const QString& folderRel) -> QTreeWidgetItem* {
+        if (folderRel.isEmpty()) {
+            return nullptr;
+        }
+        QTreeWidgetItem* parent = nullptr;
+        QString accumulated;
+        const QStringList parts = folderRel.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+        for (const QString& part : parts) {
+            accumulated = accumulated.isEmpty() ? part
+                                                : accumulated + QLatin1Char('/') + part;
+            auto found = folders.constFind(accumulated);
+            if (found == folders.constEnd()) {
+                auto* folderItem =
+                    parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(m_fileTree);
+                folderItem->setText(0, part);
+                folderItem->setData(0, Qt::UserRole, QString());
+                folderItem->setData(0, Qt::UserRole + 1, accumulated);
+
+                const int count = folderCounts.value(accumulated, 0);
+                if (count > 0) {
+                    folderItem->setText(1, QString::number(count));
+                    folderItem->setForeground(1, countBrush);
+                    folderItem->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
+                }
+
+                folders.insert(accumulated, folderItem);
+                found = folders.constFind(accumulated);
+            }
+            parent = found.value();
+        }
+        return parent;
+    };
+
     QTreeWidgetItem* itemToSelect = nullptr;
     for (const NoteMeta& note : sorted) {
-        QTreeWidgetItem* parent = nullptr;
-        if (!note.folderPath.isEmpty()) {
-            QString accumulated;
-            const QStringList parts = note.folderPath.split(QLatin1Char('/'), Qt::SkipEmptyParts);
-            for (const QString& part : parts) {
-                accumulated = accumulated.isEmpty() ? part
-                                                    : accumulated + QLatin1Char('/') + part;
-                auto found = folders.constFind(accumulated);
-                if (found == folders.constEnd()) {
-                    auto* folderItem =
-                        parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(m_fileTree);
-                    folderItem->setText(0, part);
-                    folderItem->setData(0, Qt::UserRole, QString());
-                    folderItem->setData(0, Qt::UserRole + 1, accumulated);
-
-                    const int count = folderCounts.value(accumulated, 0);
-                    if (count > 0) {
-                        folderItem->setText(1, QString::number(count));
-                        folderItem->setForeground(1, countBrush);
-                        folderItem->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
-                    }
-
-                    folders.insert(accumulated, folderItem);
-                    found = folders.constFind(accumulated);
-                }
-                parent = found.value();
-            }
-        }
+        QTreeWidgetItem* parent = ensureFolderChain(note.folderPath);
 
         auto* item = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(m_fileTree);
         item->setText(0, note.title.isEmpty() ? noteTitleFromPath(note.relPath) : note.title);
@@ -2894,6 +3662,29 @@ void MainWindow::setNoteTree(const QVector<NoteMeta>& notes,
         item->setToolTip(0, note.relPath);
         if (!selectedRelPath.isEmpty() && note.relPath == selectedRelPath) {
             itemToSelect = item;
+        }
+    }
+
+    for (const QString& emptyFolder : m_createdFolders) {
+        if (!m_vaultRoot.isEmpty() && QFileInfo(QDir(m_vaultRoot).filePath(emptyFolder)).isDir()) {
+            ensureFolderChain(emptyFolder);
+        }
+    }
+
+    const QJsonObject appCfg = readObsidianAppConfig();
+    if (appCfg.value(QStringLiteral("showUnsupportedFiles")).toBool(false)) {
+        for (const QString& attRel : m_attachments) {
+            const QString attFolder = QFileInfo(attRel).path();
+            QTreeWidgetItem* parent =
+                (attFolder == QLatin1String(".") || attFolder.isEmpty())
+                    ? nullptr
+                    : ensureFolderChain(attFolder);
+            auto* item = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(m_fileTree);
+            item->setText(0, QFileInfo(attRel).fileName());
+            item->setData(0, Qt::UserRole, attRel);
+            item->setData(0, Qt::UserRole + 2, true);
+            item->setForeground(0, QBrush(m_colors.muted));
+            item->setToolTip(0, attRel);
         }
     }
 
@@ -2920,11 +3711,17 @@ void MainWindow::setNoteTree(const QVector<NoteMeta>& notes,
         }
     }
 
-    for (int i = 0; i < m_centerTabs->count(); ++i) {
-        if (auto* tab = qobject_cast<NoteTab*>(m_centerTabs->widget(i))) {
-            syncTabCompletion(tab);
+    for (QTabWidget* tabs : {m_centerTabs, m_secondaryTabs}) {
+        if (!tabs) {
+            continue;
+        }
+        for (int i = 0; i < tabs->count(); ++i) {
+            if (auto* tab = qobject_cast<NoteTab*>(tabs->widget(i))) {
+                syncTabCompletion(tab);
+            }
         }
     }
+    applyFileTreeFilter();
 }
 
 void MainWindow::setTemplates(const QStringList& templateRelPaths)
@@ -2999,9 +3796,13 @@ void MainWindow::openNoteTab(const NoteDocument& doc, const QString& previewMark
     if (NoteTab* existing = noteTabAt(doc.meta.relPath)) {
         existing->setVaultRoot(m_vaultRoot);
         existing->updateContent(doc, previewMarkdown);
-        ++m_tabSwitchGuard;
-        m_centerTabs->setCurrentWidget(existing);
-        --m_tabSwitchGuard;
+        if (QTabWidget* pane = paneForWidget(existing)) {
+            ++m_tabSwitchGuard;
+            pane->setCurrentWidget(existing);
+            m_activeTabWidget = pane;
+            refreshPinBadge(pane, pane->indexOf(existing));
+            --m_tabSwitchGuard;
+        }
         recordHistory(doc.meta.relPath);
         refreshActiveNote();
         refreshOutline();
@@ -3009,14 +3810,19 @@ void MainWindow::openNoteTab(const NoteDocument& doc, const QString& previewMark
         return;
     }
 
-    if (m_welcomePage && m_centerTabs->count() == 1) {
+    QTabWidget* targetTabs = activeTabs();
+    if (!targetTabs) {
+        return;
+    }
+
+    if (m_welcomePage && targetTabs == m_centerTabs && m_centerTabs->count() == 1) {
         const int index = m_centerTabs->indexOf(m_welcomePage);
         m_centerTabs->removeTab(index);
         m_welcomePage->deleteLater();
         m_welcomePage = nullptr;
     }
 
-    auto* tab = new NoteTab(doc, previewMarkdown, m_centerTabs);
+    auto* tab = new NoteTab(doc, previewMarkdown, targetTabs);
     tab->setVaultRoot(m_vaultRoot);
     tab->setTheme(m_colors);
     syncTabCompletion(tab);
@@ -3070,10 +3876,12 @@ void MainWindow::openNoteTab(const NoteDocument& doc, const QString& previewMark
     });
 
     ++m_tabSwitchGuard;
-    const int index = m_centerTabs->addTab(tab, tab->title());
-    m_centerTabs->setTabToolTip(index, doc.meta.relPath);
-    attachTabCloseButton(index);
-    m_centerTabs->setCurrentIndex(index);
+    const int index = targetTabs->addTab(tab, tab->title());
+    targetTabs->setTabToolTip(index, doc.meta.relPath);
+    attachTabCloseButton(targetTabs, index);
+    refreshPinBadge(targetTabs, index);
+    targetTabs->setCurrentIndex(index);
+    m_activeTabWidget = targetTabs;
     --m_tabSwitchGuard;
 
     recordHistory(doc.meta.relPath);
@@ -4330,7 +5138,10 @@ void MainWindow::openNoteAtLine(const QString& relPath,
     if (tab == nullptr) {
         return;
     }
-    m_centerTabs->setCurrentWidget(tab);
+    if (QTabWidget* pane = paneForWidget(tab)) {
+        m_activeTabWidget = pane;
+        pane->setCurrentWidget(tab);
+    }
     tab->goToLine(lineNumber, highlightTerm);
 }
 
@@ -4354,9 +5165,14 @@ void MainWindow::setLivePreviewMarkdown(const QString& relPath, const QString& p
 
 void MainWindow::setHoverPreviewData(const HoverPreviewData& data)
 {
-    for (int i = 0; i < m_centerTabs->count(); ++i) {
-        if (auto* tab = qobject_cast<NoteTab*>(m_centerTabs->widget(i))) {
-            tab->setHoverPreviewData(data);
+    for (QTabWidget* tabs : {m_centerTabs, m_secondaryTabs}) {
+        if (!tabs) {
+            continue;
+        }
+        for (int i = 0; i < tabs->count(); ++i) {
+            if (auto* tab = qobject_cast<NoteTab*>(tabs->widget(i))) {
+                tab->setHoverPreviewData(data);
+            }
         }
     }
 }
@@ -4373,9 +5189,14 @@ void MainWindow::setUnlinkedMentions(const QString& relPath,
 
 void MainWindow::setNoteHeadings(const QString& targetTitle, const QStringList& headings)
 {
-    for (int i = 0; i < m_centerTabs->count(); ++i) {
-        if (auto* tab = qobject_cast<NoteTab*>(m_centerTabs->widget(i))) {
-            tab->setHeadings(targetTitle, headings);
+    for (QTabWidget* tabs : {m_centerTabs, m_secondaryTabs}) {
+        if (!tabs) {
+            continue;
+        }
+        for (int i = 0; i < tabs->count(); ++i) {
+            if (auto* tab = qobject_cast<NoteTab*>(tabs->widget(i))) {
+                tab->setHeadings(targetTitle, headings);
+            }
         }
     }
 }

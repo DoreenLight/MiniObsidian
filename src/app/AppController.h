@@ -98,6 +98,9 @@ private slots:
     void onCreateNoteRequested(const QString& relPath, const QString& templateRelPath);
     void onRenameNoteRequested(const QString& oldRelPath, const QString& newTitle);
     void onDeleteNoteRequested(const QString& relPath);
+    void onCreateFolderRequested(const QString& relFolder);
+    void onRenameFolderRequested(const QString& oldFolder, const QString& newFolder);
+    void onDeleteFolderRequested(const QString& relFolder);
     void onWikilinkClicked(const QString& targetTitle);
     void onSearchRequested(const QString& query, const QString& tagFilter);
     void onRefactorRequested(const QString& relPath,

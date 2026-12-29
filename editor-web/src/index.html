@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MiniObsidian Editor</title>
+  <link rel="stylesheet" href="qrc:/editor/editor.bundle.css" />
+  <style id="obsidian-custom-css"></style>
+</head>
+<body class="theme-light">
+  <div id="app">
+    <div id="editor-pane"></div>
+    <div id="reading-pane" class="markdown-rendered" hidden></div>
+    <div id="completion-popup" hidden></div>
+    <div id="lightbox" hidden>
+      <img id="lightbox-img" alt="" />
+    </div>
+  </div>
+  <script src="qrc:/qtwebchannel/qwebchannel.js"></script>
+  <script src="qrc:/editor/editor.bundle.js"></script>
+</body>
+</html>

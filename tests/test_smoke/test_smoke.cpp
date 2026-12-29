@@ -1381,6 +1381,54 @@ private slots:
         }
         QVERIFY2(tm.loadJsonThemeFile(jsonPath, &err), qPrintable(err));
         QCOMPARE(tm.themeById(QStringLiteral("smoke-json-light")).accent, QColor(0x10, 0xb9, 0x81));
+
+        // Compound hsl(var(...)) + calc(...) + rgba(var(--accent-rgb), a) + appearance.json
+        const QString compoundCss = dir.filePath(QStringLiteral("CompoundObs.css"));
+        {
+            QFile f(compoundCss);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write(
+                ":root { --accent-h: 210; --accent-s: 80%; --accent-l: 50%; --accent-rgb: 25, 128, 230; }\n"
+                ".theme-dark {\n"
+                "  --background-primary: #181a1f;\n"
+                "  --interactive-accent: hsl(var(--accent-h), var(--accent-s), calc(var(--accent-l) + 10%));\n"
+                "  --link-color: rgba(var(--accent-rgb), 0.9);\n"
+                "  --text-normal: hsl(210 15% 88% / 1);\n"
+                "}\n");
+            f.close();
+        }
+        const auto compoundImported = tm.importObsidianCssTheme(compoundCss, QStringLiteral("Compound"), &err);
+        QVERIFY2(!compoundImported.isEmpty(), qPrintable(err));
+        const miniobsidian::ThemeColors& darkComp = compoundImported.last();
+        QVERIFY(darkComp.dark);
+        QVERIFY(darkComp.accent.isValid());
+        QVERIFY(darkComp.accent != miniobsidian::ThemeColors::darkTheme().accent);
+        QCOMPARE(darkComp.link, QColor(25, 128, 230));
+
+        const QString obsVault = dir.filePath(QStringLiteral("obs_vault"));
+        QVERIFY(QDir().mkpath(obsVault + QStringLiteral("/.obsidian/snippets")));
+        {
+            QFile af(obsVault + QStringLiteral("/.obsidian/appearance.json"));
+            QVERIFY(af.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            af.write("{\"cssTheme\":\"Blue Topaz\",\"theme\":\"obsidian\","
+                     "\"enabledCssSnippets\":[\"cards\"]}");
+            af.close();
+        }
+        {
+            QFile sf(obsVault + QStringLiteral("/.obsidian/snippets/cards.css"));
+            QVERIFY(sf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            sf.write(".cards { display: grid; }");
+            sf.close();
+        }
+        QCOMPARE(tm.preferredVaultThemeId(obsVault), QStringLiteral("blue-topaz-dark"));
+        const QString customCss = tm.loadVaultCustomCss(obsVault);
+        QVERIFY(customCss.contains(QStringLiteral(".cards { display: grid; }")));
+
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+        Q_INIT_RESOURCE(editor);
+        QVERIFY(QFile::exists(QStringLiteral(":/editor/index.html")));
+        QVERIFY(QFile::exists(QStringLiteral(":/editor/editor.bundle.js")));
+#endif
     }
 
     void testClaudianMultiTurnAndThinking()
@@ -1863,6 +1911,82 @@ private slots:
         }
         QTRY_VERIFY_WITH_TIMEOUT(syncedSpy.count() >= 1, 5000);
         QVERIFY(rawRepo->readNote(QStringLiteral("外部新增.md")).has_value());
+    }
+
+    void testPhase3WorkspaceAndFolderOps()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString vault = dir.path();
+        QVERIFY(QDir().mkpath(vault + QStringLiteral("/.obsidian")));
+        {
+            QFile af(vault + QStringLiteral("/.obsidian/app.json"));
+            QVERIFY(af.open(QIODevice::WriteOnly));
+            af.write("{\"showUnsupportedFiles\": true, \"promptDelete\": false}");
+        }
+        {
+            QFile f(vault + QStringLiteral("/笔记A.md"));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("# 笔记A\n");
+        }
+        {
+            QFile f(vault + QStringLiteral("/笔记B.md"));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("# 笔记B\n");
+        }
+
+        auto repoPtr = std::make_unique<miniobsidian::SqliteNoteRepository>();
+        auto* rawRepo = repoPtr.get();
+        auto enginePtr = std::make_unique<miniobsidian::DefaultKnowledgeEngine>();
+        miniobsidian::MainWindow window;
+        miniobsidian::AppController controller(std::move(repoPtr), std::move(enginePtr), &window);
+        emit window.openVaultRequested(vault);
+        QCoreApplication::processEvents();
+
+        // 1. Folder create / rename / delete via MainWindow signals
+        emit window.createFolderRequested(QStringLiteral("资料夹"));
+        QCoreApplication::processEvents();
+        QVERIFY(QFileInfo(vault + QStringLiteral("/资料夹")).isDir());
+
+        emit window.createNoteRequested(QStringLiteral("资料夹/子笔记.md"), QString());
+        QCoreApplication::processEvents();
+        QVERIFY(rawRepo->readNote(QStringLiteral("资料夹/子笔记.md")).has_value());
+
+        emit window.renameFolderRequested(QStringLiteral("资料夹"), QStringLiteral("归档夹"));
+        QCoreApplication::processEvents();
+        QVERIFY(rawRepo->readNote(QStringLiteral("归档夹/子笔记.md")).has_value());
+
+        emit window.deleteFolderRequested(QStringLiteral("归档夹"));
+        QCoreApplication::processEvents();
+        QVERIFY(!rawRepo->readNote(QStringLiteral("归档夹/子笔记.md")).has_value());
+
+        // 2. Pinned tab immune to Ctrl+W + split pane moves tab to SecondaryTabs
+        emit window.noteSelected(QStringLiteral("笔记A.md"));
+        emit window.noteSelected(QStringLiteral("笔记B.md"));
+        QCoreApplication::processEvents();
+
+        window.togglePinCurrentTab(); // Pin 笔记B.md
+        QShortcut* closeShortcut = nullptr;
+        for (QShortcut* sc : window.findChildren<QShortcut*>()) {
+            if (sc->key() == QKeySequence(Qt::CTRL | Qt::Key_W)) {
+                closeShortcut = sc;
+                break;
+            }
+        }
+        QVERIFY(closeShortcut != nullptr);
+        emit closeShortcut->activated();
+        QCoreApplication::processEvents();
+        QVERIFY(window.openNoteRelPaths().contains(QStringLiteral("笔记B.md")));
+
+        window.splitCurrentTabRight();
+        QCoreApplication::processEvents();
+        auto* primary = window.findChild<QTabWidget*>(QStringLiteral("CenterTabs"));
+        auto* secondary = window.findChild<QTabWidget*>(QStringLiteral("SecondaryTabs"));
+        QVERIFY(primary != nullptr);
+        QVERIFY(secondary != nullptr);
+        QCOMPARE(primary->count(), 1);
+        QCOMPARE(secondary->count(), 1);
+        QCOMPARE(window.openNoteRelPaths().size(), 2);
     }
 };
 

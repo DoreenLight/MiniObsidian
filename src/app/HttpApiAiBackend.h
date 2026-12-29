@@ -29,7 +29,11 @@ public:
 
     static QUrl buildEndpointUrl(const QString& baseUrl);
     static QString parseSseLine(const QByteArray& rawLine, bool* isDone = nullptr);
+    static QString parseSseThinkingLine(const QByteArray& rawLine);
     static QString parseNonStreamResponse(const QByteArray& body);
+
+signals:
+    void thinkingChunkReceived(const QString& delta);
 
 private slots:
     void onReadyRead();

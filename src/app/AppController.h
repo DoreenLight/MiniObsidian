@@ -103,6 +103,12 @@ private slots:
                              const QString& newTitle);
     void onReloadExternalRequested(const QString& relPath);
     void onAiSendRequested(const QString& prompt, bool includeLinkedNotes);
+    void onAiSendWithContextRequested(const QString& prompt,
+                                      bool includeLinkedNotes,
+                                      const QStringList& extraRelPaths);
+    void onAiNewConversationRequested();
+    void onAiSelectConversationRequested(const QString& sessionId);
+    void onAiRegenerateRequested();
     void onAiTestConnectionRequested(const miniobsidian::AiConfig& config);
     void cancelAiConnectionTest();
     void onAiActionApplyRequested(const miniobsidian::AiFileAction& action);
@@ -117,9 +123,19 @@ private:
         QString previousContent;
     };
 
+    struct AiConversation {
+        QString id;
+        QString title;
+        QVector<AiMessage> messages;
+    };
+
     void connectWindowSignals();
     void connectAiBackendSignals(IAiBackend* backend);
     IAiBackend* activeAiBackend() const;
+    AiConversation& ensureActiveAiConversation();
+    void syncAiConversationsToWindow();
+    void loadAiConversations();
+    void saveAiConversations() const;
     bool saveNoteImmediate(const QString& relPath, const QString& content);
     void openAndRenderNote(const QString& relPath);
     void refreshVaultViews(bool structureChanged = true, bool immediateGraph = false);
@@ -161,6 +177,11 @@ private:
     QSet<QString> m_dirtyNotes;
     QHash<QString, QString> m_pendingSaves;
     QVector<UndoSnapshot> m_undoSnapshots;
+    QVector<AiConversation> m_aiConversations;
+    QString m_activeAiSessionId;
+    QString m_lastAiPrompt;
+    bool m_lastAiIncludeLinked = true;
+    QStringList m_lastAiExtraPaths;
 };
 
 } // namespace miniobsidian

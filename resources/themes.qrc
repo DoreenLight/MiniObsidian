@@ -1,0 +1,8 @@
+<RCC>
+    <qresource prefix="/fonts">
+        <file alias="iAWriterQuattroS-Regular.ttf">fonts/iAWriterQuattroS-Regular.ttf</file>
+        <file alias="iAWriterQuattroS-Bold.ttf">fonts/iAWriterQuattroS-Bold.ttf</file>
+        <file alias="iAWriterQuattroS-Italic.ttf">fonts/iAWriterQuattroS-Italic.ttf</file>
+        <file alias="iAWriterQuattroS-BoldItalic.ttf">fonts/iAWriterQuattroS-BoldItalic.ttf</file>
+    </qresource>
+</RCC>

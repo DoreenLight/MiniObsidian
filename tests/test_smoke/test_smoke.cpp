@@ -7,6 +7,7 @@
 #include "data/SqliteNoteRepository.h"
 #include "ui/MainWindow.h"
 #include "ui/MarkdownRenderer.h"
+#include "ui/ThemeManager.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -1313,6 +1314,148 @@ private slots:
         QVERIFY(html.contains(QStringLiteral("#e87d3e")));
         QVERIFY(html.contains(QStringLiteral("<th align=\"left\"")));
         QVERIFY(html.contains(QStringLiteral("height=\"1\"")));
+    }
+
+    void testThemeManagerAndObsidianCssImport()
+    {
+        auto& tm = miniobsidian::ThemeManager::instance();
+        QVERIFY(tm.themes().size() >= 14);
+        const auto twLight = tm.themeById(QStringLiteral("typewriter-light"));
+        QVERIFY(!twLight.dark);
+        const auto twDark = tm.counterpartTheme(twLight);
+        QCOMPARE(twDark.id, QStringLiteral("typewriter-dark"));
+        QVERIFY(twDark.dark);
+
+        const auto nordLight = tm.themeById(QStringLiteral("nord-light"));
+        const auto nordDark = tm.counterpartTheme(nordLight);
+        QCOMPARE(nordDark.id, QStringLiteral("nord-dark"));
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString cssPath = dir.filePath(QStringLiteral("CustomObsTheme.css"));
+        {
+            QFile f(cssPath);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write(
+                ":root { --accent-hex: #3b82f6; }\n"
+                ".theme-light {\n"
+                "  --background-primary: #faf8f5;\n"
+                "  --background-secondary: #ece8e1;\n"
+                "  --text-normal: #1f2328;\n"
+                "  --interactive-accent: var(--accent-hex);\n"
+                "  --code-background: #efece6;\n"
+                "}\n"
+                ".theme-dark {\n"
+                "  --background-primary: hsl(220, 15%, 14%);\n"
+                "  --background-secondary: #1b1e24;\n"
+                "  --text-normal: rgb(220, 224, 232);\n"
+                "  --interactive-accent: #60a5fa;\n"
+                "}\n");
+            f.close();
+        }
+
+        QString err;
+        const auto imported = tm.importObsidianCssTheme(cssPath, QStringLiteral("CustomObs"), &err);
+        QVERIFY2(imported.size() == 2, qPrintable(err));
+        QCOMPARE(imported.at(0).editorBg, QColor(0xfa, 0xf8, 0xf5));
+        QCOMPARE(imported.at(0).accent, QColor(0x3b, 0x82, 0xf6));
+        QVERIFY(imported.at(1).dark);
+        QCOMPARE(imported.at(1).text, QColor(220, 224, 232));
+        QCOMPARE(tm.counterpartTheme(imported.at(0)).id, imported.at(1).id);
+
+        const QString jsonPath = dir.filePath(QStringLiteral("custom.json"));
+        {
+            QFile jf(jsonPath);
+            QVERIFY(jf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            jf.write(
+                "{\"id\":\"smoke-json-light\",\"displayName\":\"Smoke JSON\","
+                "\"dark\":false,\"editorBg\":\"#fffdf9\",\"text\":\"#222222\","
+                "\"accent\":\"#10b981\"}");
+            jf.close();
+        }
+        QVERIFY2(tm.loadJsonThemeFile(jsonPath, &err), qPrintable(err));
+        QCOMPARE(tm.themeById(QStringLiteral("smoke-json-light")).accent, QColor(0x10, 0xb9, 0x81));
+    }
+
+    void testClaudianMultiTurnAndThinking()
+    {
+        // 1. Parse reasoning_content without polluting answer content
+        const QByteArray thinkLine =
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"step1\"}}]}";
+        QCOMPARE(miniobsidian::HttpApiAiBackend::parseSseThinkingLine(thinkLine),
+                 QStringLiteral("step1"));
+        QCOMPARE(miniobsidian::HttpApiAiBackend::parseSseLine(thinkLine), QString());
+
+        // 2. Multi-turn history + @mention extraRelPaths attached into AiRequest
+        struct CaptureBackend final : public miniobsidian::IAiBackend {
+            QVector<miniobsidian::AiRequest> captured;
+            miniobsidian::AiBackendType backendType() const override
+            {
+                return miniobsidian::AiBackendType::HttpApi;
+            }
+            void sendRequest(const miniobsidian::AiRequest& request,
+                             const miniobsidian::AiConfig&) override
+            {
+                captured.push_back(request);
+                const QString reply = QStringLiteral("Reply #%1").arg(captured.size());
+                emit chunkReceived(reply);
+                emit finished(reply);
+            }
+            void cancel() override {}
+        };
+
+        auto repoPtr = std::make_unique<miniobsidian::SqliteNoteRepository>();
+        auto* rawRepo = repoPtr.get();
+        auto enginePtr = std::make_unique<miniobsidian::DefaultKnowledgeEngine>();
+        miniobsidian::MainWindow window;
+        miniobsidian::AppController controller(std::move(repoPtr), std::move(enginePtr), &window);
+
+        auto capture = std::make_unique<CaptureBackend>();
+        auto* rawCap = capture.get();
+        controller.setAiBackend(std::move(capture));
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString vault = dir.filePath(QStringLiteral("v"));
+        QVERIFY(QDir().mkpath(vault));
+        {
+            QFile f1(vault + QStringLiteral("/主笔记.md"));
+            QVERIFY(f1.open(QIODevice::WriteOnly));
+            f1.write("# 主笔记\n\n核心段落\n");
+        }
+        {
+            QFile f2(vault + QStringLiteral("/引用笔记.md"));
+            QVERIFY(f2.open(QIODevice::WriteOnly));
+            f2.write("# 引用笔记\n\n附带参考内容\n");
+        }
+
+        emit window.openVaultRequested(vault);
+        QVERIFY(rawRepo->isOpen());
+        emit window.noteSelected(QStringLiteral("主笔记.md"));
+        emit window.aiNewConversationRequested();
+
+        emit window.aiSendWithContextRequested(
+            QStringLiteral("第一轮提问"),
+            false,
+            {QStringLiteral("引用笔记.md")});
+        QCOMPARE(rawCap->captured.size(), 1);
+        QCOMPARE(rawCap->captured.at(0).history.size(), 0);
+        QCOMPARE(rawCap->captured.at(0).linkedNotes.size(), 1);
+        QCOMPARE(rawCap->captured.at(0).linkedNotes.first().meta.relPath,
+                 QStringLiteral("引用笔记.md"));
+
+        emit window.aiSendRequested(QStringLiteral("第二轮追问"), false);
+        QCOMPARE(rawCap->captured.size(), 2);
+        QCOMPARE(rawCap->captured.at(1).history.size(), 2);
+        QCOMPARE(rawCap->captured.at(1).history.at(0).role, QStringLiteral("user"));
+        QCOMPARE(rawCap->captured.at(1).history.at(0).content, QStringLiteral("第一轮提问"));
+        QCOMPARE(rawCap->captured.at(1).history.at(1).role, QStringLiteral("assistant"));
+        QCOMPARE(rawCap->captured.at(1).history.at(1).content, QStringLiteral("Reply #1"));
+
+        emit window.aiNewConversationRequested();
+        emit window.aiSendRequested(QStringLiteral("新对话首轮"), false);
+        QCOMPARE(rawCap->captured.size(), 3);
+        QCOMPARE(rawCap->captured.at(2).history.size(), 0);
     }
 };
 

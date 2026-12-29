@@ -115,6 +115,33 @@ QString HttpApiAiBackend::parseNonStreamResponse(const QByteArray& body)
     return firstChoice.value(QStringLiteral("text")).toString();
 }
 
+QString HttpApiAiBackend::parseSseThinkingLine(const QByteArray& rawLine)
+{
+    const QByteArray line = rawLine.trimmed();
+    if (!line.startsWith("data:")) {
+        return {};
+    }
+    const QByteArray payload = line.mid(5).trimmed();
+    if (payload.isEmpty() || payload == "[DONE]") {
+        return {};
+    }
+    QJsonParseError err{};
+    const QJsonDocument doc = QJsonDocument::fromJson(payload, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        return {};
+    }
+    const QJsonArray choices = doc.object().value(QStringLiteral("choices")).toArray();
+    if (choices.isEmpty()) {
+        return {};
+    }
+    const QJsonObject delta = choices.first().toObject().value(QStringLiteral("delta")).toObject();
+    const QString reasoning = delta.value(QStringLiteral("reasoning_content")).toString();
+    if (!reasoning.isEmpty()) {
+        return reasoning;
+    }
+    return delta.value(QStringLiteral("reasoning")).toString();
+}
+
 void HttpApiAiBackend::sendRequest(const AiRequest& request, const AiConfig& config)
 {
     if (m_reply) {
@@ -247,6 +274,10 @@ void HttpApiAiBackend::consumeSseBuffer(bool flushRemainder)
         m_sseBuffer.remove(0, nl + 1);
 
         bool done = false;
+        const QString thinkingDelta = parseSseThinkingLine(line);
+        if (!thinkingDelta.isEmpty()) {
+            emit thinkingChunkReceived(thinkingDelta);
+        }
         const QString delta = parseSseLine(line, &done);
         if (done) {
             m_seenDone = true;
@@ -259,6 +290,10 @@ void HttpApiAiBackend::consumeSseBuffer(bool flushRemainder)
 
     if (flushRemainder && !m_sseBuffer.trimmed().isEmpty()) {
         bool done = false;
+        const QString thinkingDelta = parseSseThinkingLine(m_sseBuffer);
+        if (!thinkingDelta.isEmpty()) {
+            emit thinkingChunkReceived(thinkingDelta);
+        }
         const QString delta = parseSseLine(m_sseBuffer, &done);
         if (done) {
             m_seenDone = true;

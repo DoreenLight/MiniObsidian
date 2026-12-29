@@ -4,14 +4,21 @@
 #include "app/LocalCliAiBackend.h"
 #include "ui/MainWindow.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QEvent>
+#include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMetaObject>
 #include <QPointer>
 #include <QRegularExpression>
 #include <QSet>
 #include <QSizeF>
+#include <QStandardPaths>
+#include <QUuid>
 
 namespace miniobsidian {
 
@@ -159,6 +166,8 @@ AppController::AppController(std::unique_ptr<INoteRepository> repo,
     connectWindowSignals();
     connectAiBackendSignals(m_httpBackend.get());
     connectAiBackendSignals(m_cliBackend.get());
+    loadAiConversations();
+    syncAiConversationsToWindow();
 }
 
 AppController::~AppController()
@@ -205,6 +214,14 @@ void AppController::connectWindowSignals()
             this, &AppController::onReloadExternalRequested);
     connect(m_window, &MainWindow::aiSendRequested,
             this, &AppController::onAiSendRequested);
+    connect(m_window, &MainWindow::aiSendWithContextRequested,
+            this, &AppController::onAiSendWithContextRequested);
+    connect(m_window, &MainWindow::aiNewConversationRequested,
+            this, &AppController::onAiNewConversationRequested);
+    connect(m_window, &MainWindow::aiSelectConversationRequested,
+            this, &AppController::onAiSelectConversationRequested);
+    connect(m_window, &MainWindow::aiRegenerateRequested,
+            this, &AppController::onAiRegenerateRequested);
     connect(m_window, &MainWindow::aiActionApplyRequested,
             this, &AppController::onAiActionApplyRequested);
     connect(m_window, &MainWindow::aiConfigChanged,
@@ -245,6 +262,15 @@ void AppController::connectAiBackendSignals(IAiBackend* backend)
         return;
     }
 
+    if (auto* http = qobject_cast<HttpApiAiBackend*>(backend)) {
+        connect(http, &HttpApiAiBackend::thinkingChunkReceived,
+                this, [this](const QString& delta) {
+                    if (m_window) {
+                        m_window->appendAiThinkingChunk(delta);
+                    }
+                });
+    }
+
     connect(backend, &IAiBackend::chunkReceived,
             this, [this](const QString& delta) {
                 if (m_window) {
@@ -270,6 +296,13 @@ void AppController::connectAiBackendSignals(IAiBackend* backend)
 
     connect(backend, &IAiBackend::finished,
             this, [this, backend](const QString& fullText) {
+                if (!fullText.trimmed().isEmpty()) {
+                    AiConversation& conv = ensureActiveAiConversation();
+                    conv.messages.push_back(AiMessage{QStringLiteral("assistant"), fullText});
+                    saveAiConversations();
+                    syncAiConversationsToWindow();
+                }
+
                 if (m_engine) {
                     const QVector<AiFileAction> actions = m_engine->parseAiFileActions(fullText);
                     if (!actions.isEmpty()) {
@@ -282,7 +315,18 @@ void AppController::connectAiBackendSignals(IAiBackend* backend)
                                 m_window->setAiStatus(QStringLiteral("已自动应用修改"));
                             }
                         } else if (m_window) {
-                            m_window->showAiActions(actions);
+                            for (const AiFileAction& action : actions) {
+                                QString existingContent;
+                                if (m_repo && m_repo->isOpen()) {
+                                    const QString normPath = sanitizeRelativeNotePath(action.targetRelPath);
+                                    if (!normPath.isEmpty()) {
+                                        if (const auto doc = m_repo->readNote(normPath); doc.has_value()) {
+                                            existingContent = doc->content;
+                                        }
+                                    }
+                                }
+                                m_window->showAiActionDiff(action, existingContent);
+                            }
                         }
                     }
                 }
@@ -1095,7 +1139,182 @@ void AppController::onReloadExternalRequested(const QString& relPath)
     openAndRenderNote(relPath);
 }
 
+AppController::AiConversation& AppController::ensureActiveAiConversation()
+{
+    for (AiConversation& conv : m_aiConversations) {
+        if (conv.id == m_activeAiSessionId) {
+            return conv;
+        }
+    }
+    AiConversation fresh;
+    fresh.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    fresh.title = QStringLiteral("新对话");
+    m_aiConversations.prepend(fresh);
+    if (m_aiConversations.size() > 30) {
+        m_aiConversations.resize(30);
+    }
+    m_activeAiSessionId = m_aiConversations.first().id;
+    return m_aiConversations.first();
+}
+
+void AppController::syncAiConversationsToWindow()
+{
+    if (!m_window) {
+        return;
+    }
+    QVector<QPair<QString, QString>> list;
+    list.reserve(m_aiConversations.size());
+    for (const AiConversation& conv : m_aiConversations) {
+        list.push_back({conv.id, conv.title});
+    }
+    m_window->setAiConversationList(list, m_activeAiSessionId);
+}
+
+void AppController::loadAiConversations()
+{
+    if (QStandardPaths::isTestModeEnabled()
+        || qEnvironmentVariableIsSet("MINIOBSIDIAN_DISABLE_SESSION_STORE")
+        || QCoreApplication::applicationName().startsWith(QLatin1String("test_"))) {
+        return;
+    }
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if (dir.isEmpty()) {
+        return;
+    }
+    QFile f(QDir(dir).filePath(QStringLiteral("claudian_sessions.json")));
+    if (!f.open(QIODevice::ReadOnly)) {
+        return;
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+    if (!doc.isObject()) {
+        return;
+    }
+    const QJsonArray arr = doc.object().value(QStringLiteral("sessions")).toArray();
+    for (const QJsonValue& val : arr) {
+        const QJsonObject obj = val.toObject();
+        AiConversation conv;
+        conv.id = obj.value(QStringLiteral("id")).toString();
+        conv.title = obj.value(QStringLiteral("title")).toString();
+        if (conv.id.isEmpty()) {
+            continue;
+        }
+        const QJsonArray msgs = obj.value(QStringLiteral("messages")).toArray();
+        for (const QJsonValue& mv : msgs) {
+            const QJsonObject mo = mv.toObject();
+            const QString role = mo.value(QStringLiteral("role")).toString();
+            const QString content = mo.value(QStringLiteral("content")).toString();
+            if (!role.isEmpty() && !content.isEmpty()) {
+                conv.messages.push_back(AiMessage{role, content});
+            }
+        }
+        m_aiConversations.push_back(conv);
+    }
+    if (!m_aiConversations.isEmpty()) {
+        m_activeAiSessionId = doc.object().value(QStringLiteral("activeId")).toString();
+        if (m_activeAiSessionId.isEmpty()) {
+            m_activeAiSessionId = m_aiConversations.first().id;
+        }
+    }
+}
+
+void AppController::saveAiConversations() const
+{
+    if (QStandardPaths::isTestModeEnabled()
+        || qEnvironmentVariableIsSet("MINIOBSIDIAN_DISABLE_SESSION_STORE")
+        || QCoreApplication::applicationName().startsWith(QLatin1String("test_"))) {
+        return;
+    }
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if (dir.isEmpty()) {
+        return;
+    }
+    QDir().mkpath(dir);
+    QJsonArray arr;
+    for (const AiConversation& conv : m_aiConversations) {
+        if (conv.messages.isEmpty()) {
+            continue;
+        }
+        QJsonObject obj;
+        obj.insert(QStringLiteral("id"), conv.id);
+        obj.insert(QStringLiteral("title"), conv.title);
+        QJsonArray msgs;
+        const int startIdx = qMax(0, conv.messages.size() - 40);
+        for (int i = startIdx; i < conv.messages.size(); ++i) {
+            QJsonObject mo;
+            mo.insert(QStringLiteral("role"), conv.messages.at(i).role);
+            mo.insert(QStringLiteral("content"), conv.messages.at(i).content);
+            msgs.append(mo);
+        }
+        obj.insert(QStringLiteral("messages"), msgs);
+        arr.append(obj);
+    }
+    QJsonObject root;
+    root.insert(QStringLiteral("activeId"), m_activeAiSessionId);
+    root.insert(QStringLiteral("sessions"), arr);
+    QFile f(QDir(dir).filePath(QStringLiteral("claudian_sessions.json")));
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        f.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
+    }
+}
+
+void AppController::onAiNewConversationRequested()
+{
+    cancelAiRequest();
+    AiConversation fresh;
+    fresh.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    fresh.title = QStringLiteral("新对话");
+    m_aiConversations.prepend(fresh);
+    if (m_aiConversations.size() > 30) {
+        m_aiConversations.resize(30);
+    }
+    m_activeAiSessionId = fresh.id;
+    syncAiConversationsToWindow();
+    if (m_window) {
+        m_window->loadAiConversationMessages({});
+    }
+}
+
+void AppController::onAiSelectConversationRequested(const QString& sessionId)
+{
+    cancelAiRequest();
+    for (const AiConversation& conv : m_aiConversations) {
+        if (conv.id == sessionId) {
+            m_activeAiSessionId = sessionId;
+            syncAiConversationsToWindow();
+            if (m_window) {
+                m_window->loadAiConversationMessages(conv.messages);
+            }
+            return;
+        }
+    }
+}
+
+void AppController::onAiRegenerateRequested()
+{
+    if (m_lastAiPrompt.isEmpty()) {
+        return;
+    }
+    AiConversation& conv = ensureActiveAiConversation();
+    if (!conv.messages.isEmpty() && conv.messages.last().role == QLatin1String("assistant")) {
+        conv.messages.removeLast();
+    }
+    if (!conv.messages.isEmpty() && conv.messages.last().role == QLatin1String("user")) {
+        conv.messages.removeLast();
+    }
+    if (m_window) {
+        m_window->loadAiConversationMessages(conv.messages);
+    }
+    onAiSendWithContextRequested(m_lastAiPrompt, m_lastAiIncludeLinked, m_lastAiExtraPaths);
+}
+
 void AppController::onAiSendRequested(const QString& prompt, bool includeLinkedNotes)
+{
+    onAiSendWithContextRequested(prompt, includeLinkedNotes, {});
+}
+
+void AppController::onAiSendWithContextRequested(const QString& prompt,
+                                                 bool includeLinkedNotes,
+                                                 const QStringList& extraRelPaths)
 {
     IAiBackend* backend = activeAiBackend();
     if (!backend) {
@@ -1108,49 +1327,88 @@ void AppController::onAiSendRequested(const QString& prompt, bool includeLinkedN
         return;
     }
 
+    AiConversation& conv = ensureActiveAiConversation();
+
     AiRequest request;
     request.userPrompt = prompt;
+
+    // Attach bounded multi-turn history (last 16 messages, <= 24000 chars).
+    int historyChars = 0;
+    const int minIdx = qMax(0, conv.messages.size() - 16);
+    QVector<AiMessage> boundedHistory;
+    for (int i = conv.messages.size() - 1; i >= minIdx; --i) {
+        const AiMessage& msg = conv.messages.at(i);
+        if (historyChars + msg.content.size() > 24000 && !boundedHistory.isEmpty()) {
+            break;
+        }
+        historyChars += msg.content.size();
+        boundedHistory.prepend(msg);
+    }
+    request.history = boundedHistory;
 
     if (m_repo && m_repo->isOpen()) {
         flushPendingSaves();
         request.vaultRootPath = m_repo->vaultRootPath();
 
+        QSet<QString> seenPaths;
         if (!m_activeRelPath.isEmpty()) {
             const std::optional<NoteDocument> activeDoc = m_repo->readNote(m_activeRelPath);
             if (activeDoc.has_value()) {
                 request.activeNote = *activeDoc;
+                seenPaths.insert(m_activeRelPath);
+            }
+        }
+
+        auto appendNeighbor = [&](const QString& neighborPath) {
+            if (neighborPath.isEmpty() || seenPaths.contains(neighborPath)
+                || request.linkedNotes.size() >= kMaxLinkedContextNotes) {
+                return;
+            }
+            seenPaths.insert(neighborPath);
+            const std::optional<NoteDocument> neighborDoc = m_repo->readNote(neighborPath);
+            if (neighborDoc.has_value()) {
+                request.linkedNotes.push_back(*neighborDoc);
+            }
+        };
+
+        // Explicit @mentioned notes take priority in the linked context budget.
+        for (const QString& extra : extraRelPaths) {
+            const QString norm = sanitizeRelativeNotePath(extra);
+            if (!norm.isEmpty()) {
+                appendNeighbor(norm);
+            }
+        }
+
+        if (includeLinkedNotes && !m_activeRelPath.isEmpty()) {
+            const QVector<NoteLink> outgoing = m_repo->getOutgoingLinks(m_activeRelPath);
+            for (const NoteLink& link : outgoing) {
+                if (link.resolved && !link.targetPath.isEmpty()) {
+                    appendNeighbor(link.targetPath);
+                }
             }
 
-            if (includeLinkedNotes) {
-                QSet<QString> seenPaths;
-                seenPaths.insert(m_activeRelPath);
-
-                auto appendNeighbor = [&](const QString& neighborPath) {
-                    if (neighborPath.isEmpty() || seenPaths.contains(neighborPath)
-                        || request.linkedNotes.size() >= kMaxLinkedContextNotes) {
-                        return;
-                    }
-                    seenPaths.insert(neighborPath);
-                    const std::optional<NoteDocument> neighborDoc = m_repo->readNote(neighborPath);
-                    if (neighborDoc.has_value()) {
-                        request.linkedNotes.push_back(*neighborDoc);
-                    }
-                };
-
-                const QVector<NoteLink> outgoing = m_repo->getOutgoingLinks(m_activeRelPath);
-                for (const NoteLink& link : outgoing) {
-                    if (link.resolved && !link.targetPath.isEmpty()) {
-                        appendNeighbor(link.targetPath);
-                    }
-                }
-
-                const QVector<NoteLink> incoming = m_repo->getBacklinks(m_activeRelPath);
-                for (const NoteLink& link : incoming) {
-                    appendNeighbor(link.sourcePath);
-                }
+            const QVector<NoteLink> incoming = m_repo->getBacklinks(m_activeRelPath);
+            for (const NoteLink& link : incoming) {
+                appendNeighbor(link.sourcePath);
             }
         }
     }
+
+    if (conv.messages.isEmpty()) {
+        QString title = prompt.simplified();
+        if (title.size() > 22) {
+            title = title.left(22) + QStringLiteral("…");
+        }
+        if (!title.isEmpty()) {
+            conv.title = title;
+        }
+    }
+    conv.messages.push_back(AiMessage{QStringLiteral("user"), prompt});
+    m_lastAiPrompt = prompt;
+    m_lastAiIncludeLinked = includeLinkedNotes;
+    m_lastAiExtraPaths = extraRelPaths;
+    saveAiConversations();
+    syncAiConversationsToWindow();
 
     backend->sendRequest(request, m_aiConfig);
 }
@@ -1267,6 +1525,9 @@ void AppController::onAiActionApplyRequested(const AiFileAction& action)
     }
 
     m_undoSnapshots.push_back(snapshot);
+    if (m_window) {
+        m_window->setAiUndoDepth(m_undoSnapshots.size());
+    }
     const qint64 diskMtime = m_repo->getDiskMtimeMs(normPath);
     if (diskMtime > 0) {
         m_loadedMtimeMs.insert(normPath, diskMtime);
@@ -1314,6 +1575,10 @@ bool AppController::undoLastAiAction()
     if (!ok) {
         emit errorOccurred(err.isEmpty() ? QStringLiteral("撤销 AI 修改失败") : err);
         return false;
+    }
+
+    if (m_window) {
+        m_window->setAiUndoDepth(m_undoSnapshots.size());
     }
 
     refreshVaultViews(true, false);

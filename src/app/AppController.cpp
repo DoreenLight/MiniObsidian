@@ -302,6 +302,8 @@ void AppController::connectWindowSignals()
             this, &AppController::onLinkUnlinkedMentionRequested);
     connect(m_window, &MainWindow::noteHeadingsRequested,
             this, &AppController::onNoteHeadingsRequested);
+    connect(m_window, &MainWindow::embedRequested,
+            this, &AppController::onEmbedRequested);
     connect(m_window, &MainWindow::aboutToClose,
             this, [this]() {
                 flushPendingSaves();
@@ -1339,6 +1341,110 @@ void AppController::onNoteHeadingsRequested(const QString& targetTitle)
         m_window->setNoteHeadings(targetTitle, headings);
     }
     emit noteHeadingsReady(targetTitle, headings);
+}
+
+void AppController::onEmbedRequested(const QString& fromRelPath,
+                                     const QString& key,
+                                     const QString& target,
+                                     const QString& anchor)
+{
+    if (!m_repo || !m_repo->isOpen() || !m_window || key.isEmpty()) {
+        return;
+    }
+
+    QString content;
+    const QString cleanTarget = target.trimmed();
+    if (cleanTarget.endsWith(QLatin1String(".base"), Qt::CaseInsensitive)) {
+        QString normalized = cleanTarget;
+        normalized.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        while (normalized.startsWith(QLatin1Char('/'))) {
+            normalized.remove(0, 1);
+        }
+        const QStringList attachments = m_repo->listAttachments();
+        QString baseRelPath;
+        for (const QString& att : attachments) {
+            if (att.compare(normalized, Qt::CaseInsensitive) == 0) {
+                baseRelPath = att;
+                break;
+            }
+        }
+        if (baseRelPath.isEmpty()) {
+            const QString baseName = QFileInfo(normalized).fileName();
+            for (const QString& att : attachments) {
+                if (QFileInfo(att).fileName().compare(baseName, Qt::CaseInsensitive) == 0) {
+                    baseRelPath = att;
+                    break;
+                }
+            }
+        }
+        if (!baseRelPath.isEmpty()) {
+            const BaseTableResult table = BaseQueryEngine::evaluateFile(
+                *m_repo, baseRelPath, anchor, fromRelPath.isEmpty() ? m_activeRelPath : fromRelPath);
+            content = BaseQueryEngine::toMarkdownTable(table, 100);
+        }
+        if (content.isEmpty()) {
+            content = QStringLiteral("> 无法解析数据库视图: `%1`").arg(key);
+        }
+    } else {
+        const QString resolved = cleanTarget.isEmpty()
+            ? (fromRelPath.isEmpty() ? m_activeRelPath : fromRelPath)
+            : m_repo->resolveLinkTarget(cleanTarget, fromRelPath);
+        if (!resolved.isEmpty()) {
+            if (const auto doc = m_repo->readNote(resolved); doc.has_value()) {
+                QString raw = normalizeLineEndingsToLf(doc->content);
+                QStringList lines = raw.split(QLatin1Char('\n'));
+                int startIdx = 0;
+                if (!lines.isEmpty() && lines.first().trimmed() == QLatin1String("---")) {
+                    for (int i = 1; i < lines.size() && i < 512; ++i) {
+                        const QString t = lines.at(i).trimmed();
+                        if (t == QLatin1String("---") || t == QLatin1String("...")) {
+                            startIdx = i + 1;
+                            break;
+                        }
+                    }
+                }
+                if (!anchor.trimmed().isEmpty()) {
+                    const QString wantKey = normalizeAnchorKey(anchor);
+                    int headingStart = -1;
+                    int headingLevel = 0;
+                    static const QRegularExpression hRe(QStringLiteral(R"(^(#{1,6})\s+(.+?)\s*#*\s*$)"));
+                    for (int i = startIdx; i < lines.size(); ++i) {
+                        const auto hm = hRe.match(lines.at(i).trimmed());
+                        if (!hm.hasMatch()) {
+                            continue;
+                        }
+                        const int lvl = hm.captured(1).size();
+                        if (headingStart < 0) {
+                            if (normalizeAnchorKey(hm.captured(2)) == wantKey) {
+                                headingStart = i;
+                                headingLevel = lvl;
+                            }
+                        } else if (lvl <= headingLevel) {
+                            lines = lines.mid(headingStart, i - headingStart);
+                            headingStart = -2;
+                            break;
+                        }
+                    }
+                    if (headingStart >= 0) {
+                        lines = lines.mid(headingStart);
+                    } else if (headingStart == -1) {
+                        lines = lines.mid(startIdx);
+                    }
+                } else {
+                    lines = lines.mid(startIdx);
+                }
+                content = lines.join(QLatin1Char('\n')).trimmed();
+                if (content.size() > 4000) {
+                    content = content.left(4000) + QStringLiteral("\n\n…");
+                }
+            }
+        }
+        if (content.isEmpty()) {
+            content = QStringLiteral("> 未找到嵌入笔记: `%1`").arg(key);
+        }
+    }
+
+    m_window->setEmbedContent(fromRelPath, key, content);
 }
 
 void AppController::onSearchRequested(const QString& query, const QString& tagFilter)

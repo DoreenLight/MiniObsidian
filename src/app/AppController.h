@@ -90,6 +90,10 @@ public slots:
     void onLinkUnlinkedMentionRequested(const miniobsidian::UnlinkedMention& mention,
                                         const QString& targetTitle);
     void onNoteHeadingsRequested(const QString& targetTitle);
+    void onEmbedRequested(const QString& fromRelPath,
+                          const QString& key,
+                          const QString& target,
+                          const QString& anchor);
 
 private slots:
     void onOpenVaultRequested(const QString& vaultRootPath);

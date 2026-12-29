@@ -784,8 +784,17 @@ QColor GraphView::resolveNodeColor(const GraphNode& node) const
         bool matched = false;
         if (q.startsWith(QLatin1Char('#'))) {
             const QString tag = q.mid(1).trimmed();
-            matched = (!tag.isEmpty()
-                       && node.primaryTag.compare(tag, Qt::CaseInsensitive) == 0);
+            if (!tag.isEmpty()) {
+                matched = (node.primaryTag.compare(tag, Qt::CaseInsensitive) == 0);
+                if (!matched) {
+                    for (const QString& nt : node.tags) {
+                        if (nt.compare(tag, Qt::CaseInsensitive) == 0) {
+                            matched = true;
+                            break;
+                        }
+                    }
+                }
+            }
         } else if (q.startsWith(QStringLiteral("path:"), Qt::CaseInsensitive)) {
             const QString prefix = q.mid(5).trimmed();
             matched = (!prefix.isEmpty()
@@ -837,9 +846,14 @@ void GraphView::loadGraphConfig()
     if (m_vaultRoot.isEmpty()) {
         return;
     }
-    QFile f(QDir(m_vaultRoot).filePath(QStringLiteral(".obsidian/graph.json")));
+    bool fromNativeObsidian = false;
+    QFile f(QDir(m_vaultRoot).filePath(QStringLiteral(".miniobsidian/graph.json")));
     if (!f.open(QIODevice::ReadOnly)) {
-        return;
+        f.setFileName(QDir(m_vaultRoot).filePath(QStringLiteral(".obsidian/graph.json")));
+        if (!f.open(QIODevice::ReadOnly)) {
+            return;
+        }
+        fromNativeObsidian = true;
     }
     const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
     if (!doc.isObject()) {
@@ -853,8 +867,12 @@ void GraphView::loadGraphConfig()
         m_showArrow = obj.value(QStringLiteral("showArrow")).toBool(false);
     }
     if (obj.contains(QStringLiteral("textFadeMultiplier"))) {
-        m_options.textFadeThreshold =
-            qBound(0.15, obj.value(QStringLiteral("textFadeMultiplier")).toDouble(0.45), 1.5);
+        const double raw = obj.value(QStringLiteral("textFadeMultiplier")).toDouble(0.45);
+        if (fromNativeObsidian && (raw <= 0.0 || raw > 1.5)) {
+            m_options.textFadeThreshold = qBound(0.15, 0.45 + raw * 0.12, 1.5);
+        } else {
+            m_options.textFadeThreshold = qBound(0.15, raw, 1.5);
+        }
     }
     if (obj.contains(QStringLiteral("nodeSizeMultiplier"))) {
         m_options.nodeSizeScale =
@@ -869,12 +887,14 @@ void GraphView::loadGraphConfig()
             qBound(0.2, obj.value(QStringLiteral("centerStrength")).toDouble(1.0), 3.0);
     }
     if (obj.contains(QStringLiteral("repelStrength"))) {
-        m_options.repelStrength =
-            qBound(0.3, obj.value(QStringLiteral("repelStrength")).toDouble(1.0), 3.0);
+        const double raw = obj.value(QStringLiteral("repelStrength")).toDouble(1.0);
+        const double scaled = (raw > 3.5) ? (raw / 10.0) : raw;
+        m_options.repelStrength = qBound(0.3, scaled, 3.0);
     }
     if (obj.contains(QStringLiteral("linkDistance"))) {
-        m_options.linkDistance =
-            qBound(0.4, obj.value(QStringLiteral("linkDistance")).toDouble(1.0), 2.5);
+        const double raw = obj.value(QStringLiteral("linkDistance")).toDouble(1.0);
+        const double scaled = (raw > 10.0) ? (raw / 250.0) : raw;
+        m_options.linkDistance = qBound(0.4, scaled, 2.5);
     }
     if (obj.contains(QStringLiteral("colorGroups"))) {
         m_options.colorGroups.clear();
@@ -884,9 +904,12 @@ void GraphView::loadGraphConfig()
             const QString query = go.value(QStringLiteral("query")).toString().trimmed();
             QString hex = go.value(QStringLiteral("colorHex")).toString().trimmed();
             if (hex.isEmpty() && go.value(QStringLiteral("color")).isObject()) {
-                const int rgb = go.value(QStringLiteral("color")).toObject().value(QStringLiteral("rgb")).toInt(0);
-                if (rgb > 0) {
-                    hex = QColor::fromRgb(static_cast<QRgb>(rgb)).name();
+                const QJsonValue rgbVal = go.value(QStringLiteral("color")).toObject().value(QStringLiteral("rgb"));
+                if (!rgbVal.isUndefined() && !rgbVal.isNull()) {
+                    const int rgb = rgbVal.toInt(0);
+                    if (rgb >= 0) {
+                        hex = QColor::fromRgb(0xFF000000u | static_cast<QRgb>(rgb & 0xFFFFFF)).name();
+                    }
                 }
             }
             if (!query.isEmpty() && !hex.isEmpty()) {
@@ -902,7 +925,7 @@ void GraphView::saveGraphConfig() const
         return;
     }
     QJsonObject obj;
-    QFile rf(QDir(m_vaultRoot).filePath(QStringLiteral(".obsidian/graph.json")));
+    QFile rf(QDir(m_vaultRoot).filePath(QStringLiteral(".miniobsidian/graph.json")));
     if (rf.open(QIODevice::ReadOnly)) {
         const QJsonDocument doc = QJsonDocument::fromJson(rf.readAll());
         if (doc.isObject()) {
@@ -927,8 +950,8 @@ void GraphView::saveGraphConfig() const
     }
     obj.insert(QStringLiteral("colorGroups"), groups);
 
-    QDir(m_vaultRoot).mkpath(QStringLiteral(".obsidian"));
-    QFile wf(QDir(m_vaultRoot).filePath(QStringLiteral(".obsidian/graph.json")));
+    QDir(m_vaultRoot).mkpath(QStringLiteral(".miniobsidian"));
+    QFile wf(QDir(m_vaultRoot).filePath(QStringLiteral(".miniobsidian/graph.json")));
     if (wf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         wf.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
     }
@@ -1006,7 +1029,9 @@ void GraphView::setOptions(const GraphFilterOptions& options)
         m_options.maxHops = 1;
     }
     syncOverlay();
-    rebuild();
+    if (!m_data.nodes.isEmpty()) {
+        rebuild();
+    }
 }
 
 void GraphView::setLoading(bool loading)
@@ -1058,6 +1083,11 @@ bool GraphView::matchesFilter(const GraphNode& node) const
         || node.primaryTag.contains(filter, Qt::CaseInsensitive)) {
         return true;
     }
+    for (const QString& tag : node.tags) {
+        if (tag.contains(filter, Qt::CaseInsensitive)) {
+            return true;
+        }
+    }
     return false;
 }
 
@@ -1106,6 +1136,8 @@ void GraphView::rebuild()
         item->setActivatedHandler([this, node]() {
             if (node.isDangling) {
                 emit wikilinkClicked(node.title);
+            } else if (node.id.startsWith(QStringLiteral("tag:"))) {
+                emit tagNodeClicked(node.id.mid(4));
             } else if (!node.relPath.isEmpty()) {
                 emit noteSelected(node.relPath);
             }

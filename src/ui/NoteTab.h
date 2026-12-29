@@ -112,6 +112,7 @@ public:
     void setNoteTitles(const QSet<QString>& titles);
     void setCompletionItems(const QVector<CompletionItem>& items);
     void setHeadings(const QString& targetTitle, const QStringList& headings);
+    void setEmbedContent(const QString& key, const QString& markdown);
     void setLivePreviewMarkdown(const QString& previewMarkdown);
     void setHoverPreviewData(const miniobsidian::HoverPreviewData& data);
     void showPageFind();
@@ -142,6 +143,10 @@ signals:
     void livePreviewRequested(const QString& relPath, const QString& rawContent);
     void hoverPreviewRequested(const QString& targetTitle, const QString& fromRelPath);
     void noteHeadingsRequested(const QString& targetTitle);
+    void embedRequested(const QString& relPath,
+                        const QString& key,
+                        const QString& target,
+                        const QString& anchor);
     void sendSelectionToAiRequested(const QString& relPath, const QString& selectedText);
 
 protected:
@@ -160,6 +165,7 @@ private:
     void buildTopBar();
     void buildFindBar();
     void buildPropertiesPanel();
+    void flushPendingWebSync();
     void refreshPropertiesPanel();
     void loadPropertyTypes(const QString& vaultRoot);
     void rewriteFrontmatterProperties(const QVector<QPair<QString, QString>>& entries);
@@ -263,6 +269,8 @@ private:
     bool m_hoverDangling = false;
 
     QTimer* m_liveTimer = nullptr;
+    QTimer* m_webSyncTimer = nullptr;
+    QString m_pendingWebText;
 
     // Collapsible YAML properties panel
     QWidget* m_propsContainer = nullptr;

@@ -60,6 +60,7 @@ struct GraphNode {
     double y = 0.0;
     int degree = 0;
     QString primaryTag;
+    QStringList tags = {};
     bool isDangling = false;
 };
 

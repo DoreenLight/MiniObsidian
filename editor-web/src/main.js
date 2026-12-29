@@ -43,8 +43,13 @@ let hoverTimer = null;
 let hoverTarget = "";
 let hoverPos = { x: 0, y: 0 };
 
+// Embed cache (.base tables & note transclusions)
+const embedCache = new Map();
+const embedRequestedKeys = new Set();
+
 mermaid.initialize({ startOnLoad: false, securityLevel: "strict" });
 
+const setEmbedRefreshEffect = StateEffect.define();
 const setFlashLineEffect = StateEffect.define();
 const flashLineField = StateField.define({
   create: () => Decoration.none,
@@ -69,6 +74,25 @@ function escapeHtml(str) {
 
 function normalizeTitleKey(raw) {
   return String(raw || "").trim().replace(/\.md$/i, "").toLowerCase();
+}
+
+function isImageTarget(target) {
+  return /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(String(target || "").trim());
+}
+
+function parseEmbedSpec(inner) {
+  const [left] = String(inner || "").split("|");
+  const hashIdx = (left || "").indexOf("#");
+  const target = (hashIdx >= 0 ? left.slice(0, hashIdx) : left || "").trim();
+  const anchor = (hashIdx >= 0 ? left.slice(hashIdx + 1) : "").trim();
+  const key = anchor ? `${target}#${anchor}` : target;
+  return { target, anchor, key };
+}
+
+function requestEmbedIfNeeded(key, target, anchor) {
+  if (!key || !target || embedCache.has(key) || embedRequestedKeys.has(key)) return;
+  embedRequestedKeys.add(key);
+  host?.onRequestEmbed?.(key, target, anchor);
 }
 
 function resolveAssetUrl(target) {
@@ -121,6 +145,60 @@ class ImageWidget extends WidgetType {
     }
     img.addEventListener("click", () => openLightbox(img.src));
     return img;
+  }
+}
+
+class EmbedWidget extends WidgetType {
+  constructor(key, target, anchor, cachedMd) {
+    super();
+    this.key = key;
+    this.target = target;
+    this.anchor = anchor;
+    this.cachedMd = cachedMd;
+  }
+  eq(other) {
+    return other.key === this.key && other.cachedMd === this.cachedMd;
+  }
+  toDOM() {
+    const card = document.createElement("div");
+    card.className = "mo-embed-card";
+
+    const header = document.createElement("div");
+    header.className = "mo-embed-title";
+    const link = document.createElement("a");
+    link.href = "#";
+    link.className = "wikilink";
+    link.textContent = this.key;
+    link.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      host?.onWikilinkClicked?.(this.target, this.anchor);
+    });
+    header.appendChild(link);
+    card.appendChild(header);
+
+    const body = document.createElement("div");
+    body.className = "mo-embed-body";
+    if (this.cachedMd === undefined || this.cachedMd === null) {
+      body.innerHTML = '<div class="mo-embed-loading">正在加载嵌入内容…</div>';
+      requestEmbedIfNeeded(this.key, this.target, this.anchor);
+    } else {
+      body.innerHTML = renderMarkdownBodyHtml(this.cachedMd, 1);
+      body.addEventListener("click", (ev) => {
+        const wl = ev.target.closest("a.wikilink");
+        if (wl) {
+          ev.preventDefault();
+          host?.onWikilinkClicked?.(wl.getAttribute("data-target") || "", wl.getAttribute("data-anchor") || "");
+          return;
+        }
+        const ext = ev.target.closest("a.ext-link");
+        if (ext) {
+          ev.preventDefault();
+          host?.onExternalUrlClicked?.(ext.getAttribute("href") || "");
+        }
+      });
+    }
+    card.appendChild(body);
+    return card;
   }
 }
 
@@ -202,16 +280,28 @@ function buildLiveDecorations(editorView) {
       }
 
       if (hideSyntax) {
-        const embedImg = /^!\[\[([^\]]+)\]\]$/.exec(trimmed);
-        if (embedImg) {
-          const parts = embedImg[1].split("|");
+        const embedMatch = /^!\[\[([^\]]+)\]\]$/.exec(trimmed);
+        if (embedMatch) {
+          const parts = embedMatch[1].split("|");
           const target = parts[0].trim();
-          if (/\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(target)) {
+          if (isImageTarget(target)) {
             const width = parts[1] && /^\d+$/.test(parts[1].trim()) ? parseInt(parts[1].trim(), 10) : 0;
             builder.add(
               line.from,
               line.to,
               Decoration.replace({ widget: new ImageWidget(target, target, width) })
+            );
+            pos = line.to + 1;
+            continue;
+          }
+          const spec = parseEmbedSpec(embedMatch[1]);
+          if (spec.target) {
+            requestEmbedIfNeeded(spec.key, spec.target, spec.anchor);
+            const cachedMd = embedCache.has(spec.key) ? embedCache.get(spec.key) : null;
+            builder.add(
+              line.from,
+              line.to,
+              Decoration.replace({ widget: new EmbedWidget(spec.key, spec.target, spec.anchor, cachedMd) })
             );
             pos = line.to + 1;
             continue;
@@ -263,7 +353,10 @@ const livePreviewPlugin = ViewPlugin.fromClass(
       this.decorations = buildLiveDecorations(v);
     }
     update(update) {
-      if (update.docChanged || update.selectionSet || update.viewportChanged) {
+      const hasEmbedRefresh = update.transactions.some((tr) =>
+        tr.effects.some((e) => e.is(setEmbedRefreshEffect))
+      );
+      if (update.docChanged || update.selectionSet || update.viewportChanged || hasEmbedRefresh) {
         this.decorations = buildLiveDecorations(update.view);
       }
     }
@@ -285,6 +378,10 @@ function renderInlineReading(raw) {
     const parts = inner.split("|");
     const target = parts[0].trim();
     const meta = (parts[1] || "").trim();
+    if (!isImageTarget(target)) {
+      const spec = parseEmbedSpec(inner);
+      return `<a href="#" class="wikilink" data-target="${escapeHtml(spec.target)}" data-anchor="${escapeHtml(spec.anchor)}">${escapeHtml(spec.key || inner)}</a>`;
+    }
     const widthAttr = /^\d+$/.test(meta) ? ` style="width:${meta}px"` : "";
     return `<img src="${escapeHtml(resolveAssetUrl(target))}" alt="${escapeHtml(target)}"${widthAttr} />`;
   });
@@ -307,10 +404,8 @@ function renderInlineReading(raw) {
   return out;
 }
 
-async function renderReadingPane() {
-  const pane = document.getElementById("reading-pane");
-  if (!pane || currentMode !== "reading") return;
-  const lines = currentContent.replace(/\r\n/g, "\n").split("\n");
+function renderMarkdownBodyHtml(mdText, depth = 0) {
+  const lines = String(mdText || "").replace(/\r\n/g, "\n").split("\n");
   let i = 0;
   if (lines[0]?.trim() === "---") {
     for (let k = 1; k < lines.length && k < 512; k++) {
@@ -322,7 +417,7 @@ async function renderReadingPane() {
   }
 
   const parts = [];
-  if (currentTitle && !(lines[i]?.trim().startsWith("# "))) {
+  if (depth === 0 && currentTitle && !(lines[i]?.trim().startsWith("# "))) {
     parts.push(`<h1>${escapeHtml(currentTitle)}</h1>`);
   }
 
@@ -332,6 +427,27 @@ async function renderReadingPane() {
     if (!trimmed) {
       i++;
       continue;
+    }
+
+    if (depth < 2) {
+      const embedMatch = /^!\[\[([^\]]+)\]\]$/.exec(trimmed);
+      if (embedMatch) {
+        const spec = parseEmbedSpec(embedMatch[1]);
+        if (spec.target && !isImageTarget(spec.target)) {
+          const cached = embedCache.get(spec.key);
+          if (cached === undefined) {
+            requestEmbedIfNeeded(spec.key, spec.target, spec.anchor);
+          }
+          const innerHtml = cached === undefined
+            ? '<div class="mo-embed-loading">正在加载嵌入内容…</div>'
+            : renderMarkdownBodyHtml(cached, depth + 1);
+          parts.push(
+            `<div class="mo-embed-card"><div class="mo-embed-title"><a href="#" class="wikilink" data-target="${escapeHtml(spec.target)}" data-anchor="${escapeHtml(spec.anchor)}">${escapeHtml(spec.key)}</a></div><div class="mo-embed-body">${innerHtml}</div></div>`
+          );
+          i++;
+          continue;
+        }
+      }
     }
 
     if (trimmed.startsWith("```")) {
@@ -434,7 +550,13 @@ async function renderReadingPane() {
     i++;
   }
 
-  pane.innerHTML = parts.join("\n");
+  return parts.join("\n");
+}
+
+async function renderReadingPane() {
+  const pane = document.getElementById("reading-pane");
+  if (!pane || currentMode !== "reading") return;
+  pane.innerHTML = renderMarkdownBodyHtml(currentContent, 0);
   try {
     await mermaid.run({ nodes: pane.querySelectorAll(".mermaid") });
   } catch {}
@@ -761,6 +883,7 @@ function initEditor() {
     { key: "Ctrl-0", run: () => setZoomScale(1.0) },
     { key: "Ctrl-Shift-ArrowUp", run: () => moveOutlinerSubtree(-1) },
     { key: "Ctrl-Shift-ArrowDown", run: () => moveOutlinerSubtree(1) },
+    { key: "Ctrl-h", run: () => openReplacePanel() },
     indentWithTab,
     ...searchKeymap,
     ...defaultKeymap,
@@ -881,8 +1004,33 @@ function syncModeUi() {
   }
 }
 
+function openReplacePanel() {
+  if (!view) return false;
+  openSearchPanel(view);
+  requestAnimationFrame(() => {
+    const panel = view.dom.querySelector(".cm-search");
+    if (!panel) return;
+    const findInput = panel.querySelector('input[name="search"]');
+    const sel = view.state.selection.main;
+    if (findInput && !findInput.value && sel.from < sel.to) {
+      findInput.value = view.state.sliceDoc(sel.from, sel.to);
+      findInput.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    const replaceInput = panel.querySelector('input[name="replace"]');
+    if (replaceInput) {
+      replaceInput.focus();
+      replaceInput.select();
+    }
+  });
+  return true;
+}
+
 window.miniObsidianBridge = {
   setDocument(relPath, title, content, mode) {
+    if (relPath !== currentRelPath) {
+      embedCache.clear();
+      embedRequestedKeys.clear();
+    }
     currentRelPath = relPath || "";
     currentTitle = title || "";
     currentContent = content || "";
@@ -942,15 +1090,37 @@ window.miniObsidianBridge = {
   openFind() {
     if (view) openSearchPanel(view);
   },
-  goToLine(lineNumber) {
+  openReplace() {
+    openReplacePanel();
+  },
+  goToLine(lineNumber, highlightTerm) {
     if (!view || lineNumber < 0) return;
     const ln = Math.min(view.state.doc.lines, lineNumber + 1);
     const line = view.state.doc.line(ln);
+    let anchor = line.from;
+    let head = line.from;
+    const term = String(highlightTerm || "").trim();
+    if (term) {
+      const idx = line.text.toLowerCase().indexOf(term.toLowerCase());
+      if (idx >= 0) {
+        anchor = line.from + idx;
+        head = anchor + term.length;
+      }
+    }
     view.dispatch({
-      selection: { anchor: line.from },
+      selection: { anchor, head },
       scrollIntoView: true,
       effects: setFlashLineEffect.of(Decoration.set([Decoration.line({ class: "mo-flash-line" }).range(line.from)]))
     });
+  },
+  setEmbedContent(key, markdown) {
+    if (!key) return;
+    embedCache.set(key, markdown || "");
+    if (currentMode === "reading") {
+      renderReadingPane();
+    } else if (view && currentMode === "live") {
+      view.dispatch({ effects: setEmbedRefreshEffect.of(key) });
+    }
   },
   setKnownTitles(titles) {
     knownTitles = new Set((titles || []).map(normalizeTitleKey));

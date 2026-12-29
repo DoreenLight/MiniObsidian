@@ -639,18 +639,22 @@ NoteTab::NoteTab(const NoteDocument& doc, const QString& previewMarkdown, QWidge
     if (WebNoteEditor::isRuntimeEnabled()) {
         m_webEditor = new WebNoteEditor(this);
         layout->addWidget(m_webEditor, 1);
+
+        m_webSyncTimer = new QTimer(this);
+        m_webSyncTimer->setSingleShot(true);
+        m_webSyncTimer->setInterval(260);
+        connect(m_webSyncTimer, &QTimer::timeout, this, &NoteTab::flushPendingWebSync);
+
         connect(m_webEditor, &WebNoteEditor::contentChanged, this, [this](const QString& text) {
             if (m_loading || text == m_lastText) {
                 return;
             }
-            m_loading = true;
-            m_editor->setPlainText(text);
-            m_loading = false;
-            m_lastText = m_editor->toPlainText();
-            refreshPropertiesPanel();
+            m_lastText = text;
+            m_pendingWebText = text;
+            if (m_webSyncTimer) {
+                m_webSyncTimer->start();
+            }
             emit saveRequested(m_relPath, m_lastText);
-            emitOutline();
-            emitStatus();
         });
         connect(m_webEditor, &WebNoteEditor::wikilinkClicked, this,
                 [this](const QString& target, const QString& anchor) {
@@ -672,6 +676,10 @@ NoteTab::NoteTab(const NoteDocument& doc, const QString& previewMarkdown, QWidge
         connect(m_webEditor, &WebNoteEditor::hoverPreviewHidden, this, &NoteTab::hideHoverCard);
         connect(m_webEditor, &WebNoteEditor::noteHeadingsRequested, this,
                 &NoteTab::noteHeadingsRequested);
+        connect(m_webEditor, &WebNoteEditor::embedRequested, this,
+                [this](const QString& key, const QString& target, const QString& anchor) {
+                    emit embedRequested(m_relPath, key, target, anchor);
+                });
         connect(m_webEditor, &WebNoteEditor::pasteImageRequested, this,
                 [this](const QImage& image) { handlePasteImage(image); });
     }
@@ -1145,13 +1153,19 @@ void NoteTab::updateBacklinkCount(int count)
 
 QString NoteTab::content() const
 {
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+    if (m_webEditor && m_mode != Mode::Split) {
+        return m_lastText;
+    }
+#endif
     return m_editor->toPlainText();
 }
 
 QVector<OutlineEntry> NoteTab::outline() const
 {
     QVector<OutlineEntry> entries;
-    const QStringList lines = m_editor->toPlainText().split(QLatin1Char('\n'));
+    const QString sourceText = content();
+    const QStringList lines = sourceText.split(QLatin1Char('\n'));
     int index = 0;
 
     // Skip leading YAML frontmatter block
@@ -1333,6 +1347,7 @@ void NoteTab::showEditorMenu(const QPoint& position)
 
 void NoteTab::updateContent(const NoteDocument& doc, const QString& previewMarkdown)
 {
+    flushPendingWebSync();
     const QString existingText = m_editor->toPlainText();
     const bool textChanged = (doc.content != existingText);
     if (textChanged) {
@@ -1809,6 +1824,18 @@ void NoteTab::setHeadings(const QString& targetTitle, const QStringList& heading
     maybeShowCompletion();
 }
 
+void NoteTab::setEmbedContent(const QString& key, const QString& markdown)
+{
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+    if (m_webEditor) {
+        m_webEditor->setEmbedContent(key, markdown);
+    }
+#else
+    Q_UNUSED(key);
+    Q_UNUSED(markdown);
+#endif
+}
+
 void NoteTab::setLivePreviewMarkdown(const QString& previewMarkdown)
 {
     const bool changed = (m_previewSource != previewMarkdown);
@@ -1857,6 +1884,16 @@ void NoteTab::showPageFind()
 
 void NoteTab::showPageReplace()
 {
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+    if (m_webEditor && m_mode != Mode::Split) {
+        if (m_mode == Mode::Preview) {
+            m_mode = Mode::Edit;
+            applyMode();
+        }
+        m_webEditor->openReplace();
+        return;
+    }
+#endif
     showPageFind();
     if (m_replaceToggle) {
         m_replaceToggle->setChecked(true);
@@ -2394,17 +2431,41 @@ void NoteTab::setTheme(const ThemeColors& colors)
     }
 }
 
+void NoteTab::flushPendingWebSync()
+{
+    if (!m_webSyncTimer || !m_webSyncTimer->isActive()) {
+        return;
+    }
+    m_webSyncTimer->stop();
+    if (m_editor && m_pendingWebText != m_editor->toPlainText()) {
+        m_loading = true;
+        m_editor->setPlainText(m_pendingWebText);
+        m_loading = false;
+        m_lastText = m_editor->toPlainText();
+    }
+    refreshPropertiesPanel();
+    emitOutline();
+    emitStatus();
+}
+
 void NoteTab::applyMode()
 {
+    flushPendingWebSync();
     const bool showEditor = (m_mode != Mode::Preview);
     const bool showPreview = (m_mode != Mode::Edit && m_mode != Mode::Source);
 
 #ifdef MINIOBSIDIAN_HAS_WEBENGINE
     if (m_webEditor) {
         if (m_mode == Mode::Split) {
+            if (m_highlighter && m_editor && m_highlighter->document() != m_editor->document()) {
+                m_highlighter->setDocument(m_editor->document());
+            }
             m_webEditor->hide();
             m_splitter->show();
         } else {
+            if (m_highlighter && m_highlighter->document() != nullptr) {
+                m_highlighter->setDocument(nullptr);
+            }
             m_splitter->hide();
             m_webEditor->show();
             const QString webMode = (m_mode == Mode::Preview)
@@ -2792,6 +2853,7 @@ void NoteTab::refreshPropertiesPanel()
 
 void NoteTab::rewriteFrontmatterProperties(const QVector<QPair<QString, QString>>& entries)
 {
+    flushPendingWebSync();
     if (!m_editor) {
         return;
     }

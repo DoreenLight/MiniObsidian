@@ -776,6 +776,82 @@ private slots:
         const QString md = BaseQueryEngine::toMarkdownTable(sortedRes);
         QVERIFY(md.contains(QStringLiteral("| 笔记 | 排序 |")));
         QVERIFY(md.contains(QStringLiteral("[[05. 读书/读书B|读书B]]")));
+
+        // Real Obsidian .base syntax: !=, .slice(), YYYY-[W]ww, and YAML multiline block '|'.
+        ParsedNote d2025;
+        d2025.title = QStringLiteral("2025-12-29");
+        QVERIFY(repo.createNote(QStringLiteral("04. 日记周记/01. 日记/2025-12-29.md"),
+                                QStringLiteral("# 2025-12-29\n"), d2025));
+
+        ParsedNote d2026;
+        d2026.title = QStringLiteral("2026-12-29");
+        QVERIFY(repo.createNote(QStringLiteral("04. 日记周记/01. 日记/2026-12-29.md"),
+                                QStringLiteral("# 2026-12-29\n"), d2026));
+
+        ParsedNote w2026;
+        w2026.title = QStringLiteral("2026-W53");
+        QVERIFY(repo.createNote(QStringLiteral("04. 日记周记/02. 周记/2026-W53.md"),
+                                QStringLiteral("# 2026-W53\n"), w2026));
+
+        ParsedNote m2026;
+        m2026.title = QStringLiteral("2026-12");
+        QVERIFY(repo.createNote(QStringLiteral("04. 日记周记/03. 月记/2026-12.md"),
+                                QStringLiteral("# 2026-12\n"), m2026));
+
+        const QString realBaseYaml = QStringLiteral(
+            "filters:\n"
+            "  and:\n"
+            "    - file.folder.startsWith(\"04. 日记周记\")\n"
+            "    - file.folder != \"04. 日记周记/04. 年记\"\n"
+            "views:\n"
+            "  - type: table\n"
+            "    name: 历史上的今天\n"
+            "    filters:\n"
+            "      and:\n"
+            "        - file.name.slice(5,10) == this.file.name.slice(5,10)\n"
+            "        - file.name.slice(0,4) != this.file.name.slice(0,4)\n"
+            "        - file.name != this.file.name\n"
+            "    order:\n"
+            "      - file.name\n"
+            "  - type: table\n"
+            "    name: 本周日记\n"
+            "    filters:\n"
+            "      and:\n"
+            "        - date(file.name).format(\"YYYY-[W]ww\") == this.file.name\n"
+            "    order:\n"
+            "      - file.name\n"
+            "  - type: table\n"
+            "    name: 本年月记\n"
+            "    filters:\n"
+            "      and:\n"
+            "        - |\n"
+            "          /^\\d{4}-\\d{2}$/.matches(file.name) &&\n"
+            "          date(file.name + \"-01\").format(\"YYYY\") == this.file.name\n"
+            "    order:\n"
+            "      - file.name\n");
+        write("日记提取.base", realBaseYaml.toUtf8());
+
+        const BaseTableResult onThisDay = BaseQueryEngine::evaluateFile(
+            repo, QStringLiteral("日记提取.base"), QStringLiteral("历史上的今天"),
+            QStringLiteral("04. 日记周记/01. 日记/2026-12-29.md"));
+        QCOMPARE(onThisDay.rows.size(), 1);
+        QCOMPARE(onThisDay.rows.first().first(), QStringLiteral("2025-12-29"));
+
+        const BaseTableResult weekNotes = BaseQueryEngine::evaluateFile(
+            repo, QStringLiteral("日记提取.base"), QStringLiteral("本周日记"),
+            QStringLiteral("04. 日记周记/02. 周记/2026-W53.md"));
+        QCOMPARE(weekNotes.rows.size(), 1);
+        QCOMPARE(weekNotes.rows.first().first(), QStringLiteral("2026-12-29"));
+
+        ParsedNote y2026;
+        y2026.title = QStringLiteral("2026");
+        QVERIFY(repo.createNote(QStringLiteral("04. 日记周记/04. 年记/2026.md"),
+                                QStringLiteral("# 2026\n"), y2026));
+        const BaseTableResult yearMonths = BaseQueryEngine::evaluateFile(
+            repo, QStringLiteral("日记提取.base"), QStringLiteral("本年月记"),
+            QStringLiteral("04. 日记周记/04. 年记/2026.md"));
+        QCOMPARE(yearMonths.rows.size(), 1);
+        QCOMPARE(yearMonths.rows.first().first(), QStringLiteral("2026-12"));
     }
 };
 

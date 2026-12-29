@@ -2320,16 +2320,23 @@ void MainWindow::createGraphTab()
     m_graphView = new GraphView(page);
     m_graphView->setTheme(m_colors);
     m_graphView->setActiveNote(m_activeRelPath);
-    m_graphView->setOptions(m_graphOptions);
     if (!m_vaultRoot.isEmpty()) {
         m_graphView->setVaultRoot(m_vaultRoot);
         m_graphOptions = m_graphView->options();
+    } else {
+        m_graphView->setOptions(m_graphOptions);
     }
     m_graphView->setLoading(m_graphLoading);
     layout->addWidget(m_graphView);
 
     connect(m_graphView, &GraphView::noteSelected, this, &MainWindow::noteSelected);
     connect(m_graphView, &GraphView::wikilinkClicked, this, &MainWindow::wikilinkClicked);
+    connect(m_graphView, &GraphView::tagNodeClicked, this, [this](const QString& tagName) {
+        m_tagFilter = tagName;
+        refreshSearchTagChip();
+        showLeftPanel(1);
+        emitCurrentSearch();
+    });
     connect(m_graphView, &GraphView::graphOptionsChanged, this,
             [this](const GraphFilterOptions& options) {
                 m_graphOptions = options;
@@ -4459,6 +4466,7 @@ void MainWindow::openNoteTab(const NoteDocument& doc, const QString& previewMark
     connect(tab, &NoteTab::livePreviewRequested, this, &MainWindow::livePreviewRequested);
     connect(tab, &NoteTab::hoverPreviewRequested, this, &MainWindow::hoverPreviewRequested);
     connect(tab, &NoteTab::noteHeadingsRequested, this, &MainWindow::noteHeadingsRequested);
+    connect(tab, &NoteTab::embedRequested, this, &MainWindow::embedRequested);
     connect(tab, &NoteTab::sendSelectionToAiRequested, this,
             [this](const QString& relPath, const QString& selectedText) {
                 if (m_rightPanel) {
@@ -5924,6 +5932,13 @@ void MainWindow::setNoteHeadings(const QString& targetTitle, const QStringList& 
                 tab->setHeadings(targetTitle, headings);
             }
         }
+    }
+}
+
+void MainWindow::setEmbedContent(const QString& fromRelPath, const QString& key, const QString& markdown)
+{
+    if (NoteTab* tab = noteTabAt(fromRelPath)) {
+        tab->setEmbedContent(key, markdown);
     }
 }
 

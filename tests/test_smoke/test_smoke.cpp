@@ -11,6 +11,7 @@
 #include "ui/NoteTab.h"
 #include "ui/ThemeManager.h"
 
+#include <QCheckBox>
 #include <QCoreApplication>
 #include <QDir>
 #include <QEvent>
@@ -2192,6 +2193,35 @@ private slots:
         QCOMPARE(graphView.options().colorGroups.size(), 1);
         QCOMPARE(graphView.options().colorGroups.first().query, QStringLiteral("#标签A"));
         QVERIFY(qAbs(graphView.options().repelStrength - 1.5) < 0.01);
+
+        // Native Obsidian graph.json scaling & read-only protection
+        QTemporaryDir dirObs;
+        QVERIFY(dirObs.isValid());
+        QDir(dirObs.path()).mkpath(QStringLiteral(".obsidian"));
+        const QByteArray nativeGraphBytes(
+            "{\"showTags\":true,\"repelStrength\":10,\"linkDistance\":250,"
+            "\"textFadeMultiplier\":0,\"colorGroups\":[{\"query\":\"#多标签\",\"color\":{\"a\":1,\"rgb\":8141549}}]}");
+        {
+            QFile ngf(dirObs.path() + QStringLiteral("/.obsidian/graph.json"));
+            QVERIFY(ngf.open(QIODevice::WriteOnly));
+            ngf.write(nativeGraphBytes);
+        }
+        miniobsidian::GraphView obsGraphView;
+        obsGraphView.setVaultRoot(dirObs.path());
+        QVERIFY(qAbs(obsGraphView.options().repelStrength - 1.0) < 0.01);
+        QVERIFY(qAbs(obsGraphView.options().linkDistance - 1.0) < 0.01);
+        QVERIFY(qAbs(obsGraphView.options().textFadeThreshold - 0.45) < 0.01);
+        QCOMPARE(obsGraphView.options().colorGroups.size(), 1);
+        QCOMPARE(obsGraphView.options().colorGroups.first().colorHex, QStringLiteral("#7c3aed"));
+
+        obsGraphView.setLocalMode(false); // triggers update/save path safely
+        if (auto* orphanCheck = obsGraphView.findChild<QCheckBox*>(QStringLiteral("GraphToggle"))) {
+            orphanCheck->toggle();
+        }
+        QFile verifyNative(dirObs.path() + QStringLiteral("/.obsidian/graph.json"));
+        QVERIFY(verifyNative.open(QIODevice::ReadOnly));
+        QCOMPARE(verifyNative.readAll(), nativeGraphBytes);
+        QVERIFY(QFileInfo::exists(dirObs.path() + QStringLiteral("/.miniobsidian/graph.json")));
 
         qunsetenv("MINIOBSIDIAN_FORCE_SESSION_STORE");
         Q_UNUSED(errSpy);

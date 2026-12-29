@@ -639,6 +639,11 @@ bool nodeMatchesSearchFilter(const GraphNode& node,
             return true;
         }
     }
+    for (const QString& tag : node.tags) {
+        if (tag.contains(needle, cs)) {
+            return true;
+        }
+    }
     return false;
 }
 
@@ -651,7 +656,7 @@ GraphData buildGraphTopology(const QVector<NoteMeta>& notes,
     QHash<QString, int> indexOf;
 
     auto ensureNode = [&](const QString& id, const QString& title, const QString& relPath,
-                          const QString& primaryTag, bool dangling) -> int {
+                          const QString& primaryTag, const QStringList& tags, bool dangling) -> int {
         if (indexOf.contains(id)) {
             return indexOf.value(id);
         }
@@ -660,6 +665,7 @@ GraphData buildGraphTopology(const QVector<NoteMeta>& notes,
         node.title = title;
         node.relPath = relPath;
         node.primaryTag = primaryTag;
+        node.tags = tags;
         node.isDangling = dangling;
         indexOf.insert(id, graph.nodes.size());
         graph.nodes.push_back(node);
@@ -674,6 +680,7 @@ GraphData buildGraphTopology(const QVector<NoteMeta>& notes,
                    meta.title.isEmpty() ? titleFromRelPath(meta.relPath) : meta.title,
                    meta.relPath,
                    meta.tags.isEmpty() ? QString() : meta.tags.first(),
+                   meta.tags,
                    false);
     }
 
@@ -685,7 +692,7 @@ GraphData buildGraphTopology(const QVector<NoteMeta>& notes,
         const int srcIdx = indexOf.contains(link.sourcePath)
                                ? indexOf.value(link.sourcePath)
                                : ensureNode(link.sourcePath, titleFromRelPath(link.sourcePath),
-                                            link.sourcePath, QString(), false);
+                                            link.sourcePath, QString(), {}, false);
 
         int dstIdx = -1;
         bool dangling = false;
@@ -693,7 +700,7 @@ GraphData buildGraphTopology(const QVector<NoteMeta>& notes,
             const QString targetTitle = indexOf.contains(link.targetPath)
                                             ? graph.nodes[indexOf.value(link.targetPath)].title
                                             : titleFromRelPath(link.targetPath);
-            dstIdx = ensureNode(link.targetPath, targetTitle, link.targetPath, QString(), false);
+            dstIdx = ensureNode(link.targetPath, targetTitle, link.targetPath, QString(), {}, false);
         } else {
             QString title = link.targetTitle.trimmed();
             if (title.isEmpty()) {
@@ -702,7 +709,7 @@ GraphData buildGraphTopology(const QVector<NoteMeta>& notes,
             if (title.isEmpty()) {
                 continue;
             }
-            dstIdx = ensureNode(QStringLiteral("dangling:") + title, title, QString(), QString(), true);
+            dstIdx = ensureNode(QStringLiteral("dangling:") + title, title, QString(), QString(), {}, true);
             dangling = true;
         }
         if (dstIdx == srcIdx) {
@@ -1864,6 +1871,7 @@ GraphData DefaultKnowledgeEngine::computeGraphLayoutEx(const QVector<NoteMeta>& 
                     tagNode.id = tagId;
                     tagNode.title = QLatin1Char('#') + tag;
                     tagNode.primaryTag = tag;
+                    tagNode.tags = {tag};
                     tagNode.isDangling = false;
                     tagNodeIdx.insert(tagId, graph.nodes.size());
                     graph.nodes.push_back(tagNode);

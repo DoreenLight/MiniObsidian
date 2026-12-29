@@ -127,6 +127,7 @@ public:
 signals:
     void noteSelected(const QString& relPath);
     void wikilinkClicked(const QString& targetTitle);
+    void tagNodeClicked(const QString& tagName);
     void graphOptionsChanged(const miniobsidian::GraphFilterOptions& options);
 
 protected:

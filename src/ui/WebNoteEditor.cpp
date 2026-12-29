@@ -12,6 +12,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMimeDatabase>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QStandardPaths>
 #include <QUrlQuery>
 #include <QVBoxLayout>
@@ -42,19 +44,48 @@ QString& sharedVaultRoot()
     return root;
 }
 
+QMutex& assetCacheMutex()
+{
+    static QMutex mutex;
+    return mutex;
+}
+
+QHash<QString, QString>& attachmentSettingCache()
+{
+    static QHash<QString, QString> cache;
+    return cache;
+}
+
+QHash<QString, QHash<QString, QString>>& vaultAssetIndexCache()
+{
+    static QHash<QString, QHash<QString, QString>> cache;
+    return cache;
+}
+
 QString readObsidianAttachmentSetting(const QString& vaultRoot)
 {
     if (vaultRoot.trimmed().isEmpty()) {
         return {};
     }
-    QFile f(QDir(vaultRoot).filePath(QStringLiteral(".obsidian/app.json")));
-    if (!f.open(QIODevice::ReadOnly)) {
-        return {};
+    const QString canonical = QFileInfo(vaultRoot).canonicalFilePath();
+    const QString cacheKey = canonical.isEmpty() ? vaultRoot : canonical;
+    {
+        QMutexLocker lock(&assetCacheMutex());
+        if (attachmentSettingCache().contains(cacheKey)) {
+            return attachmentSettingCache().value(cacheKey);
+        }
     }
-    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
-    return doc.isObject()
-        ? doc.object().value(QStringLiteral("attachmentFolderPath")).toString().trimmed()
-        : QString();
+    QString val;
+    QFile f(QDir(cacheKey).filePath(QStringLiteral(".obsidian/app.json")));
+    if (f.open(QIODevice::ReadOnly)) {
+        const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+        if (doc.isObject()) {
+            val = doc.object().value(QStringLiteral("attachmentFolderPath")).toString().trimmed();
+        }
+    }
+    QMutexLocker lock(&assetCacheMutex());
+    attachmentSettingCache().insert(cacheKey, val);
+    return val;
 }
 
 QString resolveVaultAssetSafely(const QString& rawTarget, const QString& fromRelPath)
@@ -119,21 +150,48 @@ QString resolveVaultAssetSafely(const QString& rawTarget, const QString& fromRel
         }
     }
 
-    const QString targetFile = QFileInfo(rel).fileName();
-    if (!targetFile.isEmpty()) {
-        QDirIterator it(rootCanon, QStringList{targetFile}, QDir::Files, QDirIterator::Subdirectories);
+    const QString targetFileLower = QFileInfo(rel).fileName().toLower();
+    if (!targetFileLower.isEmpty()) {
+        {
+            QMutexLocker lock(&assetCacheMutex());
+            if (vaultAssetIndexCache().contains(rootCanon)) {
+                const QString hit = vaultAssetIndexCache().value(rootCanon).value(targetFileLower);
+                if (!hit.isEmpty() && QFileInfo::exists(hit)) {
+                    return hit;
+                }
+                return {};
+            }
+        }
+
+        QHash<QString, QString> index;
+        QDirIterator it(rootCanon, QDir::Files, QDirIterator::Subdirectories);
         while (it.hasNext()) {
             const QString next = it.next();
             if (next.contains(QStringLiteral("/.git/"))
                 || next.contains(QStringLiteral("/.obsidian/"))
-                || next.contains(QStringLiteral("/.miniobsidian/"))) {
+                || next.contains(QStringLiteral("/.miniobsidian/"))
+                || next.contains(QStringLiteral("\\.git\\"))
+                || next.contains(QStringLiteral("\\.obsidian\\"))
+                || next.contains(QStringLiteral("\\.miniobsidian\\"))) {
                 continue;
             }
-            const QString hit = probe(next);
-            if (!hit.isEmpty()) {
-                return hit;
+            const QFileInfo fi(next);
+            const QString canon = fi.canonicalFilePath();
+            if (!canon.startsWith(rootCanon + QLatin1Char('/'))
+                && !canon.startsWith(rootCanon + QLatin1Char('\\'))) {
+                continue;
+            }
+            const QString key = fi.fileName().toLower();
+            if (!index.contains(key)) {
+                index.insert(key, canon);
             }
         }
+        const QString hit = index.value(targetFileLower);
+        {
+            QMutexLocker lock(&assetCacheMutex());
+            vaultAssetIndexCache().insert(rootCanon, std::move(index));
+        }
+        return hit;
     }
     return {};
 }
@@ -253,6 +311,15 @@ public:
         }
     }
 
+    Q_INVOKABLE void onRequestEmbed(const QString& key,
+                                    const QString& target,
+                                    const QString& anchor)
+    {
+        if (m_owner) {
+            emit m_owner->embedRequested(key, target, anchor);
+        }
+    }
+
     Q_INVOKABLE void onPasteImageBase64(const QString& dataUrl)
     {
         if (!m_owner) {
@@ -307,6 +374,24 @@ bool WebNoteEditor::isRuntimeEnabled()
         return false;
     }
     return true;
+}
+
+void WebNoteEditor::invalidateVaultAssetCache(const QString& vaultRoot)
+{
+    QMutexLocker lock(&assetCacheMutex());
+    if (vaultRoot.trimmed().isEmpty()) {
+        attachmentSettingCache().clear();
+        vaultAssetIndexCache().clear();
+        return;
+    }
+    const QString canonical = QFileInfo(vaultRoot).canonicalFilePath();
+    const QString key = canonical.isEmpty() ? vaultRoot : canonical;
+    attachmentSettingCache().remove(key);
+    vaultAssetIndexCache().remove(key);
+    if (key != vaultRoot) {
+        attachmentSettingCache().remove(vaultRoot);
+        vaultAssetIndexCache().remove(vaultRoot);
+    }
 }
 
 WebNoteEditor::WebNoteEditor(QWidget* parent)
@@ -416,9 +501,10 @@ void WebNoteEditor::setZoom(double scale)
 
 void WebNoteEditor::goToLine(int lineNumber, const QString& highlightTerm)
 {
-    Q_UNUSED(highlightTerm);
     if (m_ready) {
-        runJs(QStringLiteral("window.miniObsidianBridge?.goToLine(%1);").arg(lineNumber));
+        runJs(QStringLiteral("window.miniObsidianBridge?.goToLine(%1,%2);")
+                  .arg(lineNumber)
+                  .arg(jsQuote(highlightTerm)));
     }
 }
 
@@ -459,6 +545,14 @@ void WebNoteEditor::setHeadings(const QString& targetTitle, const QStringList& h
               .arg(jsQuote(targetTitle), json));
 }
 
+void WebNoteEditor::setEmbedContent(const QString& key, const QString& markdown)
+{
+    if (m_ready && !key.isEmpty()) {
+        runJs(QStringLiteral("window.miniObsidianBridge?.setEmbedContent(%1,%2);")
+                  .arg(jsQuote(key), jsQuote(markdown)));
+    }
+}
+
 void WebNoteEditor::insertText(const QString& text)
 {
     if (m_ready && !text.isEmpty()) {
@@ -470,6 +564,13 @@ void WebNoteEditor::openFind()
 {
     if (m_ready) {
         runJs(QStringLiteral("window.miniObsidianBridge?.openFind();"));
+    }
+}
+
+void WebNoteEditor::openReplace()
+{
+    if (m_ready) {
+        runJs(QStringLiteral("window.miniObsidianBridge?.openReplace();"));
     }
 }
 

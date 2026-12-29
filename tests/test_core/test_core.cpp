@@ -900,14 +900,20 @@ private slots:
         const GraphData g1 = engine.computeGraphLayoutEx({n1, n2}, {}, withTags);
         QCOMPARE(g1.nodes.size(), 4);
         QCOMPARE(g1.edges.size(), 3);
+        bool hasMultiTagNote = false;
         bool hasQtTagNode = false;
         for (const GraphNode& node : g1.nodes) {
+            if (node.id == QLatin1String("a.md")) {
+                hasMultiTagNote = node.tags.contains(QStringLiteral("项目"))
+                    && node.tags.contains(QStringLiteral("Qt"));
+            }
             if (node.id == QLatin1String("tag:Qt")) {
                 hasQtTagNode = true;
                 QCOMPARE(node.title, QStringLiteral("#Qt"));
                 QCOMPARE(node.degree, 2);
             }
         }
+        QVERIFY(hasMultiTagNote);
         QVERIFY(hasQtTagNode);
     }
 };

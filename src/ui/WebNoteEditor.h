@@ -28,6 +28,7 @@ public:
 
     static void registerUrlSchemes();
     static bool isRuntimeEnabled();
+    static void invalidateVaultAssetCache(const QString& vaultRoot = {});
 
     void setVaultRoot(const QString& vaultRoot);
     void setDocument(const QString& relPath,
@@ -42,8 +43,10 @@ public:
     void setKnownTitles(const QSet<QString>& titles);
     void setCompletionItems(const QJsonArray& items);
     void setHeadings(const QString& targetTitle, const QStringList& headings);
+    void setEmbedContent(const QString& key, const QString& markdown);
     void insertText(const QString& text);
     void openFind();
+    void openReplace();
 
 signals:
     void contentChanged(const QString& content);
@@ -54,6 +57,7 @@ signals:
                                const QPoint& globalPos);
     void hoverPreviewHidden();
     void noteHeadingsRequested(const QString& targetTitle);
+    void embedRequested(const QString& key, const QString& target, const QString& anchor);
     void pasteImageRequested(const QImage& image);
 
 private:

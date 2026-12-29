@@ -1,5 +1,9 @@
 #include "ui/MarkdownRenderer.h"
 
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+#include "ui/WebNoteEditor.h"
+#endif
+
 #include <QByteArray>
 #include <QDir>
 #include <QFile>
@@ -1817,6 +1821,9 @@ void invalidateVaultRenderCache(const QString& vaultRoot)
         vaultIndexCache().clear();
         attachmentFolderCache().clear();
         imageSizeCache().clear();
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+        WebNoteEditor::invalidateVaultAssetCache();
+#endif
         return;
     }
     const QString canonical = QFileInfo(vaultRoot).canonicalFilePath();
@@ -1836,6 +1843,9 @@ void invalidateVaultRenderCache(const QString& vaultRoot)
             ++it;
         }
     }
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+    WebNoteEditor::invalidateVaultAssetCache(vaultRoot);
+#endif
 }
 
 } // namespace miniobsidian

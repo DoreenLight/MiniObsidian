@@ -92,6 +92,7 @@ public slots:
     void setUnlinkedMentions(const QString& relPath,
                              const QVector<miniobsidian::UnlinkedMention>& mentions);
     void setNoteHeadings(const QString& targetTitle, const QStringList& headings);
+    void setEmbedContent(const QString& fromRelPath, const QString& key, const QString& markdown);
     void setGraphLoading(bool loading);
     void setAttachments(const QStringList& attachmentRelPaths);
     void openBaseTableTab(const miniobsidian::BaseTableResult& result);
@@ -145,6 +146,10 @@ signals:
     void linkUnlinkedMentionRequested(const miniobsidian::UnlinkedMention& mention,
                                       const QString& targetTitle);
     void noteHeadingsRequested(const QString& targetTitle);
+    void embedRequested(const QString& fromRelPath,
+                        const QString& key,
+                        const QString& target,
+                        const QString& anchor);
     void createFolderRequested(const QString& relFolder);
     void renameFolderRequested(const QString& oldFolder, const QString& newFolder);
     void deleteFolderRequested(const QString& relFolder);

@@ -571,20 +571,9 @@ QWidget* MainWindow::createFileTreePage()
     templateButton->setToolTip(QStringLiteral("模板新建"));
     templateButton->setFixedSize(22, 22);
     templateButton->setPopupMode(QToolButton::InstantPopup);
-    auto* templateMenu = new QMenu(templateButton);
-    templateMenu->addAction(QStringLiteral("空白笔记"), this, [this]() {
-        createNoteInFolder(QString());
-    });
-    templateMenu->addAction(QStringLiteral("日记"), this, [this]() {
-        const QString date = QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd"));
-        const QString path = date + QStringLiteral(".md");
-        if (m_knownNotes.contains(path)) {
-            emit noteSelected(path);
-        } else {
-            emit createNoteRequested(path, QStringLiteral("_templates/日记.md"));
-        }
-    });
-    templateButton->setMenu(templateMenu);
+    m_templateMenu = new QMenu(templateButton);
+    templateButton->setMenu(m_templateMenu);
+    rebuildTemplateMenu();
 
     auto* collapseButton = new QToolButton(page);
     collapseButton->setObjectName(QStringLiteral("IconButton"));
@@ -697,10 +686,21 @@ QWidget* MainWindow::createCenterTabs()
     m_centerTabs->tabBar()->setDrawBase(false);
 
     connect(m_centerTabs, &QTabWidget::tabCloseRequested, this, &MainWindow::closeTab);
-    connect(m_centerTabs, &QTabWidget::currentChanged, this, [this](int) {
+    connect(m_centerTabs, &QTabWidget::currentChanged, this, [this](int index) {
         refreshActiveNote();
         refreshOutline();
         updateStatusBar();
+        if (m_tabSwitchGuard > 0) {
+            // Programmatic switches inside openNoteTab / closeTab must not loop
+            // back into the controller.
+            return;
+        }
+        auto* tab = qobject_cast<NoteTab*>(m_centerTabs->widget(index));
+        if (tab && !tab->relPath().isEmpty()) {
+            // Re-announce the active note so the controller refreshes its
+            // content, backlink counts and the relations rail.
+            emit noteSelected(tab->relPath());
+        }
     });
 
     createWelcomeTab();
@@ -1331,6 +1331,9 @@ void MainWindow::openDailyNote()
 
 void MainWindow::closeTab(int index)
 {
+    if (!m_centerTabs || index < 0 || index >= m_centerTabs->count()) {
+        return;
+    }
     QWidget* page = m_centerTabs->widget(index);
     const bool wasNote = qobject_cast<NoteTab*>(page) != nullptr;
     if (page == m_graphPage) {
@@ -1339,7 +1342,9 @@ void MainWindow::closeTab(int index)
     } else if (page == m_welcomePage) {
         m_welcomePage = nullptr;
     }
+    ++m_tabSwitchGuard;
     m_centerTabs->removeTab(index);
+    --m_tabSwitchGuard;
     if (page) {
         page->deleteLater();
     }
@@ -1564,6 +1569,15 @@ void MainWindow::setNoteTree(const QVector<NoteMeta>& notes,
         m_knownNotes.insert(note.relPath);
     }
 
+    // Close tabs whose note is gone from disk (renamed or deleted) so an old
+    // title cannot survive next to the fresh one.
+    for (int i = m_centerTabs->count() - 1; i >= 0; --i) {
+        auto* tab = qobject_cast<NoteTab*>(m_centerTabs->widget(i));
+        if (tab && !m_knownNotes.contains(tab->relPath())) {
+            closeTab(i);
+        }
+    }
+
     m_fileTree->clear();
 
     QVector<NoteMeta> sorted = notes;
@@ -1612,6 +1626,63 @@ void MainWindow::setNoteTree(const QVector<NoteMeta>& notes,
     m_fileTree->expandAll();
 }
 
+void MainWindow::setTemplates(const QStringList& templateRelPaths)
+{
+    m_templateRelPaths = templateRelPaths;
+    rebuildTemplateMenu();
+}
+
+void MainWindow::rebuildTemplateMenu()
+{
+    if (!m_templateMenu) {
+        return;
+    }
+
+    m_templateMenu->clear();
+    m_templateMenu->addAction(QStringLiteral("空白笔记"), this, [this]() {
+        createNoteInFolder(QString());
+    });
+
+    QStringList templates = m_templateRelPaths;
+    templates.removeDuplicates();
+    if (templates.isEmpty()) {
+        // No template list from the controller yet: keep the built-in daily entry.
+        m_templateMenu->addAction(QStringLiteral("日记"), this, &MainWindow::openDailyNote);
+        return;
+    }
+
+    for (const QString& templateRelPath : templates) {
+        const QString trimmed = templateRelPath.trimmed();
+        if (trimmed.isEmpty()) {
+            continue;
+        }
+        m_templateMenu->addAction(QFileInfo(trimmed).completeBaseName(), this,
+                                  [this, trimmed]() { createNoteFromTemplate(trimmed); });
+    }
+}
+
+void MainWindow::createNoteFromTemplate(const QString& templateRelPath)
+{
+    const QString trimmed = templateRelPath.trimmed();
+    if (trimmed.isEmpty()) {
+        return;
+    }
+
+    bool confirmed = false;
+    const QString title =
+        QInputDialog::getText(this, QStringLiteral("新建笔记"), QStringLiteral("标题"),
+                              QLineEdit::Normal, QFileInfo(trimmed).completeBaseName(), &confirmed);
+    if (!confirmed || title.trimmed().isEmpty()) {
+        return;
+    }
+
+    QString fileName = title.trimmed();
+    if (!fileName.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive)) {
+        fileName += QStringLiteral(".md");
+    }
+    emit createNoteRequested(fileName, trimmed);
+}
+
 void MainWindow::openNoteTab(const NoteDocument& doc, const QString& previewMarkdown)
 {
     if (doc.meta.relPath.isEmpty()) {
@@ -1620,7 +1691,9 @@ void MainWindow::openNoteTab(const NoteDocument& doc, const QString& previewMark
 
     if (NoteTab* existing = noteTabAt(doc.meta.relPath)) {
         existing->updateContent(doc, previewMarkdown);
+        ++m_tabSwitchGuard;
         m_centerTabs->setCurrentWidget(existing);
+        --m_tabSwitchGuard;
         return;
     }
 
@@ -1660,10 +1733,12 @@ void MainWindow::openNoteTab(const NoteDocument& doc, const QString& previewMark
         }
     });
 
+    ++m_tabSwitchGuard;
     const int index = m_centerTabs->addTab(tab, tab->title());
     m_centerTabs->setTabToolTip(index, doc.meta.relPath);
     attachTabCloseButton(index);
     m_centerTabs->setCurrentIndex(index);
+    --m_tabSwitchGuard;
 
     recordHistory(doc.meta.relPath);
     refreshActiveNote();

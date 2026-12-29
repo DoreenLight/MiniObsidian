@@ -15,6 +15,7 @@ class QDialog;
 class QLabel;
 class QLineEdit;
 class QListWidget;
+class QMenu;
 class QPoint;
 class QScrollArea;
 class QSplitter;
@@ -61,6 +62,7 @@ public slots:
     void setAiStatus(const QString& status);
     void setAiConfig(const miniobsidian::AiConfig& config);
     void showAiActions(const QVector<miniobsidian::AiFileAction>& actions);
+    void setTemplates(const QStringList& templateRelPaths);
 
 signals:
     void openVaultRequested(const QString& vaultRootPath);
@@ -109,6 +111,8 @@ private:
     void showTreeContextMenu(const QPoint& pos);
     void showTagContextMenu(const QPoint& pos);
     void createNoteInFolder(const QString& folder);
+    void createNoteFromTemplate(const QString& templateRelPath);
+    void rebuildTemplateMenu();
     void deleteNoteAt(const QString& relPath);
     void renameNoteAt(const QString& relPath);
     void openDailyNote();
@@ -147,6 +151,7 @@ private:
     QTreeWidget* m_fileTree = nullptr;
     QLineEdit* m_searchEdit = nullptr;
     QListWidget* m_searchList = nullptr;
+    QMenu* m_templateMenu = nullptr;
     QListWidget* m_tagList = nullptr;
     QListWidget* m_outgoingList = nullptr;
     QListWidget* m_backlinkList = nullptr;
@@ -193,8 +198,10 @@ private:
     QString m_activeRelPath;
     QString m_tagFilter;
     QString m_aiStreamText;
+    QStringList m_templateRelPaths;
     AiConfig m_aiConfig;
     bool m_aiBusy = false;
+    int m_tabSwitchGuard = 0;
     QSet<QString> m_knownNotes;
     QStringList m_history;
     int m_historyIndex = -1;

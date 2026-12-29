@@ -120,6 +120,7 @@ signals:
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
 
 private:
     enum class Mode {
@@ -135,6 +136,7 @@ private:
     void buildCompletionPopup();
     void applyMode();
     void refreshPreview();
+    void updatePreviewMargins();
     void styleDanglingLinks();
     void handleAnchor(const QUrl& url);
     void showEditorMenu(const QPoint& position);

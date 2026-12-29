@@ -6,6 +6,7 @@
 #include "core/DefaultKnowledgeEngine.h"
 #include "data/SqliteNoteRepository.h"
 #include "ui/MainWindow.h"
+#include "ui/MarkdownRenderer.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -1269,6 +1270,49 @@ private slots:
         emit window.aiTestConnectionRequested(badKeyCfg);
         QCOMPARE(ctrlErrorSpy.count(), 1);
         emit window.aiTestCancelRequested();
+    }
+
+    void testObsidianMarkdownRenderer()
+    {
+        const QString md = QStringLiteral(
+            "---\n"
+            "tags: [路线图, 算法]\n"
+            "aliases: [v0.6计划]\n"
+            "---\n"
+            "核心思路：**对齐主线**与 `v0.5.1` 和 `research-metrics-v0.6.0`。\n\n"
+            "---\n\n"
+            "### 第一步：转正进主线\n\n"
+            "1. **冻结** `research-metrics-v0.6.0`\n"
+            "   - 把 [proto.py](file:///d:/code/proto.py) 和 [存在笔记](wikilink://存在笔记) 以及 [未建目标](wikilink://未建目标?dangling=1) 合入。\n"
+            "   - [x] 已完成校准 ==重点参数==\n\n"
+            "> [!warning] 注意\n"
+            "> 需要先确认周期。\n\n"
+            "| 日期 | 科目 |\n"
+            "| :--- | :---: |\n"
+            "| 1月13日 | 线代 |\n");
+
+        const miniobsidian::ThemeColors light = miniobsidian::ThemeColors::lightTheme();
+        const QString html = miniobsidian::renderMarkdownToHtml(md, QStringLiteral("未命名 2"), light);
+
+        QVERIFY(html.contains(QStringLiteral("未命名 2")));
+        QVERIFY(html.contains(QStringLiteral("#路线图")));
+        QVERIFY(html.contains(QStringLiteral("v0.6计划")));
+        QVERIFY(!html.contains(QStringLiteral("aliases:")));
+        QVERIFY(html.contains(QStringLiteral("#eee8d5")));
+        QVERIFY(html.contains(QStringLiteral("#5c89ab")));
+        QVERIFY(html.contains(QStringLiteral("v0.5.1")));
+        QVERIFY(html.contains(QStringLiteral("line-height:172%")));
+        QVERIFY(html.contains(QStringLiteral("<ol start=\"1\"")));
+        QVERIFY(html.contains(QStringLiteral("<ul ")));
+        QVERIFY(html.contains(QStringLiteral("↗")));
+        QVERIFY(html.contains(QStringLiteral("wikilink://存在笔记")));
+        QVERIFY(html.contains(QStringLiteral("dangling=1")));
+        QVERIFY(html.contains(QStringLiteral("☑")));
+        QVERIFY(html.contains(light.highlightBg.name()));
+        QVERIFY(html.contains(QStringLiteral("注意")));
+        QVERIFY(html.contains(QStringLiteral("#e87d3e")));
+        QVERIFY(html.contains(QStringLiteral("<th align=\"left\"")));
+        QVERIFY(html.contains(QStringLiteral("height=\"1\"")));
     }
 };
 

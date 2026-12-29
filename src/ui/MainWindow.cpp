@@ -3,6 +3,7 @@
 #include "ui/FuzzyMatch.h"
 #include "ui/GraphView.h"
 #include "ui/Icons.h"
+#include "ui/MarkdownRenderer.h"
 #include "ui/NoteTab.h"
 
 #include <QAction>
@@ -55,7 +56,7 @@ const char* kStyleTemplate = R"(
 QMainWindow, QWidget {
     background-color: @editor@;
     color: @text@;
-    font-family: "iA Writer Quattro S", "Microsoft YaHei UI", "Segoe UI", sans-serif;
+    font-family: "iA Writer Quattro S", "HarmonyOS Sans SC", "Noto Sans SC", "Microsoft YaHei UI", "Segoe UI", sans-serif;
     font-size: 13px;
 }
 QLabel { background: transparent; }
@@ -98,8 +99,8 @@ QPlainTextEdit#NoteEditor {
     background-color: @editor@;
     border: none;
     color: @text@;
-    font-size: 14px;
-    padding: 18px 26px;
+    font-size: 15px;
+    padding: 22px 44px;
     selection-background-color: @selection@;
 }
 QTextBrowser#NotePreview {
@@ -1840,6 +1841,7 @@ void MainWindow::setVaultPath(const QString& vaultRootPath)
     m_vaultLabel->setText(name.isEmpty() ? QStringLiteral("知识库") : name);
     m_vaultLabel->setToolTip(vaultRootPath);
     setWindowTitle(QStringLiteral("%1 — MiniObsidian").arg(name));
+    loadObsidianThemeFonts(vaultRootPath);
     for (int i = 0; i < m_centerTabs->count(); ++i) {
         if (auto* tab = qobject_cast<NoteTab*>(m_centerTabs->widget(i))) {
             tab->setVaultRoot(vaultRootPath);

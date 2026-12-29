@@ -1,5 +1,6 @@
 #include "ui/MainWindow.h"
 
+#include "ui/FuzzyMatch.h"
 #include "ui/GraphView.h"
 #include "ui/Icons.h"
 #include "ui/NoteTab.h"
@@ -248,6 +249,79 @@ QDialog#AiSettingsDialog QLineEdit {
     selection-background-color: @selection@;
 }
 QDialog#AiSettingsDialog QLineEdit:focus { border-color: @link@; }
+QWidget#FindBar { background-color: @editor@; border-bottom: 1px solid @border@; }
+QLineEdit#FindInput {
+    background-color: @surface@;
+    border: 1px solid @border@;
+    border-radius: 4px;
+    padding: 2px 7px;
+    color: @text@;
+    font-size: 12px;
+    selection-background-color: @selection@;
+}
+QLineEdit#FindInput:focus { border-color: @link@; }
+QLabel#FindCount { color: @muted@; font-size: 11px; }
+QToolButton#FindButton {
+    background: transparent;
+    border: none;
+    border-radius: 4px;
+    color: @muted@;
+    font-size: 12px;
+}
+QToolButton#FindButton:hover { background-color: @hover@; color: @text@; }
+QToolButton#FindButton:checked { color: @link@; }
+QToolButton#SectionToggle {
+    background: transparent;
+    border: none;
+    color: @muted@;
+    font-size: 11px;
+    letter-spacing: 1px;
+    text-align: left;
+    padding: 2px;
+}
+QToolButton#SectionToggle:hover { color: @text@; }
+#TagChip { background-color: @badgeBg@; border-radius: 8px; }
+QLabel#TagChipLabel { color: @badgeText@; font-size: 11px; }
+QToolButton#TagChipClose { background: transparent; border: none; color: @badgeText@; font-size: 12px; }
+QToolButton#TagChipClose:hover { color: @title@; }
+QToolButton#MentionLink {
+    background-color: @surface@;
+    border: 1px solid @border@;
+    border-radius: 4px;
+    color: @muted@;
+    font-size: 10px;
+    padding: 1px 7px;
+}
+QToolButton#MentionLink:hover { color: @link@; border-color: @link@; }
+QTreeWidget#SearchTree::item, QTreeWidget#BacklinkTree::item { padding: 2px 4px; }
+QWidget#GraphPanel {
+    background-color: @surface@;
+    border: 1px solid @border@;
+    border-radius: 7px;
+}
+QLineEdit#GraphFilterInput {
+    background-color: @editor@;
+    border: 1px solid @border@;
+    border-radius: 4px;
+    padding: 2px 6px;
+    color: @text@;
+    font-size: 11px;
+    selection-background-color: @selection@;
+}
+QLineEdit#GraphFilterInput:focus { border-color: @link@; }
+QCheckBox#GraphToggle { color: @muted@; font-size: 11px; spacing: 4px; }
+QCheckBox#GraphToggle::indicator {
+    width: 12px;
+    height: 12px;
+    border: 1px solid @aiChipBorder@;
+    border-radius: 3px;
+    background-color: transparent;
+}
+QCheckBox#GraphToggle::indicator:checked {
+    background-color: @accent@;
+    border-color: @accent@;
+}
+QLabel#GraphLoading { color: @muted@; font-size: 11px; }
 QStatusBar { background-color: @panel@; border-top: 1px solid @border@; }
 QStatusBar::item { border: none; }
 QTabBar#RightTabBar::tab { padding: 4px 10px; font-size: 11px; }
@@ -283,7 +357,7 @@ QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 )";
 
-QString highlightQuery(const QString& text, const QString& query)
+QString highlightQuery(const QString& text, const QString& query, const ThemeColors& colors)
 {
     QString escaped = text.toHtmlEscaped();
     const QString trimmed = query.trimmed();
@@ -291,6 +365,7 @@ QString highlightQuery(const QString& text, const QString& query)
         return escaped;
     }
 
+    const QString marker = colors.dark ? QStringLiteral("#3c3358") : QStringLiteral("#ecdfae");
     const QStringList terms = trimmed.split(QLatin1Char(' '), Qt::SkipEmptyParts);
     for (const QString& term : terms) {
         if (term.isEmpty()) {
@@ -299,9 +374,8 @@ QString highlightQuery(const QString& text, const QString& query)
         const QString needle = term.toHtmlEscaped();
         int index = 0;
         while ((index = escaped.indexOf(needle, index, Qt::CaseInsensitive)) >= 0) {
-            const QString wrapped = QStringLiteral("<span style=\"background-color:#3c3358;\">"
-                                                   "%1</span>")
-                                        .arg(needle);
+            const QString wrapped =
+                QStringLiteral("<span style=\"background-color:%1;\">%2</span>").arg(marker, needle);
             escaped.replace(index, needle.size(), wrapped);
             index += wrapped.size();
         }
@@ -309,40 +383,61 @@ QString highlightQuery(const QString& text, const QString& query)
     return escaped;
 }
 
-QWidget* makeSearchEntry(const SearchHit& hit,
-                         const QString& query,
-                         const ThemeColors& colors,
-                         QWidget* parent)
+QWidget* makeMatchLine(const QString& lineText,
+                       const QString& query,
+                       const ThemeColors& colors,
+                       QWidget* parent)
+{
+    auto* label = new QLabel(parent);
+    label->setTextFormat(Qt::RichText);
+    label->setText(highlightQuery(lineText, query, colors));
+    label->setToolTip(lineText);
+    label->setWordWrap(false);
+    label->setContentsMargins(2, 0, 2, 0);
+    label->setStyleSheet(
+        QStringLiteral("background: transparent; color: %1; font-size: 11px;")
+            .arg(colors.muted.name()));
+    return label;
+}
+
+QWidget* makeMentionEntry(const UnlinkedMention& mention,
+                          const ThemeColors& colors,
+                          QToolButton** linkButton,
+                          QWidget* parent)
 {
     auto* widget = new QWidget(parent);
-    widget->setAttribute(Qt::WA_TransparentForMouseEvents, true);
     widget->setStyleSheet(QStringLiteral("background: transparent;"));
 
-    auto* layout = new QVBoxLayout(widget);
-    layout->setContentsMargins(6, 3, 6, 3);
-    layout->setSpacing(1);
+    auto* layout = new QHBoxLayout(widget);
+    layout->setContentsMargins(6, 2, 4, 2);
+    layout->setSpacing(6);
 
-    auto* title = new QLabel(widget);
-    title->setTextFormat(Qt::RichText);
-    title->setText(QStringLiteral("<b>%1</b>").arg(highlightQuery(hit.title, query)));
-    title->setStyleSheet(QStringLiteral("color: %1; font-size: 13px;").arg(colors.text.name()));
-
-    auto* path = new QLabel(hit.relPath, widget);
-    path->setStyleSheet(QStringLiteral("color: %1; font-size: 10px;").arg(colors.muted.name()));
-
-    QString snippet = hit.snippet.simplified();
-    if (snippet.size() > 38) {
-        snippet = snippet.left(38) + QStringLiteral("…");
+    QString context = mention.contextSnippet.simplified();
+    if (context.isEmpty()) {
+        context = mention.matchedTerm;
     }
-    auto* snippetLabel = new QLabel(widget);
-    snippetLabel->setTextFormat(Qt::RichText);
-    snippetLabel->setText(highlightQuery(snippet, query));
-    snippetLabel->setStyleSheet(
-        QStringLiteral("color: %1; font-size: 11px;").arg(colors.muted.name()));
+    if (context.size() > 48) {
+        context = context.left(48) + QStringLiteral("…");
+    }
+    auto* label = new QLabel(widget);
+    label->setTextFormat(Qt::RichText);
+    label->setText(highlightQuery(context, mention.matchedTerm, colors));
+    label->setToolTip(QStringLiteral("%1 · 第 %2 行")
+                          .arg(mention.sourcePath)
+                          .arg(mention.lineNumber + 1));
+    label->setStyleSheet(
+        QStringLiteral("background: transparent; color: %1; font-size: 11px;")
+            .arg(colors.text.name()));
 
-    layout->addWidget(title);
-    layout->addWidget(path);
-    layout->addWidget(snippetLabel);
+    auto* button = new QToolButton(widget);
+    button->setObjectName(QStringLiteral("MentionLink"));
+    button->setText(QStringLiteral("链接"));
+    button->setCursor(Qt::PointingHandCursor);
+    button->setToolTip(QStringLiteral("改写为 [[%1]]").arg(mention.matchedTerm));
+    *linkButton = button;
+
+    layout->addWidget(label, 1);
+    layout->addWidget(button);
     return widget;
 }
 
@@ -619,7 +714,7 @@ QWidget* MainWindow::createSearchPage()
     auto* page = new QWidget(m_leftSidebarStack);
     auto* layout = new QVBoxLayout(page);
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(8);
+    layout->setSpacing(6);
 
     m_searchEdit = new QLineEdit(page);
     m_searchEdit->setObjectName(QStringLiteral("SearchInput"));
@@ -628,7 +723,7 @@ QWidget* MainWindow::createSearchPage()
 
     m_searchDebounce = new QTimer(this);
     m_searchDebounce->setSingleShot(true);
-    m_searchDebounce->setInterval(200);
+    m_searchDebounce->setInterval(150);
     connect(m_searchDebounce, &QTimer::timeout, this, [this]() {
         emit searchRequested(m_searchEdit->text(), m_tagFilter);
     });
@@ -640,16 +735,58 @@ QWidget* MainWindow::createSearchPage()
         emit searchRequested(m_searchEdit->text(), m_tagFilter);
     });
 
-    m_searchList = new QListWidget(page);
-    connect(m_searchList, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
-        const QString relPath = item->data(Qt::UserRole).toString();
-        if (!relPath.isEmpty()) {
-            emit noteSelected(relPath);
+    // The active #tag filter used to be invisible and impossible to clear.
+    m_tagChipRow = new QWidget(page);
+    auto* chipLayout = new QHBoxLayout(m_tagChipRow);
+    chipLayout->setContentsMargins(0, 0, 0, 0);
+    chipLayout->setSpacing(0);
+    auto* chip = new QWidget(m_tagChipRow);
+    chip->setObjectName(QStringLiteral("TagChip"));
+    chip->setFixedHeight(20);
+    auto* chipInner = new QHBoxLayout(chip);
+    chipInner->setContentsMargins(8, 0, 4, 0);
+    chipInner->setSpacing(2);
+    m_tagChipLabel = new QLabel(chip);
+    m_tagChipLabel->setObjectName(QStringLiteral("TagChipLabel"));
+    auto* chipClose = new QToolButton(chip);
+    chipClose->setObjectName(QStringLiteral("TagChipClose"));
+    chipClose->setText(QStringLiteral("×"));
+    chipClose->setCursor(Qt::PointingHandCursor);
+    chipClose->setToolTip(QStringLiteral("清除标签过滤"));
+    chipInner->addWidget(m_tagChipLabel);
+    chipInner->addWidget(chipClose);
+    chipLayout->addWidget(chip);
+    chipLayout->addStretch(1);
+    m_tagChipRow->hide();
+
+    connect(chipClose, &QToolButton::clicked, this, [this]() {
+        m_tagFilter.clear();
+        refreshSearchTagChip();
+        emit searchRequested(m_searchEdit->text(), m_tagFilter);
+    });
+
+    m_searchTree = new QTreeWidget(page);
+    m_searchTree->setObjectName(QStringLiteral("SearchTree"));
+    m_searchTree->setHeaderHidden(true);
+    m_searchTree->setFrameShape(QFrame::NoFrame);
+    m_searchTree->setIndentation(10);
+    m_searchTree->setColumnCount(2);
+    m_searchTree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_searchTree->header()->setSectionResizeMode(1, QHeaderView::Fixed);
+    m_searchTree->setColumnWidth(1, 30);
+    connect(m_searchTree, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* item, int) {
+        const QString relPath = item->data(0, Qt::UserRole).toString();
+        if (relPath.isEmpty()) {
+            return;
         }
+        const int lineNumber = item->data(0, Qt::UserRole + 1).toInt();
+        const QString term = item->data(0, Qt::UserRole + 2).toString();
+        jumpToLine(relPath, lineNumber, term);
     });
 
     layout->addWidget(m_searchEdit);
-    layout->addWidget(m_searchList, 1);
+    layout->addWidget(m_tagChipRow);
+    layout->addWidget(m_searchTree, 1);
     return page;
 }
 
@@ -665,6 +802,7 @@ QWidget* MainWindow::createTagsPage()
     m_tagList->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_tagList, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
         m_tagFilter = item->data(Qt::UserRole).toString();
+        refreshSearchTagChip();
         emit searchRequested(QString(), m_tagFilter);
         showLeftPanel(1);
     });
@@ -746,11 +884,12 @@ QWidget* MainWindow::createRightPanel()
 
     m_rightStack = new QStackedWidget(panel);
 
-    // Relations page
+    // Relations page: outgoing links, backlinks grouped per source note with
+    // their citation context, and a collapsible unlinked-mention list.
     auto* relations = new QWidget(m_rightStack);
     auto* relationsLayout = new QVBoxLayout(relations);
     relationsLayout->setContentsMargins(0, 0, 0, 0);
-    relationsLayout->setSpacing(6);
+    relationsLayout->setSpacing(4);
 
     auto* outgoingLabel = new QLabel(QStringLiteral("出链"), relations);
     outgoingLabel->setObjectName(QStringLiteral("SectionLabel"));
@@ -767,16 +906,52 @@ QWidget* MainWindow::createRightPanel()
 
     auto* backlinkLabel = new QLabel(QStringLiteral("反向链接"), relations);
     backlinkLabel->setObjectName(QStringLiteral("SectionLabel"));
-    m_backlinkList = new QListWidget(relations);
-    m_backlinkList->setFrameShape(QFrame::NoFrame);
-    connect(m_backlinkList, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
-        emit noteSelected(item->data(Qt::UserRole).toString());
+    m_backlinkTree = new QTreeWidget(relations);
+    m_backlinkTree->setObjectName(QStringLiteral("BacklinkTree"));
+    m_backlinkTree->setHeaderHidden(true);
+    m_backlinkTree->setFrameShape(QFrame::NoFrame);
+    m_backlinkTree->setIndentation(10);
+    m_backlinkTree->setColumnCount(2);
+    m_backlinkTree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_backlinkTree->header()->setSectionResizeMode(1, QHeaderView::Fixed);
+    m_backlinkTree->setColumnWidth(1, 30);
+    connect(m_backlinkTree, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* item, int) {
+        const QString relPath = item->data(0, Qt::UserRole).toString();
+        if (relPath.isEmpty()) {
+            return;
+        }
+        const int lineNumber = item->data(0, Qt::UserRole + 1).toInt();
+        const QString term = item->data(0, Qt::UserRole + 2).toString();
+        jumpToLine(relPath, lineNumber, term);
+    });
+
+    m_unlinkedToggle = new QToolButton(relations);
+    m_unlinkedToggle->setObjectName(QStringLiteral("SectionToggle"));
+    m_unlinkedToggle->setText(QStringLiteral("未链接提及"));
+    m_unlinkedToggle->setCheckable(true);
+    m_unlinkedToggle->setChecked(true);
+    m_unlinkedToggle->setArrowType(Qt::DownArrow);
+    m_unlinkedToggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_unlinkedToggle->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_unlinkedToggle->setCursor(Qt::PointingHandCursor);
+    connect(m_unlinkedToggle, &QToolButton::toggled, this, &MainWindow::setUnlinkedExpanded);
+
+    m_unlinkedList = new QListWidget(relations);
+    m_unlinkedList->setFrameShape(QFrame::NoFrame);
+    connect(m_unlinkedList, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
+        const QString relPath = item->data(Qt::UserRole).toString();
+        if (!relPath.isEmpty()) {
+            jumpToLine(relPath, item->data(Qt::UserRole + 1).toInt(),
+                       item->data(Qt::UserRole + 2).toString());
+        }
     });
 
     relationsLayout->addWidget(outgoingLabel);
     relationsLayout->addWidget(m_outgoingList, 2);
     relationsLayout->addWidget(backlinkLabel);
-    relationsLayout->addWidget(m_backlinkList, 3);
+    relationsLayout->addWidget(m_backlinkTree, 3);
+    relationsLayout->addWidget(m_unlinkedToggle);
+    relationsLayout->addWidget(m_unlinkedList, 2);
 
     // Outline page
     auto* outlinePage = new QWidget(m_rightStack);
@@ -1084,6 +1259,9 @@ void MainWindow::applyTheme()
     if (!m_lastTags.isEmpty()) {
         setTagStats(m_lastTags);
     }
+    refreshSearchTagChip();
+    rebuildBacklinkTree(m_lastIncoming);
+    rebuildUnlinkedMentions();
     refreshOutline();
 }
 
@@ -1140,10 +1318,17 @@ void MainWindow::createGraphTab()
     m_graphView = new GraphView(page);
     m_graphView->setTheme(m_colors);
     m_graphView->setActiveNote(m_activeRelPath);
+    m_graphView->setOptions(m_graphOptions);
+    m_graphView->setLoading(m_graphLoading);
     layout->addWidget(m_graphView);
 
     connect(m_graphView, &GraphView::noteSelected, this, &MainWindow::noteSelected);
     connect(m_graphView, &GraphView::wikilinkClicked, this, &MainWindow::wikilinkClicked);
+    connect(m_graphView, &GraphView::graphOptionsChanged, this,
+            [this](const GraphFilterOptions& options) {
+                m_graphOptions = options;
+                emit graphOptionsChanged(options);
+            });
 
     m_graphPage = page;
     const int index = m_centerTabs->addTab(page, QStringLiteral("图谱"));
@@ -1244,6 +1429,7 @@ void MainWindow::showTagContextMenu(const QPoint& pos)
     }
     if (chosen == filterAction) {
         m_tagFilter = oldTag;
+        refreshSearchTagChip();
         emit searchRequested(QString(), m_tagFilter);
         showLeftPanel(1);
         return;
@@ -1451,21 +1637,67 @@ void MainWindow::openQuickSwitcher()
 
     auto* input = new QLineEdit(&dialog);
     input->setObjectName(QStringLiteral("QuickSwitcherInput"));
-    input->setPlaceholderText(QStringLiteral("搜索"));
+    input->setPlaceholderText(QStringLiteral("搜索笔记"));
     auto* list = new QListWidget(&dialog);
+    auto* hint = new QLabel(&dialog);
+    hint->setObjectName(QStringLiteral("EmptyHint"));
+    hint->hide();
 
     layout->addWidget(input);
     layout->addWidget(list, 1);
+    layout->addWidget(hint);
 
-    auto populate = [this, input, list]() {
+    auto populate = [this, input, list, hint]() {
         const QString query = input->text().trimmed();
         list->clear();
+        hint->hide();
+
+        QVector<QPair<double, QString>> ranked;
         for (const NoteMeta& note : m_allNotes) {
-            if (!query.isEmpty() && !note.relPath.contains(query, Qt::CaseInsensitive)) {
-                continue;
+            const QString title =
+                note.title.isEmpty() ? noteTitleFromPath(note.relPath) : note.title;
+            double score = 1.0;
+            if (!query.isEmpty()) {
+                // Title beats alias beats path, so "gt" finds 知识图谱说明 first.
+                score = fuzzyScore(query, title) * 3.0;
+                for (const QString& alias : note.aliases) {
+                    score = qMax(score, fuzzyScore(query, alias) * 2.0);
+                }
+                score = qMax(score, static_cast<double>(fuzzyScore(query, note.relPath)));
+                if (score <= 0.0) {
+                    continue;
+                }
             }
-            auto* item = new QListWidgetItem(note.relPath, list);
-            item->setData(Qt::UserRole, note.relPath);
+            const int historyIndex = m_history.lastIndexOf(note.relPath);
+            if (historyIndex >= 0) {
+                score += 12.0 + historyIndex;
+            }
+            ranked.append({score, note.relPath});
+        }
+        std::sort(ranked.begin(), ranked.end(),
+                  [](const QPair<double, QString>& left, const QPair<double, QString>& right) {
+                      if (!qFuzzyCompare(left.first, right.first)) {
+                          return left.first > right.first;
+                      }
+                      return QString::localeAwareCompare(left.second, right.second) < 0;
+                  });
+
+        const int limit = qMin(50, ranked.size());
+        for (int i = 0; i < limit; ++i) {
+            const QString relPath = ranked.at(i).second;
+            auto* item = new QListWidgetItem(relPath, list);
+            item->setData(Qt::UserRole, relPath);
+            item->setToolTip(relPath);
+        }
+
+        if (!query.isEmpty()) {
+            auto* createItem = new QListWidgetItem(QStringLiteral("新建「%1」").arg(query), list);
+            createItem->setData(Qt::UserRole, QString());
+            createItem->setData(Qt::UserRole + 1, query);
+            createItem->setData(Qt::UserRole + 2, true);
+        } else if (list->count() == 0) {
+            hint->setText(QStringLiteral("没有笔记"));
+            hint->show();
         }
         if (list->count() > 0) {
             list->setCurrentRow(0);
@@ -1475,17 +1707,30 @@ void MainWindow::openQuickSwitcher()
     connect(input, &QLineEdit::textChanged, &dialog, [populate](const QString&) { populate(); });
     connect(input, &QLineEdit::returnPressed, &dialog, &QDialog::accept);
     connect(list, &QListWidget::itemActivated, &dialog, &QDialog::accept);
+    connect(list, &QListWidget::itemClicked, &dialog, &QDialog::accept);
 
     populate();
     input->setFocus();
 
     QString chosen;
+    QString createTitle;
     if (dialog.exec() == QDialog::Accepted) {
         if (QListWidgetItem* item = list->currentItem()) {
-            chosen = item->data(Qt::UserRole).toString();
-        } else if (list->count() > 0) {
-            chosen = list->item(0)->data(Qt::UserRole).toString();
+            if (item->data(Qt::UserRole + 2).toBool()) {
+                createTitle = item->data(Qt::UserRole + 1).toString();
+            } else {
+                chosen = item->data(Qt::UserRole).toString();
+            }
         }
+    }
+
+    if (!createTitle.isEmpty()) {
+        QString fileName = createTitle.trimmed();
+        if (!fileName.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive)) {
+            fileName += QStringLiteral(".md");
+        }
+        emit createNoteRequested(fileName, QString());
+        return;
     }
     if (!chosen.isEmpty() && chosen != m_activeRelPath) {
         emit noteSelected(chosen);
@@ -1568,6 +1813,7 @@ void MainWindow::setNoteTree(const QVector<NoteMeta>& notes,
     for (const NoteMeta& note : notes) {
         m_knownNotes.insert(note.relPath);
     }
+    refreshCompletionData();
 
     // Close tabs whose note is gone from disk (renamed or deleted) so an old
     // title cannot survive next to the fresh one.
@@ -1624,6 +1870,12 @@ void MainWindow::setNoteTree(const QVector<NoteMeta>& notes,
     }
 
     m_fileTree->expandAll();
+
+    for (int i = 0; i < m_centerTabs->count(); ++i) {
+        if (auto* tab = qobject_cast<NoteTab*>(m_centerTabs->widget(i))) {
+            syncTabCompletion(tab);
+        }
+    }
 }
 
 void MainWindow::setTemplates(const QStringList& templateRelPaths)
@@ -1706,6 +1958,7 @@ void MainWindow::openNoteTab(const NoteDocument& doc, const QString& previewMark
 
     auto* tab = new NoteTab(doc, previewMarkdown, m_centerTabs);
     tab->setTheme(m_colors);
+    syncTabCompletion(tab);
 
     connect(tab, &NoteTab::saveRequested, this, &MainWindow::noteSaveRequested);
     connect(tab, &NoteTab::wikilinkClicked, this, &MainWindow::wikilinkClicked);
@@ -1713,6 +1966,10 @@ void MainWindow::openNoteTab(const NoteDocument& doc, const QString& previewMark
     connect(tab, &NoteTab::refactorRequested, this, &MainWindow::refactorRequested);
     connect(tab, &NoteTab::renameRequested, this, &MainWindow::renameNoteRequested);
     connect(tab, &NoteTab::deleteRequested, this, &MainWindow::deleteNoteAt);
+    connect(tab, &NoteTab::wikilinkClickedWithAnchor, this, &MainWindow::wikilinkClickedWithAnchor);
+    connect(tab, &NoteTab::livePreviewRequested, this, &MainWindow::livePreviewRequested);
+    connect(tab, &NoteTab::hoverPreviewRequested, this, &MainWindow::hoverPreviewRequested);
+    connect(tab, &NoteTab::noteHeadingsRequested, this, &MainWindow::noteHeadingsRequested);
     connect(tab, &NoteTab::localGraphRequested, this, [this](const QString& relPath) {
         showGraphTab();
         if (m_graphView) {
@@ -1756,6 +2013,9 @@ void MainWindow::setBacklinks(const QString& relPath,
     m_incomingCount = incoming.size();
     updateStatusBar();
 
+    m_lastOutgoing = outgoing;
+    m_lastIncoming = incoming;
+
     if (NoteTab* tab = noteTabAt(m_activeRelPath)) {
         tab->updateBacklinkCount(incoming.size());
     }
@@ -1776,13 +2036,52 @@ void MainWindow::setBacklinks(const QString& relPath,
         }
     }
 
-    m_backlinkList->clear();
-    for (const NoteLink& link : incoming) {
-        auto* item = new QListWidgetItem(m_backlinkList);
-        item->setText(noteTitleFromPath(link.sourcePath));
-        item->setData(Qt::UserRole, link.sourcePath);
-        item->setToolTip(link.sourcePath);
+    rebuildBacklinkTree(incoming);
+}
+
+void MainWindow::rebuildBacklinkTree(const QVector<NoteLink>& incoming)
+{
+    if (!m_backlinkTree) {
+        return;
     }
+    m_backlinkTree->clear();
+
+    QHash<QString, QTreeWidgetItem*> groups;
+    for (const NoteLink& link : incoming) {
+        if (link.sourcePath.isEmpty()) {
+            continue;
+        }
+        QTreeWidgetItem* parent = groups.value(link.sourcePath, nullptr);
+        if (parent == nullptr) {
+            parent = new QTreeWidgetItem(m_backlinkTree);
+            parent->setText(0, noteTitleFromPath(link.sourcePath));
+            parent->setData(0, Qt::UserRole, link.sourcePath);
+            parent->setData(0, Qt::UserRole + 1, -1);
+            parent->setToolTip(0, link.sourcePath);
+            parent->setForeground(0, QBrush(m_colors.text));
+            groups.insert(link.sourcePath, parent);
+        }
+
+        QString context = link.contextSnippet.simplified();
+        if (context.isEmpty()) {
+            context = link.lineNumber >= 0 ? QStringLiteral("第 %1 行").arg(link.lineNumber + 1)
+                                           : QStringLiteral("引用");
+        }
+        auto* row = new QTreeWidgetItem(parent);
+        row->setText(0, context);
+        row->setData(0, Qt::UserRole, link.sourcePath);
+        row->setData(0, Qt::UserRole + 1, link.lineNumber);
+        row->setData(0, Qt::UserRole + 2, QString());
+        row->setToolTip(0, link.lineNumber >= 0
+                               ? QStringLiteral("%1:%2").arg(link.sourcePath).arg(link.lineNumber + 1)
+                               : link.sourcePath);
+        row->setForeground(0, QBrush(m_colors.muted));
+        if (!link.anchor.isEmpty()) {
+            row->setText(1, link.anchor);
+            row->setForeground(1, QBrush(m_colors.muted));
+        }
+    }
+    m_backlinkTree->expandAll();
 }
 
 void MainWindow::setGraphData(const GraphData& graphData)
@@ -1797,14 +2096,112 @@ void MainWindow::setGraphData(const GraphData& graphData)
 void MainWindow::setSearchHits(const QVector<SearchHit>& hits)
 {
     m_lastHits = hits;
-    m_searchList->clear();
-    const QString query = m_searchEdit->text();
+    m_searchTree->clear();
     for (const SearchHit& hit : hits) {
-        auto* item = new QListWidgetItem(m_searchList);
-        item->setData(Qt::UserRole, hit.relPath);
-        item->setToolTip(hit.relPath);
-        item->setSizeHint(QSize(0, 58));
-        m_searchList->setItemWidget(item, makeSearchEntry(hit, query, m_colors, m_searchList));
+        addSearchHitItem(hit);
+    }
+    if (hits.size() <= 3) {
+        m_searchTree->expandAll();
+    }
+}
+
+void MainWindow::addSearchHitItem(const SearchHit& hit)
+{
+    const QString query = m_searchEdit->text();
+
+    auto* parent = new QTreeWidgetItem(m_searchTree);
+    parent->setText(0, hit.title.isEmpty() ? noteTitleFromPath(hit.relPath) : hit.title);
+    parent->setData(0, Qt::UserRole, hit.relPath);
+    parent->setData(0, Qt::UserRole + 1, -1);
+    parent->setToolTip(0, hit.relPath);
+
+    const int total = hit.totalMatches > 0 ? hit.totalMatches : hit.matches.size();
+    if (total > 0) {
+        parent->setText(1, QString::number(total));
+        parent->setForeground(1, QBrush(m_colors.muted));
+        parent->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
+    }
+
+    if (hit.matches.isEmpty()) {
+        // v1 fallback: a single snippet-only row that still jumps to the note.
+        auto* child = new QTreeWidgetItem(parent);
+        child->setData(0, Qt::UserRole, hit.relPath);
+        child->setData(0, Qt::UserRole + 1, -1);
+        child->setData(0, Qt::UserRole + 2, hit.snippet.simplified());
+        child->setSizeHint(0, QSize(0, 20));
+        m_searchTree->setItemWidget(
+            child, 0, makeMatchLine(hit.snippet.simplified(), query, m_colors, m_searchTree));
+        return;
+    }
+
+    for (const SearchMatchLine& match : hit.matches) {
+        const QString lineText =
+            match.lineText.isEmpty() ? hit.snippet.simplified() : match.lineText;
+        auto* child = new QTreeWidgetItem(parent);
+        child->setData(0, Qt::UserRole, hit.relPath);
+        child->setData(0, Qt::UserRole + 1, match.lineNumber);
+        child->setData(0, Qt::UserRole + 2,
+                       match.length > 0 ? lineText.mid(match.column, match.length) : QString());
+        child->setSizeHint(0, QSize(0, 20));
+        m_searchTree->setItemWidget(
+            child, 0, makeMatchLine(lineText, query, m_colors, m_searchTree));
+    }
+}
+
+void MainWindow::refreshSearchTagChip()
+{
+    if (!m_tagChipRow) {
+        return;
+    }
+    const QString tag = m_tagFilter.trimmed();
+    m_tagChipRow->setVisible(!tag.isEmpty());
+    if (m_tagChipLabel) {
+        m_tagChipLabel->setText(QLatin1Char('#') + tag);
+    }
+}
+
+void MainWindow::rebuildUnlinkedMentions()
+{
+    if (!m_unlinkedList) {
+        return;
+    }
+    m_unlinkedList->clear();
+    for (const UnlinkedMention& mention : m_unlinkedMentions) {
+        auto* item = new QListWidgetItem(m_unlinkedList);
+        item->setData(Qt::UserRole, mention.sourcePath);
+        item->setData(Qt::UserRole + 1, mention.lineNumber);
+        item->setData(Qt::UserRole + 2, mention.matchedTerm);
+        item->setSizeHint(QSize(0, 24));
+
+        QToolButton* linkButton = nullptr;
+        QWidget* row = makeMentionEntry(mention, m_colors, &linkButton, m_unlinkedList);
+        m_unlinkedList->setItemWidget(item, row);
+        if (linkButton) {
+            connect(linkButton, &QToolButton::clicked, this, [this, mention]() {
+                emit linkUnlinkedMentionRequested(mention, noteTitleFromPath(m_activeRelPath));
+            });
+        }
+    }
+
+    if (m_unlinkedToggle) {
+        m_unlinkedToggle->setText(m_unlinkedMentions.isEmpty()
+                                      ? QStringLiteral("未链接提及")
+                                      : QStringLiteral("未链接提及 %1")
+                                            .arg(m_unlinkedMentions.size()));
+    }
+    setUnlinkedExpanded(m_unlinkedExpanded);
+}
+
+void MainWindow::setUnlinkedExpanded(bool expanded)
+{
+    m_unlinkedExpanded = expanded;
+    if (m_unlinkedToggle) {
+        const QSignalBlocker blocker(m_unlinkedToggle);
+        m_unlinkedToggle->setChecked(expanded);
+        m_unlinkedToggle->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
+    }
+    if (m_unlinkedList) {
+        m_unlinkedList->setVisible(expanded && !m_unlinkedMentions.isEmpty());
     }
 }
 
@@ -2175,6 +2572,115 @@ void MainWindow::setAiStatus(const QString& status)
     if (!status.startsWith(QStringLiteral("正在"))) {
         setAiBusy(false);
     }
+}
+
+// ---------------------------------------------------------------- v2.0 slots
+
+void MainWindow::openNoteAtLine(const QString& relPath,
+                                int lineNumber,
+                                const QString& highlightTerm)
+{
+    if (relPath.isEmpty()) {
+        return;
+    }
+    NoteTab* tab = noteTabAt(relPath);
+    if (tab == nullptr) {
+        // Ask the controller to open it, then jump inside the fresh tab.
+        emit noteSelected(relPath);
+        tab = noteTabAt(relPath);
+    }
+    if (tab == nullptr) {
+        return;
+    }
+    m_centerTabs->setCurrentWidget(tab);
+    tab->goToLine(lineNumber, highlightTerm);
+}
+
+void MainWindow::jumpToLine(const QString& relPath, int lineNumber, const QString& term)
+{
+    if (relPath.isEmpty()) {
+        return;
+    }
+    emit noteLineSelected(relPath, lineNumber, term);
+    openNoteAtLine(relPath, lineNumber, term);
+}
+
+void MainWindow::setLivePreviewMarkdown(const QString& relPath, const QString& previewMarkdown)
+{
+    if (NoteTab* tab = noteTabAt(relPath)) {
+        tab->setLivePreviewMarkdown(previewMarkdown);
+    }
+}
+
+void MainWindow::setHoverPreviewData(const HoverPreviewData& data)
+{
+    for (int i = 0; i < m_centerTabs->count(); ++i) {
+        if (auto* tab = qobject_cast<NoteTab*>(m_centerTabs->widget(i))) {
+            tab->setHoverPreviewData(data);
+        }
+    }
+}
+
+void MainWindow::setUnlinkedMentions(const QString& relPath,
+                                     const QVector<UnlinkedMention>& mentions)
+{
+    if (!relPath.isEmpty() && !m_activeRelPath.isEmpty() && relPath != m_activeRelPath) {
+        return;
+    }
+    m_unlinkedMentions = mentions;
+    rebuildUnlinkedMentions();
+}
+
+void MainWindow::setNoteHeadings(const QString& targetTitle, const QStringList& headings)
+{
+    for (int i = 0; i < m_centerTabs->count(); ++i) {
+        if (auto* tab = qobject_cast<NoteTab*>(m_centerTabs->widget(i))) {
+            tab->setHeadings(targetTitle, headings);
+        }
+    }
+}
+
+void MainWindow::setGraphLoading(bool loading)
+{
+    m_graphLoading = loading;
+    if (m_graphView) {
+        m_graphView->setLoading(loading);
+    }
+}
+
+void MainWindow::refreshCompletionData()
+{
+    m_knownNoteTitles.clear();
+    m_completionItems.clear();
+
+    QSet<QString> seenTitles;
+    for (const NoteMeta& note : m_allNotes) {
+        const QString title = note.title.isEmpty() ? noteTitleFromPath(note.relPath) : note.title;
+        m_knownNoteTitles.insert(title);
+        m_knownNoteTitles.insert(note.relPath);
+        if (!seenTitles.contains(title)) {
+            seenTitles.insert(title);
+            m_completionItems.append(CompletionItem{title, title, note.relPath});
+        }
+        for (const QString& alias : note.aliases) {
+            const QString trimmed = alias.trimmed();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            m_knownNoteTitles.insert(trimmed);
+            m_completionItems.append(CompletionItem{
+                QStringLiteral("%1  ·  %2").arg(trimmed, title), title, note.relPath});
+        }
+    }
+}
+
+void MainWindow::syncTabCompletion(NoteTab* tab) const
+{
+    if (tab == nullptr) {
+        return;
+    }
+    tab->setNoteTitles(m_knownNoteTitles);
+    tab->setCompletionItems(m_completionItems);
 }
 
 } // namespace miniobsidian

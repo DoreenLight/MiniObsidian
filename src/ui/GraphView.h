@@ -8,10 +8,17 @@
 #include <QGraphicsView>
 #include <QHash>
 #include <QLineF>
+#include <QPointF>
+#include <QSet>
 #include <QVector>
 #include <functional>
 
+class QCheckBox;
 class QGraphicsScene;
+class QGraphicsSimpleTextItem;
+class QLabel;
+class QLineEdit;
+class QTimer;
 class QToolButton;
 
 namespace miniobsidian {
@@ -25,10 +32,13 @@ public:
     GraphNodeItem(const GraphNode& node, const ThemeColors& colors);
 
     const GraphNode& node() const { return m_node; }
+    int degree() const { return m_node.degree; }
     void addEdge(GraphEdgeItem* edge);
     void setActivatedHandler(std::function<void()> handler);
     void setHoverHandler(std::function<void(bool)> handler);
+    void setDragHandler(std::function<void(bool)> handler);
     void setActive(bool active);
+    void setLabelOpacity(qreal opacity);
 
 protected:
     QVariant itemChange(GraphicsItemChange change, const QVariant& value) override;
@@ -48,12 +58,15 @@ private:
     QPointF m_pressScenePos;
     std::function<void()> m_activatedHandler;
     std::function<void(bool)> m_hoverHandler;
+    std::function<void(bool)> m_dragHandler;
+    QGraphicsSimpleTextItem* m_label = nullptr;
     ThemeColors m_colors;
     bool m_active = false;
     bool m_hovered = false;
 };
 
-// Straight edge; dashed when it points at a dangling (unresolved) note.
+// Straight edge; dashed when it points at a dangling (unresolved) note and
+// optionally finished with an arrow head.
 class GraphEdgeItem : public QGraphicsItem {
 public:
     GraphEdgeItem(GraphNodeItem* source,
@@ -62,8 +75,11 @@ public:
                   const ThemeColors& colors);
 
     void updateGeometry();
+    void setShowArrow(bool show);
     QString sourceId() const;
     QString targetId() const;
+    GraphNodeItem* sourceItem() const { return m_source; }
+    GraphNodeItem* targetItem() const { return m_target; }
     void applyOpacity(qreal opacity);
 
     QRectF boundingRect() const override;
@@ -75,12 +91,15 @@ private:
     GraphNodeItem* m_source = nullptr;
     GraphNodeItem* m_target = nullptr;
     bool m_dangling = false;
+    bool m_showArrow = false;
     QLineF m_line;
     ThemeColors m_colors;
 };
 
-// Graph canvas: wheel zoom, hand panning on empty space, draggable nodes,
-// degree-sized nodes, active-note ring, hover focus and a floating pill bar.
+// Graph canvas: wheel zoom with degree-based label LOD, hand panning on empty
+// space, draggable nodes with a 16ms damped spring on their neighbours,
+// degree-sized nodes, active-note ring, hover focus and a floating pill bar
+// with global / local 1-2-3 hops and a collapsible filter panel.
 class GraphView : public QGraphicsView {
     Q_OBJECT
 public:
@@ -90,10 +109,14 @@ public:
     void setGraphData(const GraphData& graphData);
     void setActiveNote(const QString& relPath);
     void setLocalMode(bool local);
+    void setOptions(const GraphFilterOptions& options);
+    GraphFilterOptions options() const { return m_options; }
+    void setLoading(bool loading);
 
 signals:
     void noteSelected(const QString& relPath);
     void wikilinkClicked(const QString& targetTitle);
+    void graphOptionsChanged(const miniobsidian::GraphFilterOptions& options);
 
 protected:
     void wheelEvent(QWheelEvent* event) override;
@@ -104,21 +127,41 @@ private:
     void fitContent();
     void applyHoverFocus(GraphNodeItem* hovered);
     void buildOverlay();
+    void layoutOverlay();
+    void syncOverlay();
+    void updateOptionsFromOverlay();
+    void updateLabelLod();
+    void startPhysics();
+    void stepPhysics();
     QSet<QString> visibleNodeIds() const;
+    bool matchesFilter(const GraphNode& node) const;
 
     QGraphicsScene* m_scene = nullptr;
     GraphData m_data;
     ThemeColors m_colors = ThemeColors::darkTheme();
+    GraphFilterOptions m_options;
     QHash<QString, GraphNodeItem*> m_nodeItems;
     QVector<GraphEdgeItem*> m_edgeItems;
     QString m_activeRelPath;
     bool m_localMode = false;
-    bool m_showDangling = true;
+    bool m_showArrow = false;
     qreal m_zoom = 1.0;
     bool m_fitPending = false;
+
     QWidget* m_overlay = nullptr;
-    QToolButton* m_scopeButton = nullptr;
-    QToolButton* m_danglingButton = nullptr;
+    QToolButton* m_globalButton = nullptr;
+    QVector<QToolButton*> m_hopButtons;
+    QToolButton* m_gearButton = nullptr;
+    QWidget* m_filterPanel = nullptr;
+    QLineEdit* m_filterEdit = nullptr;
+    QCheckBox* m_orphanBox = nullptr;
+    QCheckBox* m_danglingBox = nullptr;
+    QCheckBox* m_arrowBox = nullptr;
+    QLabel* m_loadingLabel = nullptr;
+
+    QTimer* m_physicsTimer = nullptr;
+    GraphNodeItem* m_dragged = nullptr;
+    QHash<GraphNodeItem*, QPointF> m_velocities;
 };
 
 } // namespace miniobsidian

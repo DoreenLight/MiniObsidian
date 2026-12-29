@@ -3,6 +3,9 @@ add_library(miniobsidian_ui STATIC
     MainWindow.cpp
     NoteTab.h
     NoteTab.cpp
+    MarkdownHighlighter.h
+    MarkdownHighlighter.cpp
+    FuzzyMatch.h
     GraphView.h
     GraphView.cpp
     Icons.h

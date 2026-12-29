@@ -5,11 +5,14 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFontDatabase>
+#include <QHash>
+#include <QImageReader>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPair>
 #include <QRegularExpression>
 #include <QSet>
+#include <QSize>
 #include <QStringList>
 #include <QUrl>
 
@@ -177,7 +180,258 @@ InlineStyle makeInlineStyle(const ThemeColors& colors)
     return s;
 }
 
-QString renderInlineMarkdown(const QString& raw, const InlineStyle& st);
+struct RenderContext {
+    QString vaultRoot;
+    QString noteRelPath;
+    int maxImageWidth = 680;
+};
+
+bool isImageExtension(const QString& target)
+{
+    const QString clean = target.trimmed().section(QLatin1Char('#'), 0, 0).trimmed();
+    const int dot = clean.lastIndexOf(QLatin1Char('.'));
+    if (dot < 0) {
+        return false;
+    }
+    const QString ext = clean.mid(dot).toLower();
+    return ext == QLatin1String(".png") || ext == QLatin1String(".jpg")
+        || ext == QLatin1String(".jpeg") || ext == QLatin1String(".gif")
+        || ext == QLatin1String(".webp") || ext == QLatin1String(".svg")
+        || ext == QLatin1String(".bmp") || ext == QLatin1String(".ico");
+}
+
+bool parseDimensionMeta(const QString& rawMeta, int* widthOut, int* heightOut)
+{
+    static const QRegularExpression dimRe(QStringLiteral("^(\\d{1,4})(?:x(\\d{1,4}))?$"));
+    const QRegularExpressionMatch m = dimRe.match(rawMeta.trimmed());
+    if (!m.hasMatch()) {
+        return false;
+    }
+    if (widthOut) {
+        *widthOut = m.captured(1).toInt();
+    }
+    if (heightOut) {
+        *heightOut = m.captured(2).isEmpty() ? 0 : m.captured(2).toInt();
+    }
+    return true;
+}
+
+QString readObsidianAttachmentFolder(const QString& vaultRoot)
+{
+    if (vaultRoot.trimmed().isEmpty()) {
+        return {};
+    }
+    static QHash<QString, QString> cache;
+    const QString canonical = QFileInfo(vaultRoot).canonicalFilePath();
+    const QString key = canonical.isEmpty() ? vaultRoot : canonical;
+    if (cache.contains(key)) {
+        return cache.value(key);
+    }
+    QString folder;
+    QFile f(QDir(key).filePath(QStringLiteral(".obsidian/app.json")));
+    if (f.open(QIODevice::ReadOnly)) {
+        const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+        if (doc.isObject()) {
+            folder = doc.object().value(QStringLiteral("attachmentFolderPath")).toString().trimmed();
+        }
+    }
+    cache.insert(key, folder);
+    return folder;
+}
+
+const QHash<QString, QString>& vaultAssetIndex(const QString& vaultRoot, bool forceRebuild)
+{
+    static QHash<QString, QHash<QString, QString>> indices;
+    const QString canonical = QFileInfo(vaultRoot).canonicalFilePath();
+    const QString key = canonical.isEmpty() ? vaultRoot : canonical;
+    if (!forceRebuild && indices.contains(key)) {
+        return indices[key];
+    }
+    QHash<QString, QString> map;
+    if (!key.isEmpty() && QDir(key).exists()) {
+        QStringList dirs{QString()};
+        while (!dirs.isEmpty()) {
+            const QString prefix = dirs.takeLast();
+            QDir dir(QDir(key).filePath(prefix));
+            const QFileInfoList entries = dir.entryInfoList(
+                QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+            for (const QFileInfo& info : entries) {
+                const QString name = info.fileName();
+                if (info.isDir()) {
+                    if (name.compare(QStringLiteral(".git"), Qt::CaseInsensitive) == 0
+                        || name.compare(QStringLiteral(".miniobsidian"), Qt::CaseInsensitive) == 0
+                        || name.compare(QStringLiteral(".obsidian"), Qt::CaseInsensitive) == 0
+                        || name.compare(QStringLiteral(".trash"), Qt::CaseInsensitive) == 0
+                        || name.compare(QStringLiteral("node_modules"), Qt::CaseInsensitive) == 0) {
+                        continue;
+                    }
+                    dirs.push_back(prefix.isEmpty() ? name : (prefix + QLatin1Char('/') + name));
+                } else if (!name.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive)) {
+                    const QString lowerName = name.toLower();
+                    if (!map.contains(lowerName)) {
+                        map.insert(lowerName, info.absoluteFilePath());
+                    }
+                }
+            }
+        }
+    }
+    indices.insert(key, std::move(map));
+    return indices[key];
+}
+
+QString resolveVaultAssetPath(const QString& rawTarget,
+                              const QString& vaultRoot,
+                              const QString& noteRelPath)
+{
+    const QString trimmed = rawTarget.trimmed().section(QLatin1Char('#'), 0, 0).trimmed();
+    if (trimmed.isEmpty()) {
+        return {};
+    }
+    const QString lower = trimmed.toLower();
+    if (lower.startsWith(QLatin1String("http://"))
+        || lower.startsWith(QLatin1String("https://"))
+        || lower.startsWith(QLatin1String("file://"))) {
+        return {};
+    }
+    if (vaultRoot.trimmed().isEmpty()) {
+        return {};
+    }
+
+    QStringList variants{trimmed};
+    const QString decoded = QUrl::fromPercentEncoding(trimmed.toUtf8());
+    if (!decoded.isEmpty() && decoded != trimmed) {
+        variants.push_back(decoded);
+    }
+
+    const QDir rootDir(vaultRoot);
+    const QString noteAbs = noteRelPath.trimmed().isEmpty()
+        ? QString()
+        : rootDir.filePath(noteRelPath);
+    const QDir noteDir = noteAbs.isEmpty() ? rootDir : QFileInfo(noteAbs).dir();
+    const QString attachSetting = readObsidianAttachmentFolder(vaultRoot);
+
+    auto probeCandidate = [](const QString& candidate) -> QString {
+        const QFileInfo fi(candidate);
+        return fi.isFile() ? fi.canonicalFilePath() : QString();
+    };
+
+    for (const QString& v : variants) {
+        QString rel = v;
+        rel.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        while (rel.startsWith(QStringLiteral("./"))) {
+            rel.remove(0, 2);
+        }
+        QStringList candidates;
+        if (!noteAbs.isEmpty()) {
+            candidates << noteDir.filePath(rel);
+        }
+        if (!attachSetting.isEmpty()) {
+            QString cleanAttach = attachSetting;
+            cleanAttach.replace(QLatin1Char('\\'), QLatin1Char('/'));
+            if (cleanAttach.startsWith(QStringLiteral("./"))) {
+                cleanAttach.remove(0, 2);
+                if (!noteAbs.isEmpty()) {
+                    candidates << QDir(noteDir.filePath(cleanAttach)).filePath(rel);
+                }
+            }
+            candidates << QDir(rootDir.filePath(cleanAttach)).filePath(rel);
+        }
+        candidates << rootDir.filePath(rel);
+        if (!noteAbs.isEmpty()) {
+            candidates << QDir(noteDir.filePath(QStringLiteral("assets"))).filePath(rel);
+        }
+        candidates << QDir(rootDir.filePath(QStringLiteral("assets"))).filePath(rel);
+
+        for (const QString& c : candidates) {
+            const QString found = probeCandidate(c);
+            if (!found.isEmpty()) {
+                return found;
+            }
+        }
+    }
+
+    for (const QString& v : variants) {
+        const QString fileName = QFileInfo(v).fileName().toLower();
+        if (fileName.isEmpty()) {
+            continue;
+        }
+        const auto& idx = vaultAssetIndex(vaultRoot, false);
+        QString hit = idx.value(fileName);
+        if (hit.isEmpty() || !QFileInfo::exists(hit)) {
+            hit = vaultAssetIndex(vaultRoot, true).value(fileName);
+        }
+        if (!hit.isEmpty() && QFileInfo::exists(hit)) {
+            return hit;
+        }
+    }
+    return {};
+}
+
+QString buildImageHtml(const QString& rawSrc,
+                       const QString& alt,
+                       int explicitWidth,
+                       int explicitHeight,
+                       const InlineStyle& st,
+                       const RenderContext& ctx)
+{
+    const QString trimmed = rawSrc.trimmed();
+    const QString lower = trimmed.toLower();
+    if (lower.startsWith(QLatin1String("http://"))
+        || lower.startsWith(QLatin1String("https://"))
+        || lower.startsWith(QLatin1String("file://"))) {
+        const QString safeSrc = sanitizeHref(trimmed);
+        if (safeSrc.isEmpty()) {
+            return {};
+        }
+        QString attrs;
+        if (explicitWidth > 0) {
+            attrs += QStringLiteral(" width=\"%1\"").arg(qMin(explicitWidth, ctx.maxImageWidth));
+        }
+        if (explicitHeight > 0 && explicitWidth <= ctx.maxImageWidth) {
+            attrs += QStringLiteral(" height=\"%1\"").arg(explicitHeight);
+        }
+        return QStringLiteral("<img src=\"%1\" alt=\"%2\"%3 />")
+            .arg(safeSrc, alt.toHtmlEscaped(), attrs);
+    }
+
+    const QString absPath = resolveVaultAssetPath(trimmed, ctx.vaultRoot, ctx.noteRelPath);
+    if (absPath.isEmpty()) {
+        if (ctx.vaultRoot.trimmed().isEmpty()) {
+            const QString safeSrc = sanitizeHref(trimmed);
+            return safeSrc.isEmpty()
+                ? QString()
+                : QStringLiteral("<img src=\"%1\" alt=\"%2\" />").arg(safeSrc, alt.toHtmlEscaped());
+        }
+        const QString label = alt.trimmed().isEmpty() ? QFileInfo(trimmed).fileName() : alt.trimmed();
+        return QStringLiteral(
+            "<span style=\"background-color:%1; color:%2; font-size:12px;\">"
+            "&nbsp;[附件未找到: %3]&nbsp;</span>")
+            .arg(st.codeBg, st.mutedColor, label.toHtmlEscaped());
+    }
+
+    const int maxW = qMax(180, ctx.maxImageWidth);
+    const QSize natural = QImageReader(absPath).size();
+    int targetW = 0;
+    if (explicitWidth > 0) {
+        targetW = qMin(explicitWidth, maxW);
+    } else if (natural.isValid() && natural.width() > maxW) {
+        targetW = maxW;
+    }
+
+    QString attrs;
+    if (targetW > 0) {
+        attrs += QStringLiteral(" width=\"%1\"").arg(targetW);
+    }
+    if (explicitHeight > 0 && (explicitWidth <= 0 || explicitWidth <= maxW)) {
+        attrs += QStringLiteral(" height=\"%1\"").arg(explicitHeight);
+    }
+
+    const QString fileUrl = QUrl::fromLocalFile(absPath).toString().toHtmlEscaped();
+    return QStringLiteral("<img src=\"%1\" alt=\"%2\"%3 />")
+        .arg(fileUrl, alt.toHtmlEscaped(), attrs);
+}
+
+QString renderInlineMarkdown(const QString& raw, const InlineStyle& st, const RenderContext& ctx);
 
 QString formatLinkHtml(const QString& labelHtml, const QString& rawUrl, const InlineStyle& st)
 {
@@ -255,7 +509,7 @@ int findClosingDelimiter(const QString& text, int from, const QString& delim)
     return -1;
 }
 
-QString renderInlineMarkdown(const QString& raw, const InlineStyle& st)
+QString renderInlineMarkdown(const QString& raw, const InlineStyle& st, const RenderContext& ctx)
 {
     QString out;
     out.reserve(raw.size() * 2);
@@ -295,18 +549,67 @@ QString renderInlineMarkdown(const QString& raw, const InlineStyle& st)
             }
         }
 
-        // Image ![alt](url)
+        // Obsidian embed ![[...]] (images, attachments, or embedded notes)
+        if (ch == QLatin1Char('!') && i + 2 < n && raw.at(i + 1) == QLatin1Char('[')
+            && raw.at(i + 2) == QLatin1Char('[')) {
+            const int close = raw.indexOf(QStringLiteral("]]"), i + 3);
+            if (close > i + 3) {
+                const QString inner = raw.mid(i + 3, close - (i + 3)).trimmed();
+                QString targetPart = inner;
+                QString metaPart;
+                if (const int pipe = inner.indexOf(QLatin1Char('|')); pipe >= 0) {
+                    targetPart = inner.left(pipe).trimmed();
+                    metaPart = inner.mid(pipe + 1).trimmed();
+                }
+                int expW = 0;
+                int expH = 0;
+                QString alt = targetPart;
+                if (!metaPart.isEmpty() && !parseDimensionMeta(metaPart, &expW, &expH)) {
+                    alt = metaPart;
+                }
+                if (isImageExtension(targetPart)) {
+                    out.append(buildImageHtml(targetPart, alt, expW, expH, st, ctx));
+                } else {
+                    const QString absAsset = resolveVaultAssetPath(
+                        targetPart, ctx.vaultRoot, ctx.noteRelPath);
+                    if (!absAsset.isEmpty()) {
+                        const QString href = QUrl::fromLocalFile(absAsset).toString().toHtmlEscaped();
+                        const QString label = metaPart.isEmpty()
+                            ? QFileInfo(targetPart).fileName()
+                            : metaPart;
+                        out.append(QStringLiteral(
+                            "<a href=\"%1\" style=\"color:%2; text-decoration:underline;\">"
+                            "📎 %3</a>")
+                                       .arg(href, st.linkColor, label.toHtmlEscaped()));
+                    } else {
+                        out.append(QStringLiteral("<span style=\"color:%1;\">📄 </span>")
+                                       .arg(st.mutedColor)
+                                   + renderWikilinkFallback(inner, st));
+                    }
+                }
+                i = close + 2;
+                continue;
+            }
+        }
+
+        // Image ![alt](url) (also supports ![alt|500](url) width modifier)
         if (ch == QLatin1Char('!') && i + 1 < n && raw.at(i + 1) == QLatin1Char('[')) {
             const int closeBracket = raw.indexOf(QLatin1Char(']'), i + 2);
             if (closeBracket > i + 1 && closeBracket + 1 < n && raw.at(closeBracket + 1) == QLatin1Char('(')) {
                 const int closeParen = raw.indexOf(QLatin1Char(')'), closeBracket + 2);
                 if (closeParen > closeBracket + 1) {
-                    const QString alt = raw.mid(i + 2, closeBracket - (i + 2));
+                    QString alt = raw.mid(i + 2, closeBracket - (i + 2));
                     const QString src = raw.mid(closeBracket + 2, closeParen - (closeBracket + 2)).trimmed();
-                    const QString safeSrc = sanitizeHref(src);
-                    if (!safeSrc.isEmpty()) {
-                        out.append(QStringLiteral("<img src=\"%1\" alt=\"%2\" />")
-                                       .arg(safeSrc, alt.toHtmlEscaped()));
+                    int expW = 0;
+                    int expH = 0;
+                    if (const int pipe = alt.lastIndexOf(QLatin1Char('|')); pipe >= 0) {
+                        if (parseDimensionMeta(alt.mid(pipe + 1), &expW, &expH)) {
+                            alt = alt.left(pipe).trimmed();
+                        }
+                    }
+                    const QString imgHtml = buildImageHtml(src, alt, expW, expH, st, ctx);
+                    if (!imgHtml.isEmpty()) {
+                        out.append(imgHtml);
                         i = closeParen + 1;
                         continue;
                     }
@@ -345,7 +648,7 @@ QString renderInlineMarkdown(const QString& raw, const InlineStyle& st)
                 if (depth == 0 && p < n) {
                     const QString label = raw.mid(i + 1, closeBracket - (i + 1));
                     const QString url = raw.mid(closeBracket + 2, p - (closeBracket + 2));
-                    out.append(formatLinkHtml(renderInlineMarkdown(label, st), url, st));
+                    out.append(formatLinkHtml(renderInlineMarkdown(label, st, ctx), url, st));
                     i = p + 1;
                     continue;
                 }
@@ -358,7 +661,7 @@ QString renderInlineMarkdown(const QString& raw, const InlineStyle& st)
             if (close > i + 3) {
                 out.append(QStringLiteral("<b style=\"font-weight:700; color:%1;\"><i>%2</i></b>")
                                .arg(st.strongColor,
-                                    renderInlineMarkdown(raw.mid(i + 3, close - (i + 3)), st)));
+                                    renderInlineMarkdown(raw.mid(i + 3, close - (i + 3)), st, ctx)));
                 i = close + 3;
                 continue;
             }
@@ -370,7 +673,7 @@ QString renderInlineMarkdown(const QString& raw, const InlineStyle& st)
             if (close > i + 2) {
                 out.append(QStringLiteral("<b style=\"font-weight:700; color:%1;\">%2</b>")
                                .arg(st.strongColor,
-                                    renderInlineMarkdown(raw.mid(i + 2, close - (i + 2)), st)));
+                                    renderInlineMarkdown(raw.mid(i + 2, close - (i + 2)), st, ctx)));
                 i = close + 2;
                 continue;
             }
@@ -383,7 +686,7 @@ QString renderInlineMarkdown(const QString& raw, const InlineStyle& st)
                 out.append(QStringLiteral(
                     "<span style=\"background-color:%1; color:%2;\">&thinsp;%3&thinsp;</span>")
                                .arg(st.highlightBg, st.strongColor,
-                                    renderInlineMarkdown(raw.mid(i + 2, close - (i + 2)), st)));
+                                    renderInlineMarkdown(raw.mid(i + 2, close - (i + 2)), st, ctx)));
                 i = close + 2;
                 continue;
             }
@@ -395,7 +698,7 @@ QString renderInlineMarkdown(const QString& raw, const InlineStyle& st)
             if (close > i + 2) {
                 out.append(QStringLiteral("<s style=\"color:%1;\">%2</s>")
                                .arg(st.mutedColor,
-                                    renderInlineMarkdown(raw.mid(i + 2, close - (i + 2)), st)));
+                                    renderInlineMarkdown(raw.mid(i + 2, close - (i + 2)), st, ctx)));
                 i = close + 2;
                 continue;
             }
@@ -406,7 +709,7 @@ QString renderInlineMarkdown(const QString& raw, const InlineStyle& st)
             const int close = findClosingDelimiter(raw, i + 1, QStringLiteral("*"));
             if (close > i + 1 && !raw.at(close - 1).isSpace()) {
                 out.append(QStringLiteral("<i>%1</i>")
-                               .arg(renderInlineMarkdown(raw.mid(i + 1, close - (i + 1)), st)));
+                               .arg(renderInlineMarkdown(raw.mid(i + 1, close - (i + 1)), st, ctx)));
                 i = close + 1;
                 continue;
             }
@@ -631,6 +934,7 @@ QString renderBlocksToHtml(const QStringList& lines,
                            int startLine,
                            const ThemeColors& colors,
                            const InlineStyle& st,
+                           const RenderContext& ctx,
                            bool insideContainer)
 {
     QString html;
@@ -704,7 +1008,7 @@ QString renderBlocksToHtml(const QStringList& lines,
         const QRegularExpressionMatch hm = headingRe.match(trimmed);
         if (hm.hasMatch()) {
             const int level = hm.captured(1).size();
-            const QString headingHtml = renderInlineMarkdown(hm.captured(2).trimmed(), st);
+            const QString headingHtml = renderInlineMarkdown(hm.captured(2).trimmed(), st, ctx);
             int fontSize = 15;
             int mt = 14;
             int mb = 6;
@@ -719,6 +1023,9 @@ QString renderBlocksToHtml(const QStringList& lines,
             }
             if (insideContainer && mt > 10) {
                 mt = 8;
+            }
+            if (!insideContainer) {
+                html.append(QStringLiteral("<a name=\"heading-line-%1\"></a>").arg(i));
             }
             html.append(QStringLiteral(
                 "<p style=\"font-size:%1px; font-weight:700; color:%2; line-height:136%; "
@@ -774,7 +1081,7 @@ QString renderBlocksToHtml(const QStringList& lines,
                     const QString headerTitle = extra.isEmpty()
                         ? cs.title.toHtmlEscaped()
                         : QStringLiteral("%1: %2").arg(cs.title.toHtmlEscaped(),
-                                                       renderInlineMarkdown(extra, st));
+                                                       renderInlineMarkdown(extra, st, ctx));
                     calloutHeaderHtml = QStringLiteral(
                         "<p style=\"margin-top:0; margin-bottom:6px; font-weight:700; color:%1;\">%2</p>")
                                             .arg(barHex, headerTitle);
@@ -782,7 +1089,7 @@ QString renderBlocksToHtml(const QStringList& lines,
                 }
             }
 
-            const QString innerHtml = renderBlocksToHtml(quoteLines, 0, colors, st, true);
+            const QString innerHtml = renderBlocksToHtml(quoteLines, 0, colors, st, ctx, true);
             html.append(QStringLiteral(
                 "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" "
                 "style=\"margin-top:10px; margin-bottom:14px;\">"
@@ -823,7 +1130,7 @@ QString renderBlocksToHtml(const QStringList& lines,
                         "<th align=\"%1\" style=\"background-color:%2; color:%3; font-weight:700; "
                         "border:1px solid %4; line-height:155%;\">%5</th>")
                                     .arg(align, thBgHex, titleHex, borderHex,
-                                         renderInlineMarkdown(cellText, st)));
+                                         renderInlineMarkdown(cellText, st, ctx)));
                 }
                 html.append(QStringLiteral("</tr>"));
 
@@ -835,7 +1142,7 @@ QString renderBlocksToHtml(const QStringList& lines,
                         html.append(QStringLiteral(
                             "<td align=\"%1\" style=\"border:1px solid %2; line-height:160%; color:%3;\">%4</td>")
                                         .arg(align, borderHex, st.textColor,
-                                             renderInlineMarkdown(cellText, st)));
+                                             renderInlineMarkdown(cellText, st, ctx)));
                     }
                     html.append(QStringLiteral("</tr>"));
                 }
@@ -902,7 +1209,7 @@ QString renderBlocksToHtml(const QStringList& lines,
                         && !isHorizontalRule(curTrim)
                         && !curTrim.startsWith(QStringLiteral("```"))
                         && !stack.isEmpty() && stack.last().liOpen) {
-                        html.append(QLatin1Char(' ') + renderInlineMarkdown(curTrim, st));
+                        html.append(QLatin1Char(' ') + renderInlineMarkdown(curTrim, st, ctx));
                         ++i;
                         continue;
                     }
@@ -933,19 +1240,33 @@ QString renderBlocksToHtml(const QStringList& lines,
 
                 QString itemContent;
                 if (lm.isTask) {
-                    if (lm.checked) {
+                    if (!insideContainer) {
+                        if (lm.checked) {
+                            itemContent = QStringLiteral(
+                                "<a href=\"task://line/%1\" style=\"color:%2; text-decoration:none; font-weight:700;\">☑</a>&nbsp;"
+                                "<span style=\"color:%3; text-decoration:line-through;\">%4</span>")
+                                              .arg(i)
+                                              .arg(colors.accent.name(), st.mutedColor,
+                                                   renderInlineMarkdown(lm.body, st, ctx));
+                        } else {
+                            itemContent = QStringLiteral(
+                                "<a href=\"task://line/%1\" style=\"color:%2; text-decoration:none;\">☐</a>&nbsp;%3")
+                                              .arg(i)
+                                              .arg(st.mutedColor, renderInlineMarkdown(lm.body, st, ctx));
+                        }
+                    } else if (lm.checked) {
                         itemContent = QStringLiteral(
                             "<span style=\"color:%1; font-weight:700;\">☑</span>&nbsp;"
                             "<span style=\"color:%2; text-decoration:line-through;\">%3</span>")
                                           .arg(colors.accent.name(), st.mutedColor,
-                                               renderInlineMarkdown(lm.body, st));
+                                               renderInlineMarkdown(lm.body, st, ctx));
                     } else {
                         itemContent = QStringLiteral(
                             "<span style=\"color:%1;\">☐</span>&nbsp;%2")
-                                          .arg(st.mutedColor, renderInlineMarkdown(lm.body, st));
+                                          .arg(st.mutedColor, renderInlineMarkdown(lm.body, st, ctx));
                     }
                 } else {
-                    itemContent = renderInlineMarkdown(lm.body, st);
+                    itemContent = renderInlineMarkdown(lm.body, st, ctx);
                 }
 
                 const int topMb = stack.size() == 1 ? 6 : 3;
@@ -984,7 +1305,7 @@ QString renderBlocksToHtml(const QStringList& lines,
         html.append(QStringLiteral(
             "<p style=\"line-height:172%; margin-top:5px; margin-bottom:%1px;\">%2</p>")
                         .arg(mb)
-                        .arg(renderInlineMarkdown(joined, st)));
+                        .arg(renderInlineMarkdown(joined, st, ctx)));
     }
 
     return html;
@@ -1035,8 +1356,15 @@ QString resolveThemeCssPath(const QString& vaultRoot)
 
 QString renderMarkdownToHtml(const QString& markdown,
                              const QString& noteTitle,
-                             const ThemeColors& colors)
+                             const ThemeColors& colors,
+                             const QString& vaultRoot,
+                             const QString& noteRelPath,
+                             int maxImageWidth)
 {
+    RenderContext ctx;
+    ctx.vaultRoot = vaultRoot;
+    ctx.noteRelPath = noteRelPath;
+    ctx.maxImageWidth = qMax(180, maxImageWidth);
     QString normalized = markdown;
     if (normalized.startsWith(QChar(0xFEFF))) {
         normalized.remove(0, 1);
@@ -1097,7 +1425,7 @@ QString renderMarkdownToHtml(const QString& markdown,
         }
     }
 
-    bodyHtml.append(renderBlocksToHtml(lines, fm.bodyStartLine, colors, st, false));
+    bodyHtml.append(renderBlocksToHtml(lines, fm.bodyStartLine, colors, st, ctx, false));
 
     const QString proseFont = colors.proseFont.trimmed().isEmpty()
         ? kProseFontStack

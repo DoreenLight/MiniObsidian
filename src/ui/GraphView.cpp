@@ -22,6 +22,8 @@
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
+#include <cmath>
+
 namespace miniobsidian {
 
 namespace {
@@ -327,6 +329,11 @@ GraphView::GraphView(QWidget* parent)
     m_physicsTimer->setInterval(kPhysicsIntervalMs);
     connect(m_physicsTimer, &QTimer::timeout, this, &GraphView::stepPhysics);
 
+    m_filterDebounce = new QTimer(this);
+    m_filterDebounce->setSingleShot(true);
+    m_filterDebounce->setInterval(180);
+    connect(m_filterDebounce, &QTimer::timeout, this, &GraphView::updateOptionsFromOverlay);
+
     buildOverlay();
 }
 
@@ -439,7 +446,9 @@ void GraphView::buildOverlay()
     outer->addWidget(m_loadingLabel);
 
     connect(m_filterEdit, &QLineEdit::textChanged, this, [this](const QString&) {
-        updateOptionsFromOverlay();
+        if (m_filterDebounce) {
+            m_filterDebounce->start();
+        }
     });
     connect(m_orphanBox, &QCheckBox::toggled, this, [this](bool) { updateOptionsFromOverlay(); });
     connect(m_danglingBox, &QCheckBox::toggled, this, [this](bool) { updateOptionsFromOverlay(); });
@@ -639,6 +648,7 @@ void GraphView::rebuild()
     m_edgeItems.clear();
     m_physicsTimer->stop();
     m_velocities.clear();
+    m_dragRestLengths.clear();
     m_dragged = nullptr;
 
     const QSet<QString> localIds = visibleNodeIds();
@@ -676,9 +686,28 @@ void GraphView::rebuild()
             applyHoverFocus(hovered ? item : nullptr);
         });
         item->setDragHandler([this, item](bool pressed) {
-            m_dragged = pressed ? item : nullptr;
             if (pressed) {
+                m_dragged = item;
+                m_dragRestLengths.clear();
+                for (GraphEdgeItem* edge : m_edgeItems) {
+                    GraphNodeItem* source = edge->sourceItem();
+                    GraphNodeItem* target = edge->targetItem();
+                    if (!source || !target) {
+                        continue;
+                    }
+                    GraphNodeItem* neighbor = (source == item) ? target
+                                             : (target == item) ? source
+                                                                : nullptr;
+                    if (!neighbor) {
+                        continue;
+                    }
+                    const qreal len = QLineF(item->pos(), neighbor->pos()).length();
+                    m_dragRestLengths.insert(neighbor, qBound(65.0, len, 180.0));
+                }
                 startPhysics();
+            } else if (m_dragged == item) {
+                m_dragged = nullptr;
+                m_dragRestLengths.clear();
             }
         });
     }
@@ -770,6 +799,7 @@ void GraphView::stepPhysics()
         return;
     }
 
+    QVector<GraphNodeItem*> activeFollowers;
     if (m_dragged != nullptr) {
         for (GraphEdgeItem* edge : m_edgeItems) {
             GraphNodeItem* source = edge->sourceItem();
@@ -783,8 +813,34 @@ void GraphView::stepPhysics()
             if (follower == nullptr) {
                 continue;
             }
+            if (!activeFollowers.contains(follower)) {
+                activeFollowers.push_back(follower);
+            }
             const QPointF delta = m_dragged->pos() - follower->pos();
-            m_velocities.insert(follower, m_velocities.value(follower) + delta * 0.06);
+            const qreal dist = std::hypot(delta.x(), delta.y());
+            if (dist < 1e-3) {
+                continue;
+            }
+            const qreal restLen = m_dragRestLengths.value(follower, 95.0);
+            const qreal stretch = dist - restLen;
+            const QPointF unit = delta / dist;
+            m_velocities.insert(follower, m_velocities.value(follower) + unit * (stretch * 0.08));
+        }
+        // Short-range repulsion among moving followers so neighbours stay separated.
+        for (int i = 0; i < activeFollowers.size(); ++i) {
+            for (int j = i + 1; j < activeFollowers.size(); ++j) {
+                GraphNodeItem* a = activeFollowers.at(i);
+                GraphNodeItem* b = activeFollowers.at(j);
+                const QPointF diff = a->pos() - b->pos();
+                const qreal dist = std::hypot(diff.x(), diff.y());
+                if (dist >= 56.0) {
+                    continue;
+                }
+                const QPointF dir = (dist > 1e-3) ? (diff / dist) : QPointF(1.0, 0.0);
+                const QPointF push = dir * ((56.0 - dist) * 0.06);
+                m_velocities.insert(a, m_velocities.value(a) + push);
+                m_velocities.insert(b, m_velocities.value(b) - push);
+            }
         }
     }
 
@@ -794,7 +850,11 @@ void GraphView::stepPhysics()
         if (item == nullptr || item == m_dragged) {
             continue;
         }
-        QPointF velocity = it.value() * 0.82;
+        QPointF velocity = it.value() * 0.78;
+        const qreal speed = std::hypot(velocity.x(), velocity.y());
+        if (speed > 24.0) {
+            velocity *= (24.0 / speed);
+        }
         if (velocity.manhattanLength() < 0.08) {
             velocity = QPointF();
         } else {
@@ -847,7 +907,7 @@ void GraphView::wheelEvent(QWheelEvent* event)
 {
     const qreal step = event->angleDelta().y() > 0 ? 1.12 : 1.0 / 1.12;
     const qreal next = m_zoom * step;
-    if (next < 0.2 || next > 3.0) {
+    if (next < 0.05 || next > 4.0) {
         event->accept();
         return;
     }

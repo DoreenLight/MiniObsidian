@@ -160,8 +160,10 @@ private:
     QLabel* m_loadingLabel = nullptr;
 
     QTimer* m_physicsTimer = nullptr;
+    QTimer* m_filterDebounce = nullptr;
     GraphNodeItem* m_dragged = nullptr;
     QHash<GraphNodeItem*, QPointF> m_velocities;
+    QHash<GraphNodeItem*, qreal> m_dragRestLengths;
 };
 
 } // namespace miniobsidian

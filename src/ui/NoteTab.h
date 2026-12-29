@@ -13,6 +13,7 @@
 #include <functional>
 
 class QFrame;
+class QImage;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -27,7 +28,7 @@ namespace miniobsidian {
 class MarkdownHighlighter;
 
 struct OutlineEntry {
-    int level = 1;   // 1..3, parsed from # / ## / ###
+    int level = 1;   // 1..6, parsed from # .. ######
     int line = 0;    // zero-based block number in the editor
     QString text;
 };
@@ -46,9 +47,11 @@ public:
 
     using KeyHandler = std::function<bool(QKeyEvent*)>;
     using WikilinkHandler = std::function<void(const QString&, const QString&)>;
+    using PasteImageHandler = std::function<bool(const QImage&)>;
 
     void setKeyHandler(KeyHandler handler) { m_keyHandler = std::move(handler); }
     void setWikilinkHandler(WikilinkHandler handler) { m_wikilinkHandler = std::move(handler); }
+    void setPasteImageHandler(PasteImageHandler handler) { m_pasteImageHandler = std::move(handler); }
     void setEditorMargins(int left, int top, int right, int bottom)
     {
         setViewportMargins(left, top, right, bottom);
@@ -65,10 +68,16 @@ private:
     void applyHeadingLevel(int level);
     void moveCurrentLine(int direction);
     void deleteCurrentLine();
+    void wrapSelection(const QString& prefix, const QString& suffix,
+                       const QString& placeholder = {});
+    bool handleListReturn();
+    bool handleListIndent(bool dedent);
+    bool handleAutoPair(QKeyEvent* event);
     bool wikilinkAt(const QPoint& position, QString* target, QString* anchor) const;
 
     KeyHandler m_keyHandler;
     WikilinkHandler m_wikilinkHandler;
+    PasteImageHandler m_pasteImageHandler;
     bool m_composing = false;
 };
 
@@ -101,8 +110,11 @@ public:
     void setLivePreviewMarkdown(const QString& previewMarkdown);
     void setHoverPreviewData(const miniobsidian::HoverPreviewData& data);
     void showPageFind();
+    void showPageReplace();
     void insertTextAtCursor(const QString& text);
     void togglePreviewEditMode();
+    void toggleSplitMode();
+    bool handlePasteImage(const QImage& image);
 
 signals:
     void saveRequested(const QString& relPath, const QString& content);
@@ -166,6 +178,9 @@ private:
 
     void runFind(bool backwards);
     void updateFindState();
+    void replaceCurrentMatch();
+    void replaceAllMatches();
+    void toggleTaskAtLine(int lineNumber);
     void flashRange(int start, int length);
     void clearFlash();
 
@@ -193,13 +208,17 @@ private:
     QToolButton* m_modeButton = nullptr;
     QToolButton* m_splitButton = nullptr;
 
-    // Page find (Ctrl+F)
+    // Page find & replace (Ctrl+F / Ctrl+H)
     QWidget* m_findBar = nullptr;
+    QWidget* m_replaceRow = nullptr;
+    QToolButton* m_replaceToggle = nullptr;
     QLineEdit* m_findEdit = nullptr;
+    QLineEdit* m_replaceEdit = nullptr;
     QLabel* m_findCount = nullptr;
     QToolButton* m_findCaseButton = nullptr;
     QVector<int> m_findPositions;
     int m_findIndex = -1;
+    bool m_syncingScroll = false;
     QTimer* m_flashTimer = nullptr;
     bool m_flashOn = false;
     int m_flashStart = -1;
@@ -228,7 +247,6 @@ private:
     bool m_hoverDangling = false;
 
     QTimer* m_liveTimer = nullptr;
-    QPoint m_previewPressPos;
 };
 
 } // namespace miniobsidian

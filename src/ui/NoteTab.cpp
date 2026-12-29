@@ -8,19 +8,25 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QCursor>
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
 #include <QEvent>
+#include <QFile>
 #include <QFileInfo>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QImage>
 #include <QInputDialog>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QRegularExpression>
@@ -99,6 +105,27 @@ bool isBlankOrStubNote(const QString& content)
     return lines.size() == 1 && lines.first().trimmed().startsWith(QLatin1Char('#'));
 }
 
+QString extractFrontmatterHeader(const QString& raw)
+{
+    QString normalized = raw;
+    if (normalized.startsWith(QChar(0xFEFF))) {
+        normalized.remove(0, 1);
+    }
+    normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    const QStringList lines = normalized.split(QLatin1Char('\n'));
+    if (lines.isEmpty() || lines.first().trimmed() != QLatin1String("---")) {
+        return {};
+    }
+    for (int i = 1; i < lines.size() && i < 64; ++i) {
+        const QString t = lines.at(i).trimmed();
+        if (t == QLatin1String("---") || t == QLatin1String("...")) {
+            return lines.mid(0, i + 1).join(QLatin1Char('\n')) + QStringLiteral("\n");
+        }
+    }
+    return {};
+}
+
 } // namespace
 
 // ---------------------------------------------------------------- NoteEditor
@@ -116,15 +143,25 @@ void NoteEditor::keyPressEvent(QKeyEvent* event)
         return;
     }
 
-    // url-into-selection: paste a URL over a selection to get a markdown link.
-    if (event->matches(QKeySequence::Paste) && textCursor().hasSelection()) {
-        const QString clip = QApplication::clipboard()->text().trimmed();
-        if (clip.startsWith(QLatin1String("http://"))
-            || clip.startsWith(QLatin1String("https://"))) {
-            const QString selected = textCursor().selectedText();
-            textCursor().insertText(QStringLiteral("[%1](%2)").arg(selected, clip));
-            event->accept();
-            return;
+    // Paste handling: URL-into-selection first, then clipboard image -> vault attachment.
+    if (event->matches(QKeySequence::Paste)) {
+        if (textCursor().hasSelection()) {
+            const QString clip = QApplication::clipboard()->text().trimmed();
+            if (clip.startsWith(QLatin1String("http://"))
+                || clip.startsWith(QLatin1String("https://"))) {
+                const QString selected = textCursor().selectedText();
+                textCursor().insertText(QStringLiteral("[%1](%2)").arg(selected, clip));
+                event->accept();
+                return;
+            }
+        }
+        const QMimeData* mime = QApplication::clipboard()->mimeData();
+        if (mime && mime->hasImage() && m_pasteImageHandler) {
+            const QImage img = qvariant_cast<QImage>(mime->imageData());
+            if (!img.isNull() && m_pasteImageHandler(img)) {
+                event->accept();
+                return;
+            }
         }
     }
 
@@ -139,6 +176,32 @@ void NoteEditor::keyPressEvent(QKeyEvent* event)
             applyHeadingLevel(event->key() - Qt::Key_0);
             event->accept();
             return;
+        case Qt::Key_B:
+            wrapSelection(QStringLiteral("**"), QStringLiteral("**"));
+            event->accept();
+            return;
+        case Qt::Key_I:
+            wrapSelection(QStringLiteral("*"), QStringLiteral("*"));
+            event->accept();
+            return;
+        case Qt::Key_K: {
+            QTextCursor cursor = textCursor();
+            if (cursor.hasSelection()) {
+                const QString sel = cursor.selectedText();
+                const int start = cursor.selectionStart();
+                cursor.insertText(QStringLiteral("[%1](url)").arg(sel));
+                cursor.setPosition(start + sel.size() + 3);
+                cursor.setPosition(start + sel.size() + 6, QTextCursor::KeepAnchor);
+                setTextCursor(cursor);
+            } else {
+                const int pos = cursor.position();
+                cursor.insertText(QStringLiteral("[](url)"));
+                cursor.setPosition(pos + 1);
+                setTextCursor(cursor);
+            }
+            event->accept();
+            return;
+        }
         case Qt::Key_Up:
             moveCurrentLine(-1);
             event->accept();
@@ -156,7 +219,217 @@ void NoteEditor::keyPressEvent(QKeyEvent* event)
         }
     }
 
+    if (event->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier)
+        && event->key() == Qt::Key_H) {
+        wrapSelection(QStringLiteral("=="), QStringLiteral("=="));
+        event->accept();
+        return;
+    }
+
+    if (!m_composing && (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)
+        && event->modifiers() == Qt::NoModifier && handleListReturn()) {
+        event->accept();
+        return;
+    }
+
+    if (!m_composing && (event->key() == Qt::Key_Tab || event->key() == Qt::Key_Backtab)
+        && handleListIndent(event->key() == Qt::Key_Backtab
+                            || (event->modifiers() & Qt::ShiftModifier))) {
+        event->accept();
+        return;
+    }
+
+    if (!m_composing && handleAutoPair(event)) {
+        event->accept();
+        return;
+    }
+
     QPlainTextEdit::keyPressEvent(event);
+}
+
+void NoteEditor::wrapSelection(const QString& prefix,
+                               const QString& suffix,
+                               const QString& placeholder)
+{
+    QTextCursor cursor = textCursor();
+    cursor.beginEditBlock();
+    if (cursor.hasSelection()) {
+        const QString sel = cursor.selectedText();
+        if (sel.size() >= prefix.size() + suffix.size()
+            && sel.startsWith(prefix) && sel.endsWith(suffix)) {
+            const QString inner = sel.mid(prefix.size(), sel.size() - prefix.size() - suffix.size());
+            const int start = cursor.selectionStart();
+            cursor.insertText(inner);
+            cursor.setPosition(start);
+            cursor.setPosition(start + inner.size(), QTextCursor::KeepAnchor);
+        } else {
+            const int start = cursor.selectionStart();
+            cursor.insertText(prefix + sel + suffix);
+            cursor.setPosition(start + prefix.size());
+            cursor.setPosition(start + prefix.size() + sel.size(), QTextCursor::KeepAnchor);
+        }
+    } else {
+        const int pos = cursor.position();
+        cursor.insertText(prefix + placeholder + suffix);
+        cursor.setPosition(pos + prefix.size());
+        if (!placeholder.isEmpty()) {
+            cursor.setPosition(pos + prefix.size() + placeholder.size(), QTextCursor::KeepAnchor);
+        }
+    }
+    cursor.endEditBlock();
+    setTextCursor(cursor);
+}
+
+bool NoteEditor::handleListReturn()
+{
+    QTextCursor cursor = textCursor();
+    if (cursor.hasSelection()) {
+        return false;
+    }
+    const QString blockText = cursor.block().text();
+    const int col = cursor.positionInBlock();
+    if (col < blockText.size()) {
+        return false;
+    }
+
+    static const QRegularExpression taskRe(
+        QStringLiteral("^([ \\t]*(?:[-*+]|\\d+\\.)[ \\t]+)\\[[ xX]\\]([ \\t]+)(.*)$"));
+    const QRegularExpressionMatch tm = taskRe.match(blockText);
+    if (tm.hasMatch()) {
+        if (tm.captured(3).trimmed().isEmpty()) {
+            cursor.beginEditBlock();
+            cursor.movePosition(QTextCursor::StartOfBlock);
+            cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+            cursor.removeSelectedText();
+            cursor.endEditBlock();
+            return true;
+        }
+        QString nextPrefix = tm.captured(1);
+        static const QRegularExpression olPrefixRe(QStringLiteral("^([ \\t]*)(\\d+)(\\.[ \\t]+)$"));
+        const QRegularExpressionMatch olm = olPrefixRe.match(nextPrefix);
+        if (olm.hasMatch()) {
+            nextPrefix = olm.captured(1)
+                + QString::number(olm.captured(2).toInt() + 1)
+                + olm.captured(3);
+        }
+        cursor.insertText(QStringLiteral("\n") + nextPrefix + QStringLiteral("[ ]") + tm.captured(2));
+        return true;
+    }
+
+    static const QRegularExpression ulRe(QStringLiteral("^([ \\t]*[-*+][ \\t]+)(.*)$"));
+    const QRegularExpressionMatch ulm = ulRe.match(blockText);
+    if (ulm.hasMatch()) {
+        if (ulm.captured(2).trimmed().isEmpty()) {
+            cursor.beginEditBlock();
+            cursor.movePosition(QTextCursor::StartOfBlock);
+            cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+            cursor.removeSelectedText();
+            cursor.endEditBlock();
+            return true;
+        }
+        cursor.insertText(QStringLiteral("\n") + ulm.captured(1));
+        return true;
+    }
+
+    static const QRegularExpression olRe(QStringLiteral("^([ \\t]*)(\\d+)(\\.[ \\t]+)(.*)$"));
+    const QRegularExpressionMatch olm = olRe.match(blockText);
+    if (olm.hasMatch()) {
+        if (olm.captured(4).trimmed().isEmpty()) {
+            cursor.beginEditBlock();
+            cursor.movePosition(QTextCursor::StartOfBlock);
+            cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+            cursor.removeSelectedText();
+            cursor.endEditBlock();
+            return true;
+        }
+        cursor.insertText(QStringLiteral("\n") + olm.captured(1)
+                          + QString::number(olm.captured(2).toInt() + 1)
+                          + olm.captured(3));
+        return true;
+    }
+    return false;
+}
+
+bool NoteEditor::handleListIndent(bool dedent)
+{
+    QTextCursor cursor = textCursor();
+    QTextDocument* doc = document();
+    const int startBlock = doc->findBlock(cursor.selectionStart()).blockNumber();
+    const int endPos = cursor.hasSelection() ? qMax(cursor.selectionStart(), cursor.selectionEnd() - 1)
+                                             : cursor.position();
+    const int endBlock = doc->findBlock(endPos).blockNumber();
+
+    static const QRegularExpression listStartRe(QStringLiteral("^[ \\t]*(?:[-*+]|\\d+\\.)\\s"));
+    const bool isMultiBlock = (endBlock > startBlock);
+    if (!isMultiBlock && !listStartRe.match(cursor.block().text()).hasMatch() && !dedent) {
+        return false;
+    }
+
+    cursor.beginEditBlock();
+    for (int b = startBlock; b <= endBlock; ++b) {
+        const QTextBlock blk = doc->findBlockByNumber(b);
+        if (!blk.isValid()) {
+            continue;
+        }
+        QTextCursor bc(blk);
+        const QString line = blk.text();
+        if (!dedent) {
+            bc.movePosition(QTextCursor::StartOfBlock);
+            bc.insertText(QStringLiteral("  "));
+        } else if (line.startsWith(QLatin1Char('\t'))) {
+            bc.movePosition(QTextCursor::StartOfBlock);
+            bc.deleteChar();
+        } else if (line.startsWith(QStringLiteral("  "))) {
+            bc.movePosition(QTextCursor::StartOfBlock);
+            bc.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor, 2);
+            bc.removeSelectedText();
+        } else if (line.startsWith(QLatin1Char(' '))) {
+            bc.movePosition(QTextCursor::StartOfBlock);
+            bc.deleteChar();
+        }
+    }
+    cursor.endEditBlock();
+    return true;
+}
+
+bool NoteEditor::handleAutoPair(QKeyEvent* event)
+{
+    const QString text = event->text();
+    if (text.size() != 1 || (event->modifiers() & (Qt::ControlModifier | Qt::AltModifier))) {
+        return false;
+    }
+    const QChar ch = text.at(0);
+    static const QHash<QChar, QChar> kPairs{
+        {QLatin1Char('['), QLatin1Char(']')},
+        {QLatin1Char('('), QLatin1Char(')')},
+        {QLatin1Char('"'), QLatin1Char('"')},
+        {QLatin1Char('`'), QLatin1Char('`')},
+        {QLatin1Char('*'), QLatin1Char('*')},
+        {QLatin1Char('~'), QLatin1Char('~')},
+        {QLatin1Char('='), QLatin1Char('=')},
+    };
+    if (!kPairs.contains(ch)) {
+        return false;
+    }
+
+    QTextCursor cursor = textCursor();
+    if (cursor.hasSelection()) {
+        wrapSelection(QString(ch), QString(kPairs.value(ch)));
+        return true;
+    }
+
+    if (ch == QLatin1Char('[')) {
+        const QString docText = toPlainText();
+        const int pos = cursor.position();
+        if (pos > 0 && docText.at(pos - 1) == QLatin1Char('[')
+            && docText.mid(pos, 2) != QStringLiteral("]]")) {
+            cursor.insertText(QStringLiteral("[]]"));
+            cursor.setPosition(pos + 1);
+            setTextCursor(cursor);
+            return true;
+        }
+    }
+    return false;
 }
 
 void NoteEditor::inputMethodEvent(QInputMethodEvent* event)
@@ -334,6 +607,8 @@ NoteTab::NoteTab(const NoteDocument& doc, const QString& previewMarkdown, QWidge
     m_editor->setKeyHandler([this](QKeyEvent* event) { return handleEditorKey(event); });
     m_editor->setWikilinkHandler(
         [this](const QString& target, const QString& anchor) { activateWikilink(target, anchor); });
+    m_editor->setPasteImageHandler(
+        [this](const QImage& image) { return handlePasteImage(image); });
 
     m_preview = new QTextBrowser();
     m_preview->setObjectName(QStringLiteral("NotePreview"));
@@ -446,6 +721,43 @@ NoteTab::NoteTab(const NoteDocument& doc, const QString& previewMarkdown, QWidge
     });
     connect(m_editor, &QWidget::customContextMenuRequested, this, &NoteTab::showEditorMenu);
     connect(m_preview, &QTextBrowser::anchorClicked, this, &NoteTab::handleAnchor);
+
+    if (QScrollBar* esb = m_editor->verticalScrollBar()) {
+        connect(esb, &QScrollBar::valueChanged, this, [this](int val) {
+            if (m_mode != Mode::Split || m_syncingScroll) {
+                return;
+            }
+            QScrollBar* psb = m_preview ? m_preview->verticalScrollBar() : nullptr;
+            if (!psb || psb->maximum() <= 0) {
+                return;
+            }
+            QScrollBar* selfBar = m_editor->verticalScrollBar();
+            const qreal ratio = (selfBar && selfBar->maximum() > 0)
+                ? static_cast<qreal>(val) / static_cast<qreal>(selfBar->maximum())
+                : 0.0;
+            m_syncingScroll = true;
+            psb->setValue(qRound(ratio * psb->maximum()));
+            m_syncingScroll = false;
+        });
+    }
+    if (QScrollBar* psb = m_preview->verticalScrollBar()) {
+        connect(psb, &QScrollBar::valueChanged, this, [this](int val) {
+            if (m_mode != Mode::Split || m_syncingScroll) {
+                return;
+            }
+            QScrollBar* esb = m_editor ? m_editor->verticalScrollBar() : nullptr;
+            if (!esb || esb->maximum() <= 0) {
+                return;
+            }
+            QScrollBar* selfBar = m_preview->verticalScrollBar();
+            const qreal ratio = (selfBar && selfBar->maximum() > 0)
+                ? static_cast<qreal>(val) / static_cast<qreal>(selfBar->maximum())
+                : 0.0;
+            m_syncingScroll = true;
+            esb->setValue(qRound(ratio * esb->maximum()));
+            m_syncingScroll = false;
+        });
+    }
 
     auto* toggleShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_E), this);
     connect(toggleShortcut, &QShortcut::activated, this, &NoteTab::togglePreviewEditMode);
@@ -572,10 +884,26 @@ void NoteTab::buildFindBar()
 {
     m_findBar = new QWidget(this);
     m_findBar->setObjectName(QStringLiteral("FindBar"));
-    m_findBar->setFixedHeight(30);
-    auto* layout = new QHBoxLayout(m_findBar);
-    layout->setContentsMargins(14, 2, 10, 2);
-    layout->setSpacing(4);
+    auto* outerLayout = new QVBoxLayout(m_findBar);
+    outerLayout->setContentsMargins(14, 4, 10, 4);
+    outerLayout->setSpacing(4);
+
+    auto* findRow = new QHBoxLayout();
+    findRow->setContentsMargins(0, 0, 0, 0);
+    findRow->setSpacing(4);
+
+    auto makeButton = [this](const QString& text, const QString& tooltip) {
+        auto* button = new QToolButton(m_findBar);
+        button->setObjectName(QStringLiteral("FindButton"));
+        button->setText(text);
+        button->setToolTip(tooltip);
+        button->setFixedSize(22, 22);
+        button->setCursor(Qt::PointingHandCursor);
+        return button;
+    };
+
+    m_replaceToggle = makeButton(QStringLiteral("▸"), QStringLiteral("展开/收起替换（Ctrl+H）"));
+    m_replaceToggle->setCheckable(true);
 
     m_findEdit = new QLineEdit(m_findBar);
     m_findEdit->setObjectName(QStringLiteral("FindInput"));
@@ -587,29 +915,55 @@ void NoteTab::buildFindBar()
     m_findCount = new QLabel(m_findBar);
     m_findCount->setObjectName(QStringLiteral("FindCount"));
 
-    auto makeButton = [this](const QString& text, const QString& tooltip) {
-        auto* button = new QToolButton(m_findBar);
-        button->setObjectName(QStringLiteral("FindButton"));
-        button->setText(text);
-        button->setToolTip(tooltip);
-        button->setFixedSize(22, 22);
-        button->setCursor(Qt::PointingHandCursor);
-        return button;
-    };
     auto* prevButton = makeButton(QStringLiteral("↑"), QStringLiteral("上一处（Shift+Enter）"));
     auto* nextButton = makeButton(QStringLiteral("↓"), QStringLiteral("下一处（Enter）"));
     m_findCaseButton = makeButton(QStringLiteral("Aa"), QStringLiteral("区分大小写"));
     m_findCaseButton->setCheckable(true);
     auto* closeButton = makeButton(QStringLiteral("×"), QStringLiteral("关闭（Esc）"));
 
-    layout->addWidget(m_findEdit, 1);
-    layout->addWidget(m_findCount);
-    layout->addWidget(m_findCaseButton);
-    layout->addWidget(prevButton);
-    layout->addWidget(nextButton);
-    layout->addWidget(closeButton);
+    findRow->addWidget(m_replaceToggle);
+    findRow->addWidget(m_findEdit, 1);
+    findRow->addWidget(m_findCount);
+    findRow->addWidget(m_findCaseButton);
+    findRow->addWidget(prevButton);
+    findRow->addWidget(nextButton);
+    findRow->addWidget(closeButton);
+    outerLayout->addLayout(findRow);
+
+    m_replaceRow = new QWidget(m_findBar);
+    auto* replaceLayout = new QHBoxLayout(m_replaceRow);
+    replaceLayout->setContentsMargins(26, 0, 0, 0);
+    replaceLayout->setSpacing(4);
+    m_replaceEdit = new QLineEdit(m_replaceRow);
+    m_replaceEdit->setObjectName(QStringLiteral("FindInput"));
+    m_replaceEdit->setPlaceholderText(QStringLiteral("替换为…"));
+    m_replaceEdit->setFixedHeight(22);
+    m_replaceEdit->setClearButtonEnabled(true);
+    m_replaceEdit->installEventFilter(this);
+
+    auto* replaceOneBtn = new QToolButton(m_replaceRow);
+    replaceOneBtn->setObjectName(QStringLiteral("FindButton"));
+    replaceOneBtn->setText(QStringLiteral("替换"));
+    replaceOneBtn->setFixedHeight(22);
+    replaceOneBtn->setCursor(Qt::PointingHandCursor);
+
+    auto* replaceAllBtn = new QToolButton(m_replaceRow);
+    replaceAllBtn->setObjectName(QStringLiteral("FindButton"));
+    replaceAllBtn->setText(QStringLiteral("全部替换"));
+    replaceAllBtn->setFixedHeight(22);
+    replaceAllBtn->setCursor(Qt::PointingHandCursor);
+
+    replaceLayout->addWidget(m_replaceEdit, 1);
+    replaceLayout->addWidget(replaceOneBtn);
+    replaceLayout->addWidget(replaceAllBtn);
+    m_replaceRow->hide();
+    outerLayout->addWidget(m_replaceRow);
     m_findBar->hide();
 
+    connect(m_replaceToggle, &QToolButton::toggled, this, [this](bool open) {
+        m_replaceRow->setVisible(open);
+        m_replaceToggle->setText(open ? QStringLiteral("▾") : QStringLiteral("▸"));
+    });
     connect(m_findEdit, &QLineEdit::textChanged, this, [this]() {
         m_findIndex = -1;
         updateFindState();
@@ -617,8 +971,11 @@ void NoteTab::buildFindBar()
     connect(m_findEdit, &QLineEdit::returnPressed, this, [this]() {
         runFind((QApplication::keyboardModifiers() & Qt::ShiftModifier) != 0);
     });
+    connect(m_replaceEdit, &QLineEdit::returnPressed, this, &NoteTab::replaceCurrentMatch);
     connect(prevButton, &QToolButton::clicked, this, [this]() { runFind(true); });
     connect(nextButton, &QToolButton::clicked, this, [this]() { runFind(false); });
+    connect(replaceOneBtn, &QToolButton::clicked, this, &NoteTab::replaceCurrentMatch);
+    connect(replaceAllBtn, &QToolButton::clicked, this, &NoteTab::replaceAllMatches);
     connect(m_findCaseButton, &QToolButton::toggled, this, [this](bool) { updateFindState(); });
     connect(closeButton, &QToolButton::clicked, this, [this]() {
         m_findBar->hide();
@@ -713,16 +1070,67 @@ QVector<OutlineEntry> NoteTab::outline() const
 {
     QVector<OutlineEntry> entries;
     const QStringList lines = m_editor->toPlainText().split(QLatin1Char('\n'));
-    for (int index = 0; index < lines.size(); ++index) {
-        const QString& line = lines.at(index);
-        int hashes = 0;
-        while (hashes < line.size() && hashes < 3 && line.at(hashes) == QLatin1Char('#')) {
-            ++hashes;
+    int index = 0;
+
+    // Skip leading YAML frontmatter block
+    if (!lines.isEmpty() && lines.first().trimmed() == QLatin1String("---")) {
+        for (int i = 1; i < lines.size() && i < 64; ++i) {
+            const QString t = lines.at(i).trimmed();
+            if (t == QLatin1String("---") || t == QLatin1String("...")) {
+                index = i + 1;
+                break;
+            }
         }
-        if (hashes == 0 || line.size() <= hashes || line.at(hashes) != QLatin1Char(' ')) {
+    }
+
+    bool inFence = false;
+    QChar fenceChar;
+    int fenceLen = 0;
+    for (; index < lines.size(); ++index) {
+        const QString& line = lines.at(index);
+        const QString trimmed = line.trimmed();
+        if (!inFence) {
+            if (trimmed.startsWith(QStringLiteral("```")) || trimmed.startsWith(QStringLiteral("~~~"))) {
+                const QChar ch = trimmed.at(0);
+                int count = 0;
+                while (count < trimmed.size() && trimmed.at(count) == ch) {
+                    ++count;
+                }
+                if (count >= 3) {
+                    inFence = true;
+                    fenceChar = ch;
+                    fenceLen = count;
+                    continue;
+                }
+            }
+        } else {
+            if (trimmed.size() >= fenceLen && trimmed.at(0) == fenceChar) {
+                int count = 0;
+                while (count < trimmed.size() && trimmed.at(count) == fenceChar) {
+                    ++count;
+                }
+                if (count == trimmed.size()) {
+                    inFence = false;
+                    fenceChar = QChar();
+                    fenceLen = 0;
+                }
+            }
             continue;
         }
-        const QString text = line.mid(hashes + 1).trimmed();
+
+        int hashes = 0;
+        while (hashes < line.size() && hashes < 6 && line.at(hashes) == QLatin1Char('#')) {
+            ++hashes;
+        }
+        if (hashes == 0 || line.size() <= hashes || !line.at(hashes).isSpace()) {
+            continue;
+        }
+        QString text = line.mid(hashes + 1).trimmed();
+        while (text.endsWith(QLatin1Char('#')) && text.size() > 1
+               && text.at(text.size() - 2).isSpace()) {
+            text.chop(1);
+            text = text.trimmed();
+        }
         if (text.isEmpty()) {
             continue;
         }
@@ -747,6 +1155,11 @@ void NoteTab::emitStatus()
 
 void NoteTab::goToLine(int lineNumber, const QString& highlightTerm)
 {
+    const QString term = highlightTerm.trimmed();
+    if (m_mode == Mode::Preview && term.isEmpty() && lineNumber >= 0 && m_preview) {
+        m_preview->scrollToAnchor(QStringLiteral("heading-line-%1").arg(lineNumber));
+        return;
+    }
     if (m_mode == Mode::Preview) {
         m_mode = Mode::Edit;
         applyMode();
@@ -763,8 +1176,10 @@ void NoteTab::goToLine(int lineNumber, const QString& highlightTerm)
     m_editor->setTextCursor(cursor);
     m_editor->centerCursor();
     m_editor->setFocus();
+    if (m_mode == Mode::Split && m_preview) {
+        m_preview->scrollToAnchor(QStringLiteral("heading-line-%1").arg(lineNumber));
+    }
 
-    const QString term = highlightTerm.trimmed();
     if (term.isEmpty()) {
         return;
     }
@@ -894,6 +1309,66 @@ void NoteTab::togglePreviewEditMode()
     }
 }
 
+void NoteTab::toggleSplitMode()
+{
+    m_mode = (m_mode == Mode::Split) ? Mode::Edit : Mode::Split;
+    applyMode();
+    if (m_editor) {
+        m_editor->setFocus();
+    }
+}
+
+bool NoteTab::handlePasteImage(const QImage& image)
+{
+    if (image.isNull() || m_vaultRoot.trimmed().isEmpty() || !m_editor) {
+        return false;
+    }
+
+    QString attachSetting = QStringLiteral("./assets");
+    QFile appJson(QDir(m_vaultRoot).filePath(QStringLiteral(".obsidian/app.json")));
+    if (appJson.open(QIODevice::ReadOnly)) {
+        const QJsonDocument doc = QJsonDocument::fromJson(appJson.readAll());
+        if (doc.isObject()) {
+            const QString val = doc.object().value(QStringLiteral("attachmentFolderPath")).toString().trimmed();
+            if (!val.isEmpty()) {
+                attachSetting = val;
+            }
+        }
+    }
+    attachSetting.replace(QLatin1Char('\\'), QLatin1Char('/'));
+
+    const QDir vaultDir(m_vaultRoot);
+    const QString noteAbs = m_relPath.isEmpty() ? QString() : vaultDir.filePath(m_relPath);
+    const QDir noteDir = noteAbs.isEmpty() ? vaultDir : QFileInfo(noteAbs).dir();
+    QDir targetDir;
+    if (attachSetting == QLatin1String(".") || attachSetting == QLatin1String("./")) {
+        targetDir = noteDir;
+    } else if (attachSetting.startsWith(QStringLiteral("./"))) {
+        targetDir = QDir(noteDir.filePath(attachSetting.mid(2)));
+    } else {
+        targetDir = QDir(vaultDir.filePath(attachSetting));
+    }
+
+    if (!QDir().mkpath(targetDir.absolutePath())) {
+        return false;
+    }
+
+    const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMddHHmmss"));
+    QString fileName = QStringLiteral("Pasted image %1.png").arg(stamp);
+    int suffix = 1;
+    while (QFileInfo::exists(targetDir.filePath(fileName))) {
+        fileName = QStringLiteral("Pasted image %1-%2.png").arg(stamp).arg(suffix++);
+    }
+
+    const QString fullPath = targetDir.filePath(fileName);
+    if (!image.save(fullPath, "PNG")) {
+        return false;
+    }
+
+    m_editor->textCursor().insertText(QStringLiteral("![[%1]]").arg(fileName));
+    return true;
+}
+
 void NoteTab::updateEditorMargins()
 {
     if (!m_editor) {
@@ -925,19 +1400,24 @@ void NoteTab::enterEditNearPreviewPos(const QPoint& pos)
         ratio = static_cast<qreal>(sb->value()) / static_cast<qreal>(sb->maximum());
     }
 
+    const int totalBlocks = qMax(1, m_editor->document()->blockCount());
+    const int approxLine = qBound(0, qRound(ratio * (totalBlocks - 1)), totalBlocks - 1);
     int targetLine = -1;
     if (needle.size() >= 3) {
         const QStringList lines = m_editor->toPlainText().split(QLatin1Char('\n'));
+        int bestDist = totalBlocks + 1;
         for (int i = 0; i < lines.size(); ++i) {
             if (lines.at(i).contains(needle, Qt::CaseInsensitive)) {
-                targetLine = i;
-                break;
+                const int dist = qAbs(i - approxLine);
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    targetLine = i;
+                }
             }
         }
     }
     if (targetLine < 0) {
-        const int totalBlocks = qMax(1, m_editor->document()->blockCount());
-        targetLine = qBound(0, qRound(ratio * (totalBlocks - 1)), totalBlocks - 1);
+        targetLine = approxLine;
     }
 
     m_mode = Mode::Edit;
@@ -977,10 +1457,23 @@ void NoteTab::refreshPreview()
     const QString current = m_editor->toPlainText();
     // Once the controller echoes a live preview for exactly this snapshot we
     // render it, so [[links]] stay clickable while typing in split view.
-    const QString rawMarkdown =
-        (!m_previewSource.isEmpty() && current == m_liveSnapshot) ? m_previewSource : current;
+    const bool usingPreviewSource = (!m_previewSource.isEmpty() && current == m_liveSnapshot);
+    QString rawMarkdown = usingPreviewSource ? m_previewSource : current;
+    if (usingPreviewSource
+        && !rawMarkdown.trimmed().startsWith(QStringLiteral("---"))) {
+        const QString fmHeader = extractFrontmatterHeader(current);
+        if (!fmHeader.isEmpty()) {
+            rawMarkdown.prepend(fmHeader);
+        }
+    }
+    const int avail = (m_preview && m_preview->viewport()) ? m_preview->viewport()->width() : 760;
+    const int hPad = (m_mode == Mode::Split)
+        ? qMax(24, (avail - 680) / 2)
+        : qMax(42, (avail - 740) / 2);
+    const int maxImgW = qBound(260, avail - hPad * 2 - 28, 720);
     const int scrollVal = m_preview->verticalScrollBar() ? m_preview->verticalScrollBar()->value() : 0;
-    m_preview->setHtml(renderMarkdownToHtml(rawMarkdown, m_title, m_colors));
+    m_preview->setHtml(renderMarkdownToHtml(rawMarkdown, m_title, m_colors,
+                                            m_vaultRoot, m_relPath, maxImgW));
     updatePreviewMargins();
     styleDanglingLinks();
     if (m_preview->verticalScrollBar()) {
@@ -1017,6 +1510,18 @@ void NoteTab::styleDanglingLinks()
 void NoteTab::handleAnchor(const QUrl& url)
 {
     const QString scheme = url.scheme().toLower();
+    if (scheme == QLatin1String("task")) {
+        QString numStr = url.path();
+        if (numStr.startsWith(QLatin1Char('/'))) {
+            numStr.remove(0, 1);
+        }
+        bool ok = false;
+        const int lineNo = numStr.toInt(&ok);
+        if (ok && lineNo >= 0) {
+            toggleTaskAtLine(lineNo);
+        }
+        return;
+    }
     if (scheme == QLatin1String("http")
         || scheme == QLatin1String("https")
         || scheme == QLatin1String("file")) {
@@ -1144,6 +1649,112 @@ void NoteTab::showPageFind()
     m_findEdit->setFocus();
     m_findEdit->selectAll();
     updateFindState();
+}
+
+void NoteTab::showPageReplace()
+{
+    showPageFind();
+    if (m_replaceToggle) {
+        m_replaceToggle->setChecked(true);
+    }
+    if (m_replaceRow) {
+        m_replaceRow->show();
+    }
+    if (m_replaceEdit && !m_findEdit->text().isEmpty()) {
+        m_replaceEdit->setFocus();
+        m_replaceEdit->selectAll();
+    }
+}
+
+void NoteTab::replaceCurrentMatch()
+{
+    if (!m_findEdit || !m_replaceEdit || !m_editor) {
+        return;
+    }
+    const QString needle = m_findEdit->text();
+    if (needle.isEmpty()) {
+        return;
+    }
+    const Qt::CaseSensitivity sensitivity =
+        (m_findCaseButton && m_findCaseButton->isChecked())
+            ? Qt::CaseSensitive
+            : Qt::CaseInsensitive;
+    const QString replacement = m_replaceEdit->text();
+    QTextCursor cursor = m_editor->textCursor();
+    if (cursor.hasSelection()
+        && cursor.selectedText().compare(needle, sensitivity) == 0) {
+        cursor.insertText(replacement);
+        m_editor->setTextCursor(cursor);
+    }
+    updateFindState();
+    runFind(false);
+}
+
+void NoteTab::replaceAllMatches()
+{
+    if (!m_findEdit || !m_replaceEdit || !m_editor) {
+        return;
+    }
+    const QString needle = m_findEdit->text();
+    if (needle.isEmpty()) {
+        return;
+    }
+    const Qt::CaseSensitivity sensitivity =
+        (m_findCaseButton && m_findCaseButton->isChecked())
+            ? Qt::CaseSensitive
+            : Qt::CaseInsensitive;
+    const QString replacement = m_replaceEdit->text();
+    const QString source = m_editor->toPlainText();
+    QString updated;
+    updated.reserve(source.size());
+    int pos = 0;
+    int count = 0;
+    while (true) {
+        const int hit = source.indexOf(needle, pos, sensitivity);
+        if (hit < 0) {
+            updated.append(source.mid(pos));
+            break;
+        }
+        updated.append(source.mid(pos, hit - pos));
+        updated.append(replacement);
+        pos = hit + needle.size();
+        ++count;
+    }
+    if (count > 0) {
+        QTextCursor cursor = m_editor->textCursor();
+        cursor.beginEditBlock();
+        cursor.select(QTextCursor::Document);
+        cursor.insertText(updated);
+        cursor.endEditBlock();
+    }
+    updateFindState();
+    if (m_findCount && count > 0) {
+        m_findCount->setText(QStringLiteral("已替换 %1 处").arg(count));
+    }
+}
+
+void NoteTab::toggleTaskAtLine(int lineNumber)
+{
+    if (!m_editor) {
+        return;
+    }
+    const QTextBlock block = m_editor->document()->findBlockByNumber(lineNumber);
+    if (!block.isValid()) {
+        return;
+    }
+    static const QRegularExpression taskRe(
+        QStringLiteral("^(\\s*(?:[-*+]|\\d+\\.)\\s+\\[)([ xX])(\\])"));
+    const QRegularExpressionMatch m = taskRe.match(block.text());
+    if (!m.hasMatch()) {
+        return;
+    }
+    const QString nextMark = (m.captured(2) == QLatin1String(" "))
+        ? QStringLiteral("x")
+        : QStringLiteral(" ");
+    QTextCursor cursor(block);
+    cursor.setPosition(block.position() + m.capturedStart(2));
+    cursor.setPosition(block.position() + m.capturedEnd(2), QTextCursor::KeepAnchor);
+    cursor.insertText(nextMark);
 }
 
 void NoteTab::updateFindState()
@@ -1295,6 +1906,10 @@ bool NoteTab::handleEditorKey(QKeyEvent* event)
     }
     if (event->modifiers() == Qt::ControlModifier && event->key() == Qt::Key_F) {
         showPageFind();
+        return true;
+    }
+    if (event->modifiers() == Qt::ControlModifier && event->key() == Qt::Key_H) {
+        showPageReplace();
         return true;
     }
     return false;
@@ -1479,10 +2094,17 @@ void NoteTab::acceptCompletion()
         return;
     }
 
+    const QString text = m_editor->toPlainText();
+    const bool alreadyClosed = (text.mid(m_completionAnchorEnd, 2) == QStringLiteral("]]"));
     QTextCursor cursor(m_editor->document());
     cursor.setPosition(m_completionAnchorStart);
     cursor.setPosition(m_completionAnchorEnd, QTextCursor::KeepAnchor);
-    cursor.insertText(m_completionReplace.at(row) + QStringLiteral("]]"));
+    if (alreadyClosed) {
+        cursor.insertText(m_completionReplace.at(row));
+        cursor.setPosition(cursor.position() + 2);
+    } else {
+        cursor.insertText(m_completionReplace.at(row) + QStringLiteral("]]"));
+    }
     m_editor->setTextCursor(cursor);
     closeCompletion();
 }
@@ -1583,7 +2205,7 @@ void NoteTab::applyMode()
     m_modeButton->setText(m_mode == Mode::Edit ? QStringLiteral("阅读")
                                                : QStringLiteral("实时编辑"));
     m_modeButton->setToolTip(m_mode == Mode::Edit ? QStringLiteral("切换到沉浸阅读视图（Ctrl+E）")
-                                                  : QStringLiteral("切换到实时预览编辑（Ctrl+E，也可直接点击正文编辑）"));
+                                                  : QStringLiteral("切换到实时预览编辑（Ctrl+E，或双击正文编辑）"));
     updatePreviewMargins();
     updateEditorMargins();
 }
@@ -1597,7 +2219,7 @@ void NoteTab::resizeEvent(QResizeEvent* event)
 
 bool NoteTab::eventFilter(QObject* watched, QEvent* event)
 {
-    if (watched == m_findEdit && event->type() == QEvent::KeyPress) {
+    if ((watched == m_findEdit || watched == m_replaceEdit) && event->type() == QEvent::KeyPress) {
         auto* keyEvent = static_cast<QKeyEvent*>(event);
         if (keyEvent->key() == Qt::Key_Escape) {
             m_findBar->hide();
@@ -1609,29 +2231,12 @@ bool NoteTab::eventFilter(QObject* watched, QEvent* event)
         closeCompletion();
     }
     if (m_preview != nullptr && watched == m_preview->viewport()) {
-        if (event->type() == QEvent::MouseButtonPress) {
-            auto* mouseEvent = static_cast<QMouseEvent*>(event);
-            if (mouseEvent->button() == Qt::LeftButton) {
-                m_previewPressPos = mouseEvent->pos();
-            }
-        } else if (event->type() == QEvent::MouseButtonRelease) {
-            auto* mouseEvent = static_cast<QMouseEvent*>(event);
-            if (mouseEvent->button() == Qt::LeftButton
-                && m_mode == Mode::Preview
-                && m_preview->anchorAt(mouseEvent->pos()).isEmpty()
-                && !m_preview->textCursor().hasSelection()
-                && (mouseEvent->pos() - m_previewPressPos).manhattanLength() < 6) {
-                enterEditNearPreviewPos(mouseEvent->pos());
-                return true;
-            }
-        } else if (event->type() == QEvent::MouseButtonDblClick) {
+        if (event->type() == QEvent::MouseButtonDblClick) {
             auto* mouseEvent = static_cast<QMouseEvent*>(event);
             if (mouseEvent->button() == Qt::LeftButton
                 && m_preview->anchorAt(mouseEvent->pos()).isEmpty()
                 && m_mode == Mode::Preview) {
-                m_mode = Mode::Edit;
-                applyMode();
-                m_editor->setFocus();
+                enterEditNearPreviewPos(mouseEvent->pos());
                 return true;
             }
         } else if (event->type() == QEvent::MouseMove) {

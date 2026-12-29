@@ -8,10 +8,14 @@ namespace miniobsidian {
 
 // Compiles Obsidian-flavored Markdown into clean Qt 6 RichText HTML styled
 // after the local Obsidian Typewriter theme (headings, inline code pills,
-// nested lists, callouts, blockquotes, GFM tables, YAML properties, external ↗).
+// nested lists, callouts, blockquotes, GFM tables, YAML properties, external ↗,
+// and ![[image|width]] / ![[attachment]] vault asset resolution).
 QString renderMarkdownToHtml(const QString& markdown,
                              const QString& noteTitle,
-                             const ThemeColors& colors);
+                             const ThemeColors& colors,
+                             const QString& vaultRoot = {},
+                             const QString& noteRelPath = {},
+                             int maxImageWidth = 680);
 
 // Extracts and registers embedded @font-face TrueType fonts (such as
 // "iA Writer Quattro S") from the vault's active Obsidian theme CSS.

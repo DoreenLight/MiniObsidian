@@ -42,7 +42,16 @@ struct ThemeColors {
 
     QColor titleColor() const
     {
-        return dark ? QColor(0xe0, 0xd5, 0xc1) : QColor(0x1d, 0x1d, 0x1d);
+        if (id == QLatin1String("typewriter-dark")) {
+            return QColor(0xe0, 0xd5, 0xc1);
+        }
+        if (id == QLatin1String("typewriter-light")) {
+            return QColor(0x1d, 0x1d, 0x1d);
+        }
+        if (!text.isValid()) {
+            return dark ? QColor(0xe6, 0xe6, 0xe6) : QColor(0x1d, 0x1d, 0x1d);
+        }
+        return dark ? text.lighter(114) : text.darker(118);
     }
 
     static ThemeColors darkTheme()

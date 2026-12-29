@@ -982,6 +982,7 @@ void AppController::refreshVaultViews()
     m_window->setNoteTree(notes, folderCounts);
     m_window->setTagStats(tags);
     m_window->setGraphData(graph);
+    m_window->setTemplates(m_repo->listTemplates());
 }
 
 void AppController::refreshActiveBacklinks(const QString& relPath)

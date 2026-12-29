@@ -1,0 +1,67 @@
+#pragma once
+
+#include "contracts/INoteRepository.h"
+
+namespace miniobsidian {
+
+// Owned by 焦怡煖 (Data/Test module).
+// M0 stub: implement full SQLite + FTS5 trigram + filesystem CRUD in M1.
+class SqliteNoteRepository final : public INoteRepository {
+public:
+    SqliteNoteRepository() = default;
+    ~SqliteNoteRepository() override;
+
+    bool openVault(const QString& vaultRootPath, QString* errorMsg = nullptr) override;
+    void closeVault() override;
+    bool isOpen() const override;
+    QString vaultRootPath() const override;
+
+    QVector<VaultFileEntry> scanDiskChanges() const override;
+    bool upsertNoteIndex(const NoteDocument& doc,
+                         const ParsedNote& parsed,
+                         QString* errorMsg = nullptr) override;
+    bool removeNoteIndex(const QString& relPath, QString* errorMsg = nullptr) override;
+
+    QVector<NoteMeta> listAllNotes() const override;
+    QHash<QString, int> folderNoteCounts() const override;
+    std::optional<NoteDocument> readNote(const QString& relPath,
+                                         QString* errorMsg = nullptr) const override;
+    bool saveNote(const QString& relPath,
+                  const QString& content,
+                  const ParsedNote& parsed,
+                  QString* errorMsg = nullptr) override;
+    bool createNote(const QString& relPath,
+                    const QString& initialContent,
+                    const ParsedNote& parsed,
+                    QString* errorMsg = nullptr) override;
+    bool renameNote(const QString& oldRelPath,
+                    const QString& newRelPath,
+                    const ParsedNote& parsed,
+                    QString* errorMsg = nullptr) override;
+    bool deleteNote(const QString& relPath, QString* errorMsg = nullptr) override;
+    qint64 getDiskMtimeMs(const QString& relPath) const override;
+
+    QString resolveLinkTarget(const QString& targetTitle,
+                              const QString& fromRelPath = {}) const override;
+    QVector<NoteLink> getOutgoingLinks(const QString& relPath) const override;
+    QVector<NoteLink> getBacklinks(const QString& relPath) const override;
+    QVector<NoteLink> getAllLinks() const override;
+
+    QVector<TagStat> listTagStats() const override;
+    QVector<NoteMeta> getNotesByTag(const QString& tagName) const override;
+    int renameTagAcrossVault(const QString& oldTag,
+                             const QString& newTag,
+                             QString* errorMsg = nullptr) override;
+
+    QStringList listTemplates() const override;
+    std::optional<QString> readTemplate(const QString& templateRelPath) const override;
+
+    QVector<SearchHit> searchNotes(const QString& query,
+                                   const QString& tagFilter = {}) const override;
+
+private:
+    QString m_vaultRootPath;
+    bool m_open = false;
+};
+
+} // namespace miniobsidian

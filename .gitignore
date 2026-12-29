@@ -1,0 +1,30 @@
+# Build outputs
+build/
+cmake-build-*/
+out/
+
+# IDE & user-specific files
+*.pro.user*
+CMakeLists.txt.user*
+.qtcreator/
+.idea/
+.vscode/
+.vs/
+*.suo
+*.user
+
+# Local vault cache & SQLite test databases
+.miniobsidian/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+
+# Secrets / local AI config (NEVER commit real API keys)
+.env
+config.local.json
+secrets.json
+
+# OS artifacts
+.DS_Store
+Thumbs.db

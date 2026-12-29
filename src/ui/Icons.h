@@ -24,7 +24,11 @@ enum class UiIcon {
     Sun,
     Moon,
     More,
-    Collapse
+    Collapse,
+    Settings,
+    Undo,
+    Send,
+    Stop
 };
 
 QIcon makeIcon(UiIcon icon, const QColor& color = QColor(0x9a, 0x9a, 0x9f));

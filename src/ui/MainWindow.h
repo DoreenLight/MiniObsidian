@@ -54,6 +54,11 @@ public slots:
     void setVaultPath(const QString& vaultRootPath);
     void setNoteTree(const QVector<NoteMeta>& notes, const QHash<QString, int>& folderCounts);
     void openNoteTab(const NoteDocument& doc, const QString& previewMarkdown);
+    QStringList openNoteRelPaths() const;
+    QString activeNoteRelPath() const { return m_activeRelPath; }
+    void toggleSplitModeForCurrentNote();
+    void restoreWindowLayout();
+    void saveWindowLayout() const;
     void setBacklinks(const QString& relPath,
                       const QVector<NoteLink>& outgoing,
                       const QVector<NoteLink>& incoming);
@@ -73,6 +78,7 @@ public slots:
     void setAiConversationList(const QVector<QPair<QString, QString>>& sessions,
                                const QString& activeSessionId);
     void loadAiConversationMessages(const QVector<miniobsidian::AiMessage>& messages);
+    void prepareAiResend(const QString& prompt);
     void setAiUndoDepth(int count);
     void showAiActionDiff(const miniobsidian::AiFileAction& action,
                           const QString& existingContent);
@@ -125,9 +131,11 @@ signals:
     void linkUnlinkedMentionRequested(const miniobsidian::UnlinkedMention& mention,
                                       const QString& targetTitle);
     void noteHeadingsRequested(const QString& targetTitle);
+    void aboutToClose();
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
+    void closeEvent(QCloseEvent* event) override;
 
 private:
     void setupUi();
@@ -165,6 +173,13 @@ private:
     void refreshRibbonIcons();
 
     void openQuickSwitcher();
+    void openCommandPalette();
+    void moveCurrentNote();
+    void closeCurrentTab();
+    void reopenClosedTab();
+    void nextTab();
+    void prevTab();
+    void focusGlobalSearch();
     void navigateHistory(int delta);
     void recordHistory(const QString& relPath);
     void createNoteInFolderShortcut();
@@ -192,6 +207,7 @@ private:
                                  const QString& existingContent);
     void addAiActionCard(const miniobsidian::AiFileAction& action);
     void clearAiMessages();
+    void flushAiStreamRender();
     void rebuildAiContextPills();
     void addAiMentionNote(const QString& relPath);
     void maybeShowAiInputPopup();
@@ -270,12 +286,14 @@ private:
     QStringList m_aiPopupValues;
     bool m_aiPopupSlashMode = false;
     int m_aiUndoDepth = 0;
+    QTimer* m_aiRenderTimer = nullptr;
     QTimer* m_searchDebounce = nullptr;
     QToolButton* m_themeButton = nullptr;
     QVector<QPair<QToolButton*, int>> m_iconButtons;
     QVector<QToolButton*> m_panelButtons;
     QVector<NoteMeta> m_allNotes;
     QHash<QString, int> m_folderCounts;
+    bool m_fileTreeInitialized = false;
     QVector<SearchHit> m_lastHits;
     QVector<TagStat> m_lastTags;
     QVector<NoteLink> m_lastIncoming;
@@ -297,6 +315,7 @@ private:
     bool m_graphLoading = false;
     int m_tabSwitchGuard = 0;
     QSet<QString> m_knownNotes;
+    QStringList m_closedTabs;
     QStringList m_history;
     int m_historyIndex = -1;
     int m_outgoingCount = 0;

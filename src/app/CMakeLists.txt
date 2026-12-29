@@ -17,6 +17,7 @@ target_include_directories(miniobsidian_app_lib PUBLIC
 
 target_link_libraries(miniobsidian_app_lib PUBLIC
     miniobsidian_contracts
+    miniobsidian_data
     miniobsidian_ui
     Qt6::Core
     Qt6::Gui

@@ -2,6 +2,7 @@
 #include "app/AppController.h"
 #include "app/HttpApiAiBackend.h"
 #include "app/LocalCliAiBackend.h"
+#include "data/SqliteNoteRepository.h"
 #include "ui/MainWindow.h"
 
 #include <QCoreApplication>
@@ -16,6 +17,7 @@
 #include <QPointer>
 #include <QRegularExpression>
 #include <QSet>
+#include <QSettings>
 #include <QSizeF>
 #include <QStandardPaths>
 #include <QUuid>
@@ -254,6 +256,11 @@ void AppController::connectWindowSignals()
             this, &AppController::onLinkUnlinkedMentionRequested);
     connect(m_window, &MainWindow::noteHeadingsRequested,
             this, &AppController::onNoteHeadingsRequested);
+    connect(m_window, &MainWindow::aboutToClose,
+            this, [this]() {
+                flushPendingSaves();
+                saveWorkspaceState();
+            });
 }
 
 void AppController::connectAiBackendSignals(IAiBackend* backend)
@@ -440,6 +447,15 @@ QString AppController::sanitizeRelativeNotePath(const QString& rawPathOrTitle,
         return {};
     }
 
+    bool explicitRoot = false;
+    while (path.startsWith(QStringLiteral("./"))) {
+        explicitRoot = true;
+        path.remove(0, 2);
+    }
+    if (path.isEmpty()) {
+        return {};
+    }
+
     // Reject absolute paths, drive letters (e.g. C:/...), or UNC paths.
     if (path.startsWith(QLatin1Char('/')) || QDir::isAbsolutePath(path)) {
         return {};
@@ -456,7 +472,7 @@ QString AppController::sanitizeRelativeNotePath(const QString& rawPathOrTitle,
     while (folder.endsWith(QLatin1Char('/'))) {
         folder.chop(1);
     }
-    if (!folder.isEmpty() && !path.contains(QLatin1Char('/'))) {
+    if (!explicitRoot && !folder.isEmpty() && !path.contains(QLatin1Char('/'))) {
         path = folder + QLatin1Char('/') + path;
     }
 
@@ -526,6 +542,64 @@ void AppController::onOpenVaultRequested(const QString& vaultRootPath)
 
     syncVaultFromDisk(false);
     refreshVaultViews(true, true);
+    saveWorkspaceState();
+}
+
+void AppController::saveWorkspaceState() const
+{
+    if (QStandardPaths::isTestModeEnabled()
+        || qEnvironmentVariableIsSet("MINIOBSIDIAN_DISABLE_SESSION_STORE")
+        || QCoreApplication::applicationName().startsWith(QLatin1String("test_"))) {
+        return;
+    }
+    QSettings settings(QStringLiteral("MiniObsidianTeam"), QStringLiteral("MiniObsidian"));
+    settings.beginGroup(QStringLiteral("Workspace"));
+    const QString vaultPath = (m_repo && m_repo->isOpen()) ? m_repo->vaultRootPath() : QString();
+    settings.setValue(QStringLiteral("lastVaultPath"), vaultPath);
+    if (m_window) {
+        settings.setValue(QStringLiteral("openTabs"), m_window->openNoteRelPaths());
+        settings.setValue(QStringLiteral("activeTab"), m_window->activeNoteRelPath());
+    }
+    settings.endGroup();
+    settings.sync();
+}
+
+void AppController::restoreLastWorkspace()
+{
+    if (QStandardPaths::isTestModeEnabled()
+        || qEnvironmentVariableIsSet("MINIOBSIDIAN_DISABLE_SESSION_STORE")
+        || QCoreApplication::applicationName().startsWith(QLatin1String("test_"))) {
+        return;
+    }
+    QSettings settings(QStringLiteral("MiniObsidianTeam"), QStringLiteral("MiniObsidian"));
+    settings.beginGroup(QStringLiteral("Workspace"));
+    const QString lastVault = settings.value(QStringLiteral("lastVaultPath")).toString().trimmed();
+    const QStringList openTabs = settings.value(QStringLiteral("openTabs")).toStringList();
+    const QString activeTab = settings.value(QStringLiteral("activeTab")).toString().trimmed();
+    settings.endGroup();
+
+    if (lastVault.isEmpty() || !QFileInfo(lastVault).isDir()) {
+        return;
+    }
+    onOpenVaultRequested(lastVault);
+    if (!m_repo || !m_repo->isOpen()) {
+        return;
+    }
+
+    int restored = 0;
+    for (const QString& relPath : openTabs) {
+        if (restored >= 12) {
+            break;
+        }
+        const QString trimmed = relPath.trimmed();
+        if (!trimmed.isEmpty() && m_repo->readNote(trimmed).has_value()) {
+            openAndRenderNote(trimmed);
+            ++restored;
+        }
+    }
+    if (!activeTab.isEmpty() && m_repo->readNote(activeTab).has_value()) {
+        openAndRenderNote(activeTab);
+    }
 }
 
 QStringList AppController::syncVaultFromDisk(bool checkExternalBanner)
@@ -538,6 +612,19 @@ QStringList AppController::syncVaultFromDisk(bool checkExternalBanner)
     QStringList changedPaths;
     bool activeNeedsReload = false;
     bool anyIndexChanged = false;
+
+    auto* sqliteRepo = (changes.size() > 5)
+        ? dynamic_cast<SqliteNoteRepository*>(m_repo.get())
+        : nullptr;
+    if (sqliteRepo) {
+        QString bulkErr;
+        if (!sqliteRepo->beginBulkIndex(&bulkErr)) {
+            if (!bulkErr.isEmpty()) {
+                emit errorOccurred(bulkErr);
+            }
+            sqliteRepo = nullptr;
+        }
+    }
 
     for (const VaultFileEntry& entry : changes) {
         if (entry.relPath.isEmpty()) {
@@ -594,6 +681,13 @@ QStringList AppController::syncVaultFromDisk(bool checkExternalBanner)
 
         if (externallyModified && isActive && !isNoteDirty(entry.relPath)) {
             activeNeedsReload = true;
+        }
+    }
+
+    if (sqliteRepo) {
+        QString bulkErr;
+        if (!sqliteRepo->endBulkIndex(&bulkErr) && !bulkErr.isEmpty()) {
+            emit errorOccurred(bulkErr);
         }
     }
 
@@ -789,11 +883,12 @@ void AppController::onRenameNoteRequested(const QString& oldRelPath, const QStri
         }
     }
 
+    const QString prevActive = m_activeRelPath;
     refreshVaultViews(true, false);
-    if (m_activeRelPath == oldRelPath) {
+    if (prevActive == oldRelPath) {
         openAndRenderNote(newRelPath);
-    } else if (!m_activeRelPath.isEmpty()) {
-        openAndRenderNote(m_activeRelPath);
+    } else if (!prevActive.isEmpty()) {
+        openAndRenderNote(prevActive);
     }
 }
 
@@ -1303,6 +1398,7 @@ void AppController::onAiRegenerateRequested()
     }
     if (m_window) {
         m_window->loadAiConversationMessages(conv.messages);
+        m_window->prepareAiResend(m_lastAiPrompt);
     }
     onAiSendWithContextRequested(m_lastAiPrompt, m_lastAiIncludeLinked, m_lastAiExtraPaths);
 }

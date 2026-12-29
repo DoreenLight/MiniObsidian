@@ -47,6 +47,8 @@ public:
     void flushPendingSaves();
     QStringList syncVaultFromDisk(bool checkExternalBanner = true);
     bool undoLastAiAction();
+    void restoreLastWorkspace();
+    void saveWorkspaceState() const;
 
     QString activeRelPath() const;
     bool isNoteDirty(const QString& relPath) const;

@@ -7,6 +7,7 @@
 #include "data/SqliteNoteRepository.h"
 #include "ui/MainWindow.h"
 #include "ui/MarkdownRenderer.h"
+#include "ui/NoteTab.h"
 #include "ui/ThemeManager.h"
 
 #include <QCoreApplication>
@@ -15,7 +16,10 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
+#include <QImage>
+#include <QPlainTextEdit>
 #include <QSettings>
+#include <QTextBrowser>
 #include <QSignalSpy>
 #include <QSqlDatabase>
 #include <QSqlError>
@@ -1456,6 +1460,170 @@ private slots:
         emit window.aiSendRequested(QStringLiteral("新对话首轮"), false);
         QCOMPARE(rawCap->captured.size(), 3);
         QCOMPARE(rawCap->captured.at(2).history.size(), 0);
+    }
+
+    void testEmbedImageRenderingAndClaudianActionMaskRegenerate()
+    {
+        // 1. MarkdownRenderer resolves ![[img.png|300]], clamps oversized images, and handles missing files
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString vault = dir.filePath(QStringLiteral("vault"));
+        QVERIFY(QDir().mkpath(vault + QStringLiteral("/assets")));
+        QVERIFY(QDir().mkpath(vault + QStringLiteral("/notes")));
+
+        QImage img(1200, 400, QImage::Format_RGB32);
+        img.fill(Qt::darkCyan);
+        QVERIFY(img.save(vault + QStringLiteral("/assets/diagram.png")));
+
+        const QString md = QStringLiteral(
+            "---\ntags: [视觉]\n---\n"
+            "![[diagram.png|300]]\n\n"
+            "![大图](assets/diagram.png)\n\n"
+            "![[missing_pic.png]]\n");
+        const QString html = miniobsidian::renderMarkdownToHtml(
+            md, QStringLiteral("测试图"), miniobsidian::ThemeColors::lightTheme(),
+            vault, QStringLiteral("notes/测试图.md"), 600);
+        QVERIFY(html.contains(QStringLiteral("file:///")));
+        QVERIFY(html.contains(QStringLiteral("width=\"300\"")));
+        QVERIFY(html.contains(QStringLiteral("width=\"600\"")));
+        QVERIFY(html.contains(QStringLiteral("附件未找到: missing_pic.png")));
+
+        // 2. Claudian masks ```vault-action blocks in chat bubbles and supports regenerate
+        struct ActionBackend final : public miniobsidian::IAiBackend {
+            int calls = 0;
+            miniobsidian::AiBackendType backendType() const override
+            {
+                return miniobsidian::AiBackendType::HttpApi;
+            }
+            void sendRequest(const miniobsidian::AiRequest&,
+                             const miniobsidian::AiConfig&) override
+            {
+                ++calls;
+                const QString reply = QStringLiteral(
+                    "已整理完毕。\n"
+                    "```vault-action\n"
+                    "{\"type\":\"create_note\",\"targetRelPath\":\"新笔记.md\",\"description\":\"生成\",\"content\":\"# 新笔记\"}\n"
+                    "```\n");
+                emit chunkReceived(reply);
+                emit finished(reply);
+            }
+            void cancel() override {}
+        };
+
+        auto repoPtr = std::make_unique<miniobsidian::SqliteNoteRepository>();
+        auto enginePtr = std::make_unique<miniobsidian::DefaultKnowledgeEngine>();
+        miniobsidian::MainWindow window;
+        miniobsidian::AppController controller(std::move(repoPtr), std::move(enginePtr), &window);
+        auto backend = std::make_unique<ActionBackend>();
+        auto* rawBackend = backend.get();
+        controller.setAiBackend(std::move(backend));
+
+        QSignalSpy actionsSpy(&controller, &miniobsidian::AppController::aiActionsReady);
+        emit window.openVaultRequested(vault);
+        emit window.aiNewConversationRequested();
+        emit window.aiSendRequested(QStringLiteral("帮我新建一篇笔记"), false);
+        QCOMPARE(rawBackend->calls, 1);
+        QCOMPARE(actionsSpy.count(), 1);
+
+        const auto browsers = window.findChildren<QTextBrowser*>(QStringLiteral("AiBubbleBrowser"));
+        QVERIFY(!browsers.isEmpty());
+        const QString bubbleText = browsers.last()->toPlainText();
+        QVERIFY(bubbleText.contains(QStringLiteral("已整理完毕")));
+        QVERIFY(!bubbleText.contains(QStringLiteral("\"targetRelPath\"")));
+
+        emit window.aiRegenerateRequested();
+        QCOMPARE(rawBackend->calls, 2);
+        QCOMPARE(actionsSpy.count(), 2);
+    }
+
+    void testP1WorkflowInteractiveTasksEditorShortcutsMoveAndPaste()
+    {
+        // 1. Heading anchors & interactive task:// links in rendered HTML
+        const QString md = QStringLiteral("# 标题一\n\n- [ ] 待办事项\n- [x] 已完成\n");
+        const QString html = miniobsidian::renderMarkdownToHtml(
+            md, QStringLiteral("P1"), miniobsidian::ThemeColors::lightTheme());
+        QVERIFY(html.contains(QStringLiteral("<a name=\"heading-line-0\"></a>")));
+        QVERIFY(html.contains(QStringLiteral("href=\"task://line/2\"")));
+        QVERIFY(html.contains(QStringLiteral("href=\"task://line/3\"")));
+
+        // 2. Root move via ./ prefix & full backlink rewrite
+        QCOMPARE(miniobsidian::AppController::sanitizeRelativeNotePath(
+                     QStringLiteral("./目标.md"), QStringLiteral("子目录")),
+                 QStringLiteral("目标.md"));
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString vault = dir.filePath(QStringLiteral("vault"));
+        QVERIFY(QDir().mkpath(vault + QStringLiteral("/子目录")));
+        {
+            QFile f(vault + QStringLiteral("/子目录/目标.md"));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("# 目标\n\n- [ ] 第一步\n");
+        }
+        {
+            QFile f(vault + QStringLiteral("/引用者.md"));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("链接到 [[子目录/目标]]\n");
+        }
+
+        auto repoPtr = std::make_unique<miniobsidian::SqliteNoteRepository>();
+        auto* rawRepo = repoPtr.get();
+        auto enginePtr = std::make_unique<miniobsidian::DefaultKnowledgeEngine>();
+        miniobsidian::MainWindow window;
+        miniobsidian::AppController controller(std::move(repoPtr), std::move(enginePtr), &window);
+        QSignalSpy errorSpy(&controller, &miniobsidian::AppController::errorOccurred);
+
+        emit window.openVaultRequested(vault);
+        emit window.noteSelected(QStringLiteral("子目录/目标.md"));
+        emit window.renameNoteRequested(QStringLiteral("子目录/目标.md"),
+                                        QStringLiteral("./目标.md"));
+        QCOMPARE(controller.activeRelPath(), QStringLiteral("目标.md"));
+        QVERIFY(rawRepo->readNote(QStringLiteral("目标.md")).has_value());
+        QVERIFY(!rawRepo->readNote(QStringLiteral("子目录/目标.md")).has_value());
+        QVERIFY(rawRepo->readNote(QStringLiteral("引用者.md"))->content.contains(QStringLiteral("[[目标]]")));
+
+        // 3. NoteTab: paste image into ./assets, task click toggle, Ctrl+B wrap, list auto-continue
+        QCoreApplication::processEvents();
+        const auto tabs = window.findChildren<miniobsidian::NoteTab*>();
+        QVERIFY(!tabs.isEmpty());
+        miniobsidian::NoteTab* tab = tabs.last();
+        QCOMPARE(tab->relPath(), QStringLiteral("目标.md"));
+        auto* editor = tab->findChild<QPlainTextEdit*>(QStringLiteral("NoteEditor"));
+        auto* preview = tab->findChild<QTextBrowser*>(QStringLiteral("NotePreview"));
+        QVERIFY(editor != nullptr && preview != nullptr);
+
+        // Toggle task via preview anchorClicked(task://line/2)
+        emit preview->anchorClicked(QUrl(QStringLiteral("task://line/2")));
+        QVERIFY(tab->content().contains(QStringLiteral("- [x] 第一步")));
+
+        // Switch to edit mode & test Ctrl+B + list Return continuation + empty exit
+        tab->togglePreviewEditMode();
+        editor->setPlainText(QStringLiteral("hello\n- item"));
+        QTextCursor cur = editor->textCursor();
+        cur.setPosition(0);
+        cur.setPosition(5, QTextCursor::KeepAnchor);
+        editor->setTextCursor(cur);
+        QTest::keyClick(editor, Qt::Key_B, Qt::ControlModifier);
+        QVERIFY(editor->toPlainText().startsWith(QStringLiteral("**hello**")));
+
+        cur = editor->textCursor();
+        cur.movePosition(QTextCursor::End);
+        editor->setTextCursor(cur);
+        QTest::keyClick(editor, Qt::Key_Return);
+        QVERIFY(editor->toPlainText().endsWith(QStringLiteral("- item\n- ")));
+        QTest::keyClick(editor, Qt::Key_Return);
+        QVERIFY(!editor->toPlainText().endsWith(QStringLiteral("- ")));
+
+        // Paste QImage -> writes PNG into ./assets and inserts ![[Pasted image ...png]]
+        QImage pasted(64, 48, QImage::Format_RGB32);
+        pasted.fill(Qt::blue);
+        QVERIFY(tab->handlePasteImage(pasted));
+        QVERIFY(tab->content().contains(QStringLiteral("![[Pasted image ")));
+        QDir assetsDir(vault + QStringLiteral("/assets"));
+        QVERIFY(assetsDir.exists());
+        QVERIFY(!assetsDir.entryList({QStringLiteral("Pasted image *.png")}, QDir::Files).isEmpty());
+
+        QCOMPARE(errorSpy.count(), 0);
     }
 };
 

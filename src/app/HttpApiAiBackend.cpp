@@ -3,6 +3,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QNetworkProxyFactory>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 
@@ -12,6 +13,7 @@ HttpApiAiBackend::HttpApiAiBackend(const IKnowledgeEngine* engine, QObject* pare
     : IAiBackend(parent)
     , m_engine(engine)
 {
+    QNetworkProxyFactory::setUseSystemConfiguration(true);
 }
 
 HttpApiAiBackend::~HttpApiAiBackend()
@@ -117,12 +119,32 @@ void HttpApiAiBackend::sendRequest(const AiRequest& request, const AiConfig& con
 
     const QUrl endpoint = buildEndpointUrl(config.apiBaseUrl);
     if (!endpoint.isValid() || endpoint.isEmpty()) {
+        emit statusChanged(QStringLiteral("配置有误"));
         emit errorOccurred(QStringLiteral("请先配置有效的 API Base URL"));
+        return;
+    }
+
+    const QString apiKey = config.apiKey.trimmed();
+    const QString host = endpoint.host().toLower();
+    const bool isLocal = (host == QLatin1String("localhost")
+                          || host == QLatin1String("127.0.0.1")
+                          || host == QLatin1String("::1"));
+    if (apiKey.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive)
+        || apiKey.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive)
+        || (!apiKey.isEmpty() && apiKey == config.apiBaseUrl.trimmed())) {
+        emit statusChanged(QStringLiteral("配置有误"));
+        emit errorOccurred(QStringLiteral("API Key 似乎误填成了接口网址，请点右上角设置检查并重新填入正确的 API Key。"));
+        return;
+    }
+    if (apiKey.isEmpty() && !isLocal) {
+        emit statusChanged(QStringLiteral("配置有误"));
+        emit errorOccurred(QStringLiteral("请先在设置中填写 API Key（或切换为 CLI 模式）。"));
         return;
     }
 
     const QString model = config.apiModel.trimmed();
     if (model.isEmpty()) {
+        emit statusChanged(QStringLiteral("配置有误"));
         emit errorOccurred(QStringLiteral("请先配置模型名称"));
         return;
     }
@@ -247,6 +269,7 @@ void HttpApiAiBackend::onReplyFinished()
     const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     if (reply->error() != QNetworkReply::NoError || (httpStatus >= 400)) {
         QString errMsg = reply->errorString();
+        const QString rawBody = QString::fromUtf8(m_sseBuffer).trimmed();
         const QJsonDocument errDoc = QJsonDocument::fromJson(m_sseBuffer.trimmed());
         if (errDoc.isObject()) {
             const QString apiMsg = errDoc.object()
@@ -257,6 +280,11 @@ void HttpApiAiBackend::onReplyFinished()
             if (!apiMsg.isEmpty()) {
                 errMsg = apiMsg;
             }
+        } else if (!rawBody.isEmpty()) {
+            errMsg = rawBody.left(300);
+        }
+        if (httpStatus > 0) {
+            errMsg = QStringLiteral("HTTP %1: %2").arg(httpStatus).arg(errMsg);
         }
         reply->deleteLater();
         emit statusChanged(QStringLiteral("请求失败"));

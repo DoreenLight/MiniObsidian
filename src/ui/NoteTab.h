@@ -85,6 +85,7 @@ public:
     void updateBacklinkCount(int count);
     void showExternalBanner();
     void hideExternalBanner();
+    void setVaultRoot(const QString& vaultRoot);
     void setTheme(const ThemeColors& colors);
     void goToLine(int lineNumber, const QString& highlightTerm = QString());
     QVector<OutlineEntry> outline() const;
@@ -158,6 +159,7 @@ private:
 
     QString m_relPath;
     QString m_title;
+    QString m_vaultRoot;
     QString m_previewSource;
     QString m_loadedContent;
     QString m_liveSnapshot;

@@ -1189,6 +1189,55 @@ private slots:
 
         QCOMPARE(errorSpy.count(), 0);
     }
+
+    void testClaudianErrorGuardsAndStdinMode()
+    {
+        // 1. CLI launch spec: codex exec - uses stdin; claude -p {prompt} does not
+        miniobsidian::AiConfig codexCfg;
+        codexCfg.cliExecutable = QStringLiteral("C:/tools/codex.exe");
+        codexCfg.cliArgsTemplate = QStringLiteral("exec -");
+        const auto codexSpec = miniobsidian::LocalCliAiBackend::buildLaunchSpec(
+            codexCfg, QStringLiteral("第一行\n第二行"));
+        QVERIFY(codexSpec.useStdin);
+        QCOMPARE(codexSpec.arguments, QStringList({QStringLiteral("exec"), QStringLiteral("-")}));
+
+        miniobsidian::AiConfig claudeCfg;
+        claudeCfg.cliExecutable = QStringLiteral("C:/tools/claude.exe");
+        claudeCfg.cliArgsTemplate = QStringLiteral("-p {prompt}");
+        const auto claudeSpec = miniobsidian::LocalCliAiBackend::buildLaunchSpec(
+            claudeCfg, QStringLiteral("总结"));
+        QVERIFY(!claudeSpec.useStdin);
+        QCOMPARE(claudeSpec.arguments, QStringList({QStringLiteral("-p"), QStringLiteral("总结")}));
+
+        // 2. HttpApiAiBackend rejects URL accidentally pasted into apiKey
+        miniobsidian::DefaultKnowledgeEngine engine;
+        miniobsidian::HttpApiAiBackend httpBackend(&engine);
+        QSignalSpy httpStatusSpy(&httpBackend, &miniobsidian::HttpApiAiBackend::statusChanged);
+        QSignalSpy httpErrorSpy(&httpBackend, &miniobsidian::HttpApiAiBackend::errorOccurred);
+
+        miniobsidian::AiRequest req;
+        req.userPrompt = QStringLiteral("你好");
+        miniobsidian::AiConfig badKeyCfg;
+        badKeyCfg.apiBaseUrl = QStringLiteral("https://api.commandcode.ai/provider/v1");
+        badKeyCfg.apiKey = QStringLiteral("https://api.commandcode.ai/provider/v1");
+        badKeyCfg.apiModel = QStringLiteral("gpt-4o-mini");
+        httpBackend.sendRequest(req, badKeyCfg);
+        QCOMPARE(httpStatusSpy.count(), 1);
+        QCOMPARE(httpErrorSpy.count(), 1);
+        QVERIFY(httpErrorSpy.at(0).at(0).toString().contains(QStringLiteral("API Key")));
+
+        // 3. AppController still dispatches AI request even when no vault is open
+        auto repoPtr = std::make_unique<miniobsidian::SqliteNoteRepository>();
+        auto enginePtr = std::make_unique<miniobsidian::DefaultKnowledgeEngine>();
+        miniobsidian::MainWindow window;
+        miniobsidian::AppController controller(std::move(repoPtr), std::move(enginePtr), &window);
+        controller.setAiConfig(badKeyCfg, false);
+
+        QSignalSpy ctrlErrorSpy(&controller, &miniobsidian::AppController::errorOccurred);
+        emit window.aiSendRequested(QStringLiteral("测试无库提问"), false);
+        QCOMPARE(ctrlErrorSpy.count(), 1);
+        QVERIFY(ctrlErrorSpy.at(0).at(0).toString().contains(QStringLiteral("API Key")));
+    }
 };
 
 QTEST_MAIN(TestSmoke)

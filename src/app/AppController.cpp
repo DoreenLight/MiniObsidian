@@ -245,7 +245,8 @@ void AppController::connectAiBackendSignals(IAiBackend* backend)
     connect(backend, &IAiBackend::errorOccurred,
             this, [this](const QString& err) {
                 if (m_window) {
-                    m_window->setAiStatus(err);
+                    m_window->appendAiChunk(QStringLiteral("\n> **错误**：%1\n").arg(err));
+                    m_window->setAiStatus(QStringLiteral("请求失败"));
                 }
                 emit errorOccurred(err);
             });
@@ -1080,48 +1081,56 @@ void AppController::onReloadExternalRequested(const QString& relPath)
 void AppController::onAiSendRequested(const QString& prompt, bool includeLinkedNotes)
 {
     IAiBackend* backend = activeAiBackend();
-    if (!m_repo || !m_repo->isOpen() || !backend) {
+    if (!backend) {
+        const QString err = QStringLiteral("未找到可用的 AI 后端");
+        if (m_window) {
+            m_window->appendAiChunk(QStringLiteral("\n> **错误**：%1\n").arg(err));
+            m_window->setAiStatus(QStringLiteral("请求失败"));
+        }
+        emit errorOccurred(err);
         return;
     }
 
-    flushPendingSaves();
-
     AiRequest request;
     request.userPrompt = prompt;
-    request.vaultRootPath = m_repo->vaultRootPath();
 
-    if (!m_activeRelPath.isEmpty()) {
-        const std::optional<NoteDocument> activeDoc = m_repo->readNote(m_activeRelPath);
-        if (activeDoc.has_value()) {
-            request.activeNote = *activeDoc;
-        }
+    if (m_repo && m_repo->isOpen()) {
+        flushPendingSaves();
+        request.vaultRootPath = m_repo->vaultRootPath();
 
-        if (includeLinkedNotes) {
-            QSet<QString> seenPaths;
-            seenPaths.insert(m_activeRelPath);
-
-            auto appendNeighbor = [&](const QString& neighborPath) {
-                if (neighborPath.isEmpty() || seenPaths.contains(neighborPath)
-                    || request.linkedNotes.size() >= kMaxLinkedContextNotes) {
-                    return;
-                }
-                seenPaths.insert(neighborPath);
-                const std::optional<NoteDocument> neighborDoc = m_repo->readNote(neighborPath);
-                if (neighborDoc.has_value()) {
-                    request.linkedNotes.push_back(*neighborDoc);
-                }
-            };
-
-            const QVector<NoteLink> outgoing = m_repo->getOutgoingLinks(m_activeRelPath);
-            for (const NoteLink& link : outgoing) {
-                if (link.resolved && !link.targetPath.isEmpty()) {
-                    appendNeighbor(link.targetPath);
-                }
+        if (!m_activeRelPath.isEmpty()) {
+            const std::optional<NoteDocument> activeDoc = m_repo->readNote(m_activeRelPath);
+            if (activeDoc.has_value()) {
+                request.activeNote = *activeDoc;
             }
 
-            const QVector<NoteLink> incoming = m_repo->getBacklinks(m_activeRelPath);
-            for (const NoteLink& link : incoming) {
-                appendNeighbor(link.sourcePath);
+            if (includeLinkedNotes) {
+                QSet<QString> seenPaths;
+                seenPaths.insert(m_activeRelPath);
+
+                auto appendNeighbor = [&](const QString& neighborPath) {
+                    if (neighborPath.isEmpty() || seenPaths.contains(neighborPath)
+                        || request.linkedNotes.size() >= kMaxLinkedContextNotes) {
+                        return;
+                    }
+                    seenPaths.insert(neighborPath);
+                    const std::optional<NoteDocument> neighborDoc = m_repo->readNote(neighborPath);
+                    if (neighborDoc.has_value()) {
+                        request.linkedNotes.push_back(*neighborDoc);
+                    }
+                };
+
+                const QVector<NoteLink> outgoing = m_repo->getOutgoingLinks(m_activeRelPath);
+                for (const NoteLink& link : outgoing) {
+                    if (link.resolved && !link.targetPath.isEmpty()) {
+                        appendNeighbor(link.targetPath);
+                    }
+                }
+
+                const QVector<NoteLink> incoming = m_repo->getBacklinks(m_activeRelPath);
+                for (const NoteLink& link : incoming) {
+                    appendNeighbor(link.sourcePath);
+                }
             }
         }
     }

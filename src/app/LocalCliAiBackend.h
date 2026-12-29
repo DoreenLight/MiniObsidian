@@ -15,6 +15,7 @@ public:
     struct CliLaunchSpec {
         QString program;
         QStringList arguments;
+        bool useStdin = false;
     };
 
     explicit LocalCliAiBackend(QObject* parent = nullptr);

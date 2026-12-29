@@ -18,6 +18,31 @@ void MarkdownHighlighter::setTheme(const ThemeColors& colors)
     m_heading.setForeground(colors.titleColor());
     m_heading.setFontWeight(QFont::DemiBold);
 
+    m_h1 = m_heading;
+    m_h1.setFontWeight(QFont::Bold);
+    m_h1.setFontPointSize(16.0);
+
+    m_h2 = m_heading;
+    m_h2.setFontWeight(QFont::Bold);
+    m_h2.setFontPointSize(13.5);
+
+    m_h3 = m_heading;
+    m_h3.setFontPointSize(12.0);
+
+    m_bold = QTextCharFormat();
+    m_bold.setForeground(colors.titleColor());
+    m_bold.setFontWeight(QFont::Bold);
+
+    m_italic = QTextCharFormat();
+    m_italic.setFontItalic(true);
+
+    m_quote = QTextCharFormat();
+    m_quote.setForeground(colors.muted);
+
+    m_task = QTextCharFormat();
+    m_task.setForeground(colors.accent);
+    m_task.setFontWeight(QFont::Bold);
+
     m_code = QTextCharFormat();
     m_code.setForeground(colors.dark ? QColor(0xde, 0xd3, 0xff) : QColor(0x5b, 0x21, 0xb6));
     m_code.setBackground(colors.dark ? QColor(0x27, 0x27, 0x2b) : QColor(0xef, 0xec, 0xe6));
@@ -59,25 +84,61 @@ void MarkdownHighlighter::setKnownTitles(const QSet<QString>& titles)
 
 void MarkdownHighlighter::highlightBlock(const QString& text)
 {
-    const bool insideFence = (previousBlockState() == 1);
-    if (text.trimmed().startsWith(QStringLiteral("```"))) {
+    const QString trimmed = text.trimmed();
+    const int prevState = previousBlockState();
+    const bool inBacktickFence = (prevState == 1);
+    const bool inTildeFence = (prevState == 2);
+    if (trimmed.startsWith(QStringLiteral("```"))) {
         setFormat(0, text.length(), m_fence);
-        setCurrentBlockState(insideFence ? 0 : 1);
+        setCurrentBlockState(inBacktickFence ? 0 : 1);
         return;
     }
-    if (insideFence) {
+    if (trimmed.startsWith(QStringLiteral("~~~"))) {
         setFormat(0, text.length(), m_fence);
-        setCurrentBlockState(1);
+        setCurrentBlockState(inTildeFence ? 0 : 2);
+        return;
+    }
+    if (inBacktickFence || inTildeFence) {
+        setFormat(0, text.length(), m_fence);
+        setCurrentBlockState(prevState);
         return;
     }
 
-    static const QRegularExpression heading(QStringLiteral("^#{1,6}\\s"));
-    if (heading.match(text).hasMatch()) {
-        setFormat(0, text.length(), m_heading);
+    static const QRegularExpression heading(QStringLiteral("^(#{1,6})\\s"));
+    const QRegularExpressionMatch hMatch = heading.match(text);
+    if (hMatch.hasMatch()) {
+        const int level = hMatch.captured(1).size();
+        const QTextCharFormat& fmt = (level == 1) ? m_h1
+            : (level == 2) ? m_h2
+            : (level == 3) ? m_h3
+            : m_heading;
+        setFormat(0, text.length(), fmt);
+    } else if (trimmed.startsWith(QStringLiteral(">"))) {
+        setFormat(0, text.length(), m_quote);
+    }
+
+    static const QRegularExpression taskRe(QStringLiteral("^\\s*[-*+]\\s+\\[[ xX]\\]"));
+    const QRegularExpressionMatch taskMatch = taskRe.match(text);
+    if (taskMatch.hasMatch()) {
+        setFormat(taskMatch.capturedStart(), taskMatch.capturedLength(), m_task);
+    }
+
+    static const QRegularExpression boldRe(QStringLiteral("\\*\\*([^\\*\\n]+)\\*\\*"));
+    auto iterator = boldRe.globalMatch(text);
+    while (iterator.hasNext()) {
+        const QRegularExpressionMatch match = iterator.next();
+        setFormat(match.capturedStart(), match.capturedLength(), m_bold);
+    }
+
+    static const QRegularExpression italicRe(QStringLiteral("(?<!\\*)\\*([^\\*\\n]+)\\*(?!\\*)"));
+    iterator = italicRe.globalMatch(text);
+    while (iterator.hasNext()) {
+        const QRegularExpressionMatch match = iterator.next();
+        setFormat(match.capturedStart(), match.capturedLength(), m_italic);
     }
 
     static const QRegularExpression wikilink(QStringLiteral("\\[\\[([^\\]\\n]+)\\]\\]"));
-    auto iterator = wikilink.globalMatch(text);
+    iterator = wikilink.globalMatch(text);
     while (iterator.hasNext()) {
         const QRegularExpressionMatch match = iterator.next();
         QString inner = match.captured(1);

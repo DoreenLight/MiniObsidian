@@ -101,34 +101,58 @@ LocalCliAiBackend::CliLaunchSpec LocalCliAiBackend::buildLaunchSpec(const AiConf
     QString argsTemplate = config.cliArgsTemplate.trimmed();
     if (argsTemplate.isEmpty()) {
         argsTemplate = exe.contains(QStringLiteral("codex"), Qt::CaseInsensitive)
-            ? QStringLiteral("exec {prompt}")
+            ? QStringLiteral("exec -")
             : QStringLiteral("-p {prompt}");
     }
 
     QStringList args;
     bool replacedPrompt = false;
+    bool useStdin = false;
     const QStringList rawTokens = splitTemplateTokens(argsTemplate);
     for (QString tok : rawTokens) {
+        if (tok.contains(QStringLiteral("{stdin}"))) {
+            useStdin = true;
+            tok.remove(QStringLiteral("{stdin}"));
+            if (tok.isEmpty()) {
+                continue;
+            }
+        }
         if (tok.contains(QStringLiteral("{prompt}"))) {
             tok.replace(QStringLiteral("{prompt}"), prompt);
             replacedPrompt = true;
         }
         args.push_back(tok);
     }
-    if (!replacedPrompt) {
-        args.push_back(prompt);
+    if (!replacedPrompt && !useStdin) {
+        if (exe.contains(QStringLiteral("codex"), Qt::CaseInsensitive)
+            && !args.isEmpty() && args.last() == QLatin1String("-")) {
+            useStdin = true;
+        } else {
+            args.push_back(prompt);
+        }
     }
 
     const QString resolved = resolveWindowsExecutable(exe);
     const QString lower = resolved.toLower();
 
+    auto flattenNewlinesForCmd = [&args]() {
+        for (QString& arg : args) {
+            arg.replace(QStringLiteral("\r\n"), QStringLiteral(" "));
+            arg.replace(QLatin1Char('\n'), QLatin1Char(' '));
+            arg.replace(QLatin1Char('\r'), QLatin1Char(' '));
+        }
+    };
+
     if (lower.endsWith(QStringLiteral(".ps1"))) {
         const QFileInfo fi(resolved);
         const QString siblingCmd = fi.dir().filePath(fi.completeBaseName() + QStringLiteral(".cmd"));
         if (QFileInfo::exists(siblingCmd)) {
+            if (!useStdin) {
+                flattenNewlinesForCmd();
+            }
             QStringList wrapped{QStringLiteral("/c"), siblingCmd};
             wrapped.append(args);
-            return CliLaunchSpec{QStringLiteral("cmd.exe"), wrapped};
+            return CliLaunchSpec{QStringLiteral("cmd.exe"), wrapped, useStdin};
         }
         QStringList wrapped{
             QStringLiteral("-NoProfile"),
@@ -138,16 +162,19 @@ LocalCliAiBackend::CliLaunchSpec LocalCliAiBackend::buildLaunchSpec(const AiConf
             resolved
         };
         wrapped.append(args);
-        return CliLaunchSpec{QStringLiteral("powershell.exe"), wrapped};
+        return CliLaunchSpec{QStringLiteral("powershell.exe"), wrapped, useStdin};
     }
 
     if (lower.endsWith(QStringLiteral(".cmd")) || lower.endsWith(QStringLiteral(".bat"))) {
+        if (!useStdin) {
+            flattenNewlinesForCmd();
+        }
         QStringList wrapped{QStringLiteral("/c"), resolved};
         wrapped.append(args);
-        return CliLaunchSpec{QStringLiteral("cmd.exe"), wrapped};
+        return CliLaunchSpec{QStringLiteral("cmd.exe"), wrapped, useStdin};
     }
 
-    return CliLaunchSpec{resolved, args};
+    return CliLaunchSpec{resolved, args, useStdin};
 }
 
 QString LocalCliAiBackend::buildVaultAwarePrompt(const AiRequest& request)
@@ -205,6 +232,12 @@ void LocalCliAiBackend::sendRequest(const AiRequest& request, const AiConfig& co
 
     emit statusChanged(QStringLiteral("正在调用本地 CLI…"));
     m_process.start(spec.program, spec.arguments);
+    if (spec.useStdin) {
+        m_process.write(fullPrompt.toUtf8());
+        m_process.write("\n");
+    }
+    // Always close write channel so non-interactive CLIs never block waiting for stdin EOF.
+    m_process.closeWriteChannel();
 }
 
 void LocalCliAiBackend::cancel()
@@ -261,9 +294,17 @@ void LocalCliAiBackend::onProcessFinished(int exitCode, QProcess::ExitStatus exi
     }
 
     if (exitStatus != QProcess::NormalExit || exitCode != 0) {
-        const QString detail = m_stderrText.trimmed().isEmpty()
-            ? QStringLiteral("CLI 退出码异常: %1").arg(exitCode)
-            : m_stderrText.trimmed().left(500);
+        QString detail = m_stderrText.trimmed();
+        const QString out = m_accumulatedText.trimmed();
+        if (detail.isEmpty()) {
+            detail = out;
+        } else if (!out.isEmpty() && !detail.contains(out.left(40))) {
+            detail = detail + QStringLiteral("\n") + out;
+        }
+        if (detail.isEmpty()) {
+            detail = QStringLiteral("CLI 退出码异常: %1").arg(exitCode);
+        }
+        detail = detail.left(500);
         emit statusChanged(QStringLiteral("CLI 执行失败"));
         emit errorOccurred(detail);
         return;

@@ -7,6 +7,8 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QCursor>
+#include <QDesktopServices>
+#include <QDir>
 #include <QEvent>
 #include <QFileInfo>
 #include <QFrame>
@@ -80,6 +82,80 @@ int countCharacters(const QString& text)
         }
     }
     return count;
+}
+
+bool isBlankOrStubNote(const QString& content)
+{
+    const QString trimmed = content.trimmed();
+    if (trimmed.isEmpty()) {
+        return true;
+    }
+    const QStringList lines = trimmed.split(QLatin1Char('\n'));
+    return lines.size() == 1 && lines.first().trimmed().startsWith(QLatin1Char('#'));
+}
+
+QString formatMarkdownForPreview(const QString& markdown, const QString& noteTitle)
+{
+    const QStringList rawLines = markdown.split(QLatin1Char('\n'));
+    QStringList outLines;
+    outLines.reserve(rawLines.size() + 2);
+
+    bool inFence = false;
+    QChar fenceChar;
+    int fenceLen = 0;
+    static const QRegularExpression uncheckedTask(QStringLiteral("^([ \\t]*[-*+]\\s+)\\[ \\](.*)$"));
+    static const QRegularExpression checkedTask(QStringLiteral("^([ \\t]*[-*+]\\s+)\\[[xX]\\](.*)$"));
+
+    for (const QString& line : rawLines) {
+        const QString trimmed = line.trimmed();
+        if (!inFence) {
+            if (trimmed.startsWith(QStringLiteral("```")) || trimmed.startsWith(QStringLiteral("~~~"))) {
+                const QChar ch = trimmed.at(0);
+                int count = 0;
+                while (count < trimmed.size() && trimmed.at(count) == ch) {
+                    ++count;
+                }
+                if (count >= 3) {
+                    inFence = true;
+                    fenceChar = ch;
+                    fenceLen = count;
+                    outLines.push_back(line);
+                    continue;
+                }
+            }
+            const QRegularExpressionMatch um = uncheckedTask.match(line);
+            if (um.hasMatch()) {
+                outLines.push_back(um.captured(1) + QStringLiteral("☐") + um.captured(2));
+                continue;
+            }
+            const QRegularExpressionMatch cm = checkedTask.match(line);
+            if (cm.hasMatch()) {
+                outLines.push_back(cm.captured(1) + QStringLiteral("☑") + cm.captured(2));
+                continue;
+            }
+            outLines.push_back(line);
+        } else {
+            if (trimmed.size() >= fenceLen && trimmed.at(0) == fenceChar) {
+                int count = 0;
+                while (count < trimmed.size() && trimmed.at(count) == fenceChar) {
+                    ++count;
+                }
+                if (count == trimmed.size()) {
+                    inFence = false;
+                    fenceChar = QChar();
+                    fenceLen = 0;
+                }
+            }
+            outLines.push_back(line);
+        }
+    }
+
+    QString out = outLines.join(QLatin1Char('\n'));
+    const QString trimmed = out.trimmed();
+    if (!noteTitle.trimmed().isEmpty() && !trimmed.startsWith(QStringLiteral("# "))) {
+        out = QStringLiteral("# %1\n\n").arg(noteTitle.trimmed()) + out;
+    }
+    return out;
 }
 
 } // namespace
@@ -326,7 +402,7 @@ NoteTab::NoteTab(const NoteDocument& doc, const QString& previewMarkdown, QWidge
     m_preview->setMouseTracking(true);
     m_preview->viewport()->setMouseTracking(true);
     m_preview->viewport()->installEventFilter(this);
-    m_preview->document()->setDocumentMargin(26);
+    m_preview->document()->setDocumentMargin(34);
 
     m_splitter->addWidget(m_editor);
     m_splitter->addWidget(m_preview);
@@ -351,6 +427,7 @@ NoteTab::NoteTab(const NoteDocument& doc, const QString& previewMarkdown, QWidge
     m_liveSnapshot = doc.content;
     m_lastText = m_editor->toPlainText();
     m_previewSource = previewMarkdown;
+    m_mode = isBlankOrStubNote(doc.content) ? Mode::Edit : Mode::Preview;
     setTheme(m_colors);
     refreshPreview();
     applyMode();
@@ -517,15 +594,20 @@ void NoteTab::buildTopBar()
     m_splitButton->setObjectName(QStringLiteral("SplitToggle"));
     m_splitButton->setCheckable(true);
     m_splitButton->setIcon(makeIcon(UiIcon::Split));
-    m_splitButton->setIconSize(QSize(16, 16));
-    m_splitButton->setToolTip(QStringLiteral("分栏"));
-    m_splitButton->setFixedSize(24, 24);
+    m_splitButton->setIconSize(QSize(15, 15));
+    m_splitButton->setText(QStringLiteral("分栏"));
+    m_splitButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_splitButton->setToolTip(QStringLiteral("编辑与预览分栏对照"));
+    m_splitButton->setFixedHeight(24);
+    m_splitButton->setCursor(Qt::PointingHandCursor);
     layout->addWidget(m_splitButton);
 
     m_modeButton = new QToolButton(bar);
     m_modeButton->setObjectName(QStringLiteral("ModeToggle"));
-    m_modeButton->setIconSize(QSize(17, 17));
-    m_modeButton->setFixedSize(24, 24);
+    m_modeButton->setIconSize(QSize(15, 15));
+    m_modeButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_modeButton->setFixedHeight(24);
+    m_modeButton->setCursor(Qt::PointingHandCursor);
     layout->addWidget(m_modeButton);
 }
 
@@ -802,14 +884,25 @@ void NoteTab::hideExternalBanner()
     m_banner->hide();
 }
 
+void NoteTab::setVaultRoot(const QString& vaultRoot)
+{
+    m_vaultRoot = vaultRoot;
+    if (!m_preview || vaultRoot.trimmed().isEmpty()) {
+        return;
+    }
+    const QString fullNotePath = QDir(vaultRoot).filePath(m_relPath);
+    const QString baseDir = QFileInfo(fullNotePath).absolutePath();
+    m_preview->document()->setBaseUrl(QUrl::fromLocalFile(baseDir + QLatin1Char('/')));
+}
+
 void NoteTab::refreshPreview()
 {
     const QString current = m_editor->toPlainText();
     // Once the controller echoes a live preview for exactly this snapshot we
     // render it, so [[links]] stay clickable while typing in split view.
-    const QString markdown =
+    const QString rawMarkdown =
         (!m_previewSource.isEmpty() && current == m_liveSnapshot) ? m_previewSource : current;
-    m_preview->setMarkdown(markdown);
+    m_preview->setMarkdown(formatMarkdownForPreview(rawMarkdown, m_title));
     styleDanglingLinks();
 }
 
@@ -841,24 +934,31 @@ void NoteTab::styleDanglingLinks()
 
 void NoteTab::handleAnchor(const QUrl& url)
 {
-    const AnchorInfo info = parseWikilink(url);
-    if (info.target.isEmpty()) {
+    const QString scheme = url.scheme().toLower();
+    if (scheme == QLatin1String("http") || scheme == QLatin1String("https")) {
+        QDesktopServices::openUrl(url);
         return;
     }
-    emit wikilinkClicked(info.target);
+    const AnchorInfo info = parseWikilink(url);
+    if (info.target.isEmpty() && info.anchor.isEmpty()) {
+        return;
+    }
     if (!info.anchor.isEmpty()) {
         emit wikilinkClickedWithAnchor(info.target, info.anchor);
+    } else {
+        emit wikilinkClicked(info.target);
     }
 }
 
 void NoteTab::activateWikilink(const QString& target, const QString& anchor)
 {
-    if (target.isEmpty()) {
+    if (target.isEmpty() && anchor.isEmpty()) {
         return;
     }
-    emit wikilinkClicked(target);
     if (!anchor.isEmpty()) {
         emit wikilinkClickedWithAnchor(target, anchor);
+    } else {
+        emit wikilinkClicked(target);
     }
 }
 
@@ -1322,18 +1422,27 @@ void NoteTab::setTheme(const ThemeColors& colors)
     m_colors = colors;
 
     QString css = QStringLiteral(
-        "h1 { font-size: 25px; font-weight: 600; color: %1; margin-top: 6px; "
-        "margin-bottom: 10px; }\n"
-        "h2 { font-size: 19px; font-weight: 600; color: %1; margin-top: 18px; "
-        "margin-bottom: 6px; }\n"
-        "h3 { font-size: 16px; font-weight: 600; color: %1; margin-top: 14px; "
+        "body { font-size: 14.5px; line-height: 172%; color: %4; }\n"
+        "h1 { font-size: 26px; font-weight: 700; color: %1; margin-top: 4px; "
+        "margin-bottom: 14px; }\n"
+        "h2 { font-size: 20px; font-weight: 600; color: %1; margin-top: 20px; "
+        "margin-bottom: 8px; }\n"
+        "h3 { font-size: 16.5px; font-weight: 600; color: %1; margin-top: 15px; "
+        "margin-bottom: 5px; }\n"
+        "h4 { font-size: 14.5px; font-weight: 600; color: %1; margin-top: 12px; "
         "margin-bottom: 4px; }\n"
-        "p { line-height: 168%; margin-top: 5px; margin-bottom: 5px; }\n"
-        "li { margin-top: 3px; margin-bottom: 3px; }\n"
-        "a { color: %2; text-decoration: none; }\n"
-        "code { background-color: %3; color: %2; font-family: Consolas, monospace; }\n"
-        "pre { background-color: %3; color: %4; }\n"
-        "blockquote { color: %5; }\n"
+        "p { line-height: 172%; margin-top: 6px; margin-bottom: 8px; }\n"
+        "li { line-height: 168%; margin-top: 3px; margin-bottom: 4px; }\n"
+        "a { color: %2; text-decoration: underline; }\n"
+        "code { background-color: %3; color: %2; font-family: Consolas, monospace; "
+        "padding: 1px 4px; }\n"
+        "pre { background-color: %3; color: %4; font-family: Consolas, monospace; "
+        "padding: 10px 14px; margin-top: 8px; margin-bottom: 10px; }\n"
+        "blockquote { color: %5; margin-left: 14px; padding-left: 10px; }\n"
+        "table { border-collapse: collapse; margin-top: 10px; margin-bottom: 12px; }\n"
+        "th { background-color: %3; color: %1; font-weight: 600; "
+        "border: 1px solid %6; padding: 6px 10px; }\n"
+        "td { border: 1px solid %6; padding: 6px 10px; }\n"
         "hr { color: %6; }\n")
                       .arg(colors.titleColor().name(), colors.link.name(), colors.surface.name(),
                            colors.text.name(), colors.muted.name(), colors.border.name());
@@ -1414,8 +1523,10 @@ void NoteTab::applyMode()
     const QColor iconColor = m_colors.dark ? QColor(0xac, 0xac, 0xb2) : QColor(0x4b, 0x4b, 0x52);
     m_modeButton->setIcon(makeIcon(m_mode == Mode::Edit ? UiIcon::Book : UiIcon::Pencil,
                                    iconColor));
-    m_modeButton->setToolTip(m_mode == Mode::Edit ? QStringLiteral("预览")
-                                                  : QStringLiteral("编辑"));
+    m_modeButton->setText(m_mode == Mode::Edit ? QStringLiteral("预览")
+                                               : QStringLiteral("编辑"));
+    m_modeButton->setToolTip(m_mode == Mode::Edit ? QStringLiteral("切换到渲染阅读视图")
+                                                  : QStringLiteral("切换到源码编辑视图"));
 }
 
 bool NoteTab::eventFilter(QObject* watched, QEvent* event)
@@ -1432,7 +1543,17 @@ bool NoteTab::eventFilter(QObject* watched, QEvent* event)
         closeCompletion();
     }
     if (m_preview != nullptr && watched == m_preview->viewport()) {
-        if (event->type() == QEvent::MouseMove) {
+        if (event->type() == QEvent::MouseButtonDblClick) {
+            auto* mouseEvent = static_cast<QMouseEvent*>(event);
+            if (mouseEvent->button() == Qt::LeftButton
+                && m_preview->anchorAt(mouseEvent->pos()).isEmpty()
+                && m_mode == Mode::Preview) {
+                m_mode = Mode::Edit;
+                applyMode();
+                m_editor->setFocus();
+                return true;
+            }
+        } else if (event->type() == QEvent::MouseMove) {
             auto* mouseEvent = static_cast<QMouseEvent*>(event);
             const QString href = m_preview->anchorAt(mouseEvent->pos());
             if (href.startsWith(QStringLiteral("wikilink"))) {

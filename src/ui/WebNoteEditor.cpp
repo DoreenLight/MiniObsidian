@@ -116,42 +116,54 @@ QString resolveVaultAssetSafely(const QString& rawTarget, const QString& fromRel
         return canon;
     };
 
-    QString rel = rawTarget.trimmed().section(QLatin1Char('#'), 0, 0).trimmed();
-    rel.replace(QLatin1Char('\\'), QLatin1Char('/'));
-    while (rel.startsWith(QStringLiteral("./"))) {
-        rel.remove(0, 2);
+    QString raw = rawTarget.trimmed().section(QLatin1Char('#'), 0, 0).trimmed();
+    QStringList variants{raw};
+    const QString decoded = QUrl::fromPercentEncoding(raw.toUtf8());
+    if (!decoded.isEmpty() && decoded != raw) {
+        variants.push_back(decoded);
     }
 
-    QStringList candidates;
-    if (!noteAbs.isEmpty()) {
-        candidates << noteDir.filePath(rel);
-    }
-    if (!attachSetting.isEmpty()) {
-        QString cleanAttach = attachSetting;
-        cleanAttach.replace(QLatin1Char('\\'), QLatin1Char('/'));
-        if (cleanAttach.startsWith(QStringLiteral("./"))) {
-            cleanAttach.remove(0, 2);
-            if (!noteAbs.isEmpty()) {
-                candidates << QDir(noteDir.filePath(cleanAttach)).filePath(rel);
+    for (const QString& variant : variants) {
+        QString rel = variant;
+        rel.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        while (rel.startsWith(QStringLiteral("./"))) {
+            rel.remove(0, 2);
+        }
+
+        QStringList candidates;
+        if (!noteAbs.isEmpty()) {
+            candidates << noteDir.filePath(rel);
+        }
+        if (!attachSetting.isEmpty()) {
+            QString cleanAttach = attachSetting;
+            cleanAttach.replace(QLatin1Char('\\'), QLatin1Char('/'));
+            if (cleanAttach.startsWith(QStringLiteral("./"))) {
+                cleanAttach.remove(0, 2);
+                if (!noteAbs.isEmpty()) {
+                    candidates << QDir(noteDir.filePath(cleanAttach)).filePath(rel);
+                }
+            }
+            candidates << QDir(rootDir.filePath(cleanAttach)).filePath(rel);
+        }
+        candidates << rootDir.filePath(rel);
+        if (!noteAbs.isEmpty()) {
+            candidates << QDir(noteDir.filePath(QStringLiteral("assets"))).filePath(rel);
+        }
+        candidates << QDir(rootDir.filePath(QStringLiteral("assets"))).filePath(rel);
+
+        for (const QString& c : candidates) {
+            const QString hit = probe(c);
+            if (!hit.isEmpty()) {
+                return hit;
             }
         }
-        candidates << QDir(rootDir.filePath(cleanAttach)).filePath(rel);
     }
-    candidates << rootDir.filePath(rel);
-    if (!noteAbs.isEmpty()) {
-        candidates << QDir(noteDir.filePath(QStringLiteral("assets"))).filePath(rel);
-    }
-    candidates << QDir(rootDir.filePath(QStringLiteral("assets"))).filePath(rel);
 
-    for (const QString& c : candidates) {
-        const QString hit = probe(c);
-        if (!hit.isEmpty()) {
-            return hit;
+    for (const QString& variant : variants) {
+        const QString targetFileLower = QFileInfo(variant).fileName().toLower();
+        if (targetFileLower.isEmpty()) {
+            continue;
         }
-    }
-
-    const QString targetFileLower = QFileInfo(rel).fileName().toLower();
-    if (!targetFileLower.isEmpty()) {
         {
             QMutexLocker lock(&assetCacheMutex());
             if (vaultAssetIndexCache().contains(rootCanon)) {
@@ -159,7 +171,7 @@ QString resolveVaultAssetSafely(const QString& rawTarget, const QString& fromRel
                 if (!hit.isEmpty() && QFileInfo::exists(hit)) {
                     return hit;
                 }
-                return {};
+                continue;
             }
         }
 
@@ -191,7 +203,9 @@ QString resolveVaultAssetSafely(const QString& rawTarget, const QString& fromRel
             QMutexLocker lock(&assetCacheMutex());
             vaultAssetIndexCache().insert(rootCanon, std::move(index));
         }
-        return hit;
+        if (!hit.isEmpty()) {
+            return hit;
+        }
     }
     return {};
 }
@@ -222,8 +236,16 @@ public:
             job->fail(QWebEngineUrlRequestJob::RequestFailed);
             return;
         }
-        const QString mime = QMimeDatabase().mimeTypeForFile(absPath).name();
-        job->reply(mime.isEmpty() ? QByteArray("application/octet-stream") : mime.toUtf8(), file);
+        QByteArray mimeBytes;
+        if (absPath.endsWith(QLatin1String(".svg"), Qt::CaseInsensitive)) {
+            mimeBytes = QByteArrayLiteral("image/svg+xml");
+        } else if (absPath.endsWith(QLatin1String(".webp"), Qt::CaseInsensitive)) {
+            mimeBytes = QByteArrayLiteral("image/webp");
+        } else {
+            const QString mime = QMimeDatabase().mimeTypeForFile(absPath).name();
+            mimeBytes = mime.isEmpty() ? QByteArray("application/octet-stream") : mime.toUtf8();
+        }
+        job->reply(mimeBytes, file);
     }
 };
 
@@ -406,7 +428,7 @@ WebNoteEditor::WebNoteEditor(QWidget* parent)
 
     m_view = new QWebEngineView(this);
     if (QWebEngineSettings* settings = m_view->settings()) {
-        settings->setAttribute(QWebEngineSettings::LocalContentCanAccessRemoteUrls, false);
+        settings->setAttribute(QWebEngineSettings::LocalContentCanAccessRemoteUrls, true);
         settings->setAttribute(QWebEngineSettings::LocalContentCanAccessFileUrls, true);
         settings->setAttribute(QWebEngineSettings::ScrollAnimatorEnabled, true);
     }

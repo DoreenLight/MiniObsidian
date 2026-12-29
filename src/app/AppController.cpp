@@ -1380,7 +1380,42 @@ void AppController::onEmbedRequested(const QString& fromRelPath,
         if (!baseRelPath.isEmpty()) {
             const BaseTableResult table = BaseQueryEngine::evaluateFile(
                 *m_repo, baseRelPath, anchor, fromRelPath.isEmpty() ? m_activeRelPath : fromRelPath);
-            content = BaseQueryEngine::toMarkdownTable(table, 100);
+            if (table.viewType == QLatin1String("cards")) {
+                QJsonObject payload;
+                payload.insert(QStringLiteral("title"), QFileInfo(table.basePath).completeBaseName());
+                payload.insert(QStringLiteral("viewName"), table.viewName);
+                payload.insert(QStringLiteral("imageProperty"), table.imageProperty);
+                payload.insert(QStringLiteral("imageFit"), table.imageFit);
+                payload.insert(QStringLiteral("imageAspectRatio"), table.imageAspectRatio);
+                payload.insert(QStringLiteral("cardSize"), table.cardSize);
+                QJsonArray colsArr;
+                for (const QString& col : table.columns) {
+                    colsArr.append(col);
+                }
+                payload.insert(QStringLiteral("columns"), colsArr);
+
+                const int limit = qMin<int>(60, table.rows.size());
+                QJsonArray rowsArr;
+                QJsonArray pathsArr;
+                QJsonArray imgsArr;
+                for (int r = 0; r < limit; ++r) {
+                    QJsonArray rowArr;
+                    for (const QString& cell : table.rows.at(r)) {
+                        rowArr.append(cell);
+                    }
+                    rowsArr.append(rowArr);
+                    pathsArr.append(r < table.rowPaths.size() ? table.rowPaths.at(r) : QString());
+                    imgsArr.append(r < table.rowImages.size() ? table.rowImages.at(r) : QString());
+                }
+                payload.insert(QStringLiteral("rows"), rowsArr);
+                payload.insert(QStringLiteral("rowPaths"), pathsArr);
+                payload.insert(QStringLiteral("rowImages"), imgsArr);
+                const QString json = QString::fromUtf8(
+                    QJsonDocument(payload).toJson(QJsonDocument::Compact));
+                content = QStringLiteral("```miniobsidian-base-cards\n%1\n```").arg(json);
+            } else {
+                content = BaseQueryEngine::toMarkdownTable(table, 100);
+            }
         }
         if (content.isEmpty()) {
             content = QStringLiteral("> 无法解析数据库视图: `%1`").arg(key);

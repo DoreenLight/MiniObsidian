@@ -1,5 +1,6 @@
 #include "ui/MainWindow.h"
 
+#include "ui/BaseViewWidget.h"
 #include "ui/FuzzyMatch.h"
 #include "ui/GraphView.h"
 #include "ui/Icons.h"
@@ -2136,6 +2137,8 @@ void MainWindow::applyTheme()
         for (int i = 0; i < tabs->count(); ++i) {
             if (auto* tab = qobject_cast<NoteTab*>(tabs->widget(i))) {
                 tab->setTheme(m_colors);
+            } else if (auto* baseView = qobject_cast<BaseViewWidget*>(tabs->widget(i))) {
+                baseView->setTheme(m_colors);
             }
         }
     }
@@ -2233,7 +2236,7 @@ void MainWindow::openThemeMenu()
     const QVector<ThemeColors> all = ThemeManager::instance().themes();
     bool hasExternal = false;
     for (const ThemeColors& t : all) {
-        if (t.sourceTag != QLatin1String("内置")) {
+        if (t.sourceTag != QStringLiteral("内置")) {
             hasExternal = true;
             continue;
         }
@@ -2250,7 +2253,7 @@ void MainWindow::openThemeMenu()
         menu.addSeparator();
         QMenu* extMenu = menu.addMenu(QStringLiteral("知识库 / 自定义主题"));
         for (const ThemeColors& t : all) {
-            if (t.sourceTag == QLatin1String("内置")) {
+            if (t.sourceTag == QStringLiteral("内置")) {
                 continue;
             }
             QAction* act = extMenu->addAction(
@@ -2837,10 +2840,11 @@ void MainWindow::openAttachmentTab(const QString& relPath)
         return;
     }
     const bool isPdf = (ext == QLatin1String("pdf"));
+    const bool isSvg = (ext == QLatin1String("svg"));
     const bool isImg = (ext == QLatin1String("png") || ext == QLatin1String("jpg")
                         || ext == QLatin1String("jpeg") || ext == QLatin1String("gif")
                         || ext == QLatin1String("webp") || ext == QLatin1String("bmp")
-                        || ext == QLatin1String("svg"));
+                        || isSvg);
 
     QWidget* viewer = nullptr;
     if (isPdf) {
@@ -2855,7 +2859,22 @@ void MainWindow::openAttachmentTab(const QString& relPath)
             viewer = web;
         }
 #endif
-    } else if (isImg) {
+    } else if (isSvg) {
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+        if (WebNoteEditor::isRuntimeEnabled()) {
+            auto* web = new QWebEngineView(tabs);
+            if (QWebEngineSettings* st = web->settings()) {
+                st->setAttribute(QWebEngineSettings::JavascriptEnabled, false);
+                st->setAttribute(QWebEngineSettings::LocalContentCanAccessRemoteUrls, false);
+                st->setAttribute(QWebEngineSettings::LocalContentCanAccessFileUrls, true);
+            }
+            web->load(QUrl::fromLocalFile(absPath));
+            viewer = web;
+        }
+#endif
+    }
+
+    if (!viewer && isImg) {
         auto* scroll = new QScrollArea(tabs);
         scroll->setWidgetResizable(true);
         scroll->setFrameShape(QFrame::NoFrame);
@@ -2900,82 +2919,32 @@ void MainWindow::openBaseTableTab(const BaseTableResult& result)
     }
 
     QTabWidget* targetPane = activeTabs();
-    QWidget* container = nullptr;
+    BaseViewWidget* baseView = nullptr;
     int existingIndex = -1;
     for (QTabWidget* pane : {m_centerTabs, m_secondaryTabs}) {
         if (!pane) {
             continue;
         }
         for (int i = 0; i < pane->count(); ++i) {
-            if (pane->widget(i)->property("baseRelPath").toString() == result.basePath) {
+            auto* existing = qobject_cast<BaseViewWidget*>(pane->widget(i));
+            if (existing && existing->basePath() == result.basePath) {
                 targetPane = pane;
-                container = pane->widget(i);
+                baseView = existing;
                 existingIndex = i;
                 break;
             }
         }
-        if (container) {
+        if (baseView) {
             break;
         }
     }
 
-    if (!container) {
-        container = new QWidget(targetPane);
-        container->setObjectName(QStringLiteral("BaseTableTab"));
-        container->setProperty("baseRelPath", result.basePath);
-        auto* vbox = new QVBoxLayout(container);
-        vbox->setContentsMargins(12, 10, 12, 12);
-        vbox->setSpacing(8);
-
-        auto* header = new QHBoxLayout();
-        header->setSpacing(8);
-        auto* titleLbl = new QLabel(QFileInfo(result.basePath).completeBaseName(), container);
-        titleLbl->setStyleSheet(QStringLiteral("font-size:15px; font-weight:600;"));
-        auto* viewCombo = new QComboBox(container);
-        viewCombo->setObjectName(QStringLiteral("BaseViewCombo"));
-        auto* countLbl = new QLabel(container);
-        countLbl->setObjectName(QStringLiteral("BaseCountLabel"));
-        header->addWidget(titleLbl);
-        header->addWidget(viewCombo);
-        header->addStretch(1);
-        header->addWidget(countLbl);
-        vbox->addLayout(header);
-
-        auto* table = new QTableWidget(container);
-        table->setObjectName(QStringLiteral("BaseTableWidget"));
-        table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-        table->setSelectionBehavior(QAbstractItemView::SelectRows);
-        table->setAlternatingRowColors(true);
-        table->verticalHeader()->setVisible(false);
-        table->horizontalHeader()->setStretchLastSection(true);
-        connect(table, &QTableWidget::cellActivated, this, [this, table](int row, int) {
-            QTableWidgetItem* first = table->item(row, 0);
-            if (!first) {
-                return;
-            }
-            const QString relPath = first->data(Qt::UserRole).toString();
-            if (!relPath.isEmpty()) {
-                emit noteSelected(relPath);
-            }
-        });
-        connect(table, &QTableWidget::cellClicked, this, [this, table](int row, int) {
-            QTableWidgetItem* first = table->item(row, 0);
-            if (!first) {
-                return;
-            }
-            const QString relPath = first->data(Qt::UserRole).toString();
-            if (!relPath.isEmpty()) {
-                emit noteSelected(relPath);
-            }
-        });
-        vbox->addWidget(table, 1);
-
-        const QString basePath = result.basePath;
-        connect(viewCombo, &QComboBox::currentTextChanged, this, [this, basePath](const QString& text) {
-            if (!text.isEmpty()) {
-                emit baseTableRequested(basePath, text);
-            }
-        });
+    if (!baseView) {
+        baseView = new BaseViewWidget(targetPane);
+        baseView->setVaultRoot(m_vaultRoot);
+        baseView->setTheme(m_colors);
+        connect(baseView, &BaseViewWidget::noteSelected, this, &MainWindow::noteSelected);
+        connect(baseView, &BaseViewWidget::viewRequested, this, &MainWindow::baseTableRequested);
 
         if (m_welcomePage && targetPane == m_centerTabs && targetPane->count() == 1) {
             const int wi = targetPane->indexOf(m_welcomePage);
@@ -2986,48 +2955,13 @@ void MainWindow::openBaseTableTab(const BaseTableResult& result)
             }
         }
         ++m_tabSwitchGuard;
-        existingIndex = targetPane->addTab(container, QFileInfo(result.basePath).fileName());
+        existingIndex = targetPane->addTab(baseView, QFileInfo(result.basePath).fileName());
         targetPane->setTabToolTip(existingIndex, result.basePath);
         attachTabCloseButton(targetPane, existingIndex);
         --m_tabSwitchGuard;
     }
 
-    if (auto* viewCombo = container->findChild<QComboBox*>(QStringLiteral("BaseViewCombo"))) {
-        const QSignalBlocker blocker(viewCombo);
-        viewCombo->clear();
-        if (!result.availableViews.isEmpty()) {
-            viewCombo->addItems(result.availableViews);
-            const int idx = viewCombo->findText(result.viewName);
-            if (idx >= 0) {
-                viewCombo->setCurrentIndex(idx);
-            }
-            viewCombo->setVisible(true);
-        } else {
-            viewCombo->setVisible(false);
-        }
-    }
-    if (auto* countLbl = container->findChild<QLabel*>(QStringLiteral("BaseCountLabel"))) {
-        countLbl->setText(QStringLiteral("%1 条记录").arg(result.rows.size()));
-    }
-    if (auto* table = container->findChild<QTableWidget*>(QStringLiteral("BaseTableWidget"))) {
-        table->clear();
-        table->setColumnCount(result.columns.size());
-        table->setHorizontalHeaderLabels(result.columns);
-        table->setRowCount(result.rows.size());
-        for (int r = 0; r < result.rows.size(); ++r) {
-            const QStringList& rowData = result.rows.at(r);
-            const QString rowPath = r < result.rowPaths.size() ? result.rowPaths.at(r) : QString();
-            for (int c = 0; c < result.columns.size(); ++c) {
-                const QString text = c < rowData.size() ? rowData.at(c) : QString();
-                auto* item = new QTableWidgetItem(text);
-                if (c == 0) {
-                    item->setData(Qt::UserRole, rowPath);
-                }
-                table->setItem(r, c, item);
-            }
-        }
-        table->resizeColumnsToContents();
-    }
+    baseView->setBaseResult(result);
 
     m_activeTabWidget = targetPane;
     ++m_tabSwitchGuard;
@@ -4154,6 +4088,8 @@ void MainWindow::setVaultPath(const QString& vaultRootPath)
         for (int i = 0; i < tabs->count(); ++i) {
             if (auto* tab = qobject_cast<NoteTab*>(tabs->widget(i))) {
                 tab->setVaultRoot(vaultRootPath);
+            } else if (auto* baseView = qobject_cast<BaseViewWidget*>(tabs->widget(i))) {
+                baseView->setVaultRoot(vaultRootPath);
             }
         }
     }

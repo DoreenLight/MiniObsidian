@@ -852,6 +852,51 @@ private slots:
             QStringLiteral("04. 日记周记/04. 年记/2026.md"));
         QCOMPARE(yearMonths.rows.size(), 1);
         QCOMPARE(yearMonths.rows.first().first(), QStringLiteral("2026-12"));
+
+        // Cards view metadata parsing (type: cards, image, imageFit, imageAspectRatio, cardSize)
+        ParsedNote cat1;
+        cat1.title = QStringLiteral("目录卡片1");
+        cat1.tags = {QStringLiteral("目录")};
+        cat1.frontmatter.insert(QStringLiteral("封面色彩代码"), QStringLiteral("#91D6FF"));
+        cat1.frontmatter.insert(QStringLiteral("排序"), QStringLiteral("1"));
+        QVERIFY(repo.createNote(QStringLiteral("目录/目录卡片1.md"),
+                                QStringLiteral("# 目录卡片1\n"), cat1));
+
+        ParsedNote bookCard;
+        bookCard.title = QStringLiteral("卡片书");
+        bookCard.tags = {QStringLiteral("读书")};
+        bookCard.frontmatter.insert(QStringLiteral("封面"), QStringLiteral("assets/cover.png"));
+        bookCard.frontmatter.insert(QStringLiteral("评分"), QStringLiteral("9.2"));
+        QVERIFY(repo.createNote(QStringLiteral("05. 读书/卡片书.md"),
+                                QStringLiteral("# 卡片书\n"), bookCard));
+
+        const QString cardsYaml = QStringLiteral(
+            "views:\n"
+            "  - type: cards\n"
+            "    name: 目录卡片\n"
+            "    filters:\n"
+            "      and:\n"
+            "        - file.hasTag(\"目录\")\n"
+            "        - file.folder == \"目录\"\n"
+            "    order:\n"
+            "      - file.name\n"
+            "      - 排序\n"
+            "    image: note.封面色彩代码\n"
+            "    imageAspectRatio: 0.4\n"
+            "    imageFit: contain\n"
+            "    cardSize: 190\n");
+        write("目录卡片.base", cardsYaml.toUtf8());
+
+        const BaseTableResult cardRes = BaseQueryEngine::evaluateFile(
+            repo, QStringLiteral("目录卡片.base"), QStringLiteral("目录卡片"));
+        QCOMPARE(cardRes.viewType, QStringLiteral("cards"));
+        QCOMPARE(cardRes.imageProperty, QStringLiteral("note.封面色彩代码"));
+        QVERIFY(qAbs(cardRes.imageAspectRatio - 0.4) < 0.001);
+        QCOMPARE(cardRes.imageFit, QStringLiteral("contain"));
+        QCOMPARE(cardRes.cardSize, 190);
+        QCOMPARE(cardRes.rows.size(), 1);
+        QCOMPARE(cardRes.rowImages.size(), 1);
+        QCOMPARE(cardRes.rowImages.first(), QStringLiteral("#91D6FF"));
     }
 };
 

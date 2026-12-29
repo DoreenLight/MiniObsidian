@@ -111,6 +111,12 @@ struct BaseTableResult {
     QStringList columns = {};
     QVector<QStringList> rows = {};
     QStringList rowPaths = {};
+    QString viewType = QStringLiteral("table"); // "table" or "cards"
+    QString imageProperty = {};                 // e.g. "note.封面" / "note.封面色彩代码"
+    QString imageFit = QStringLiteral("cover"); // "cover" or "contain"
+    double imageAspectRatio = 0.75;             // height / width ratio
+    int cardSize = 200;                         // card width px
+    QStringList rowImages = {};                 // per-row image/color value
 };
 
 struct UnlinkedMention {

@@ -5,6 +5,7 @@
 #include "contracts/IAiBackend.h"
 #include "core/DefaultKnowledgeEngine.h"
 #include "data/SqliteNoteRepository.h"
+#include "ui/BaseViewWidget.h"
 #include "ui/GraphView.h"
 #include "ui/MainWindow.h"
 #include "ui/MarkdownRenderer.h"
@@ -17,14 +18,20 @@
 #include <QEvent>
 #include <QFile>
 #include <QFileInfo>
+#include <QFrame>
 #include <QHash>
 #include <QImage>
+#include <QImageReader>
 #include <QKeySequence>
+#include <QLineEdit>
 #include <QPlainTextEdit>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QShortcut>
 #include <QTableWidget>
 #include <QTextBrowser>
+#include <QTextDocument>
+#include <QToolButton>
 #include <QSignalSpy>
 #include <QSqlDatabase>
 #include <QSqlError>
@@ -2068,6 +2075,94 @@ private slots:
         QCOMPARE(baseTable->rowCount(), 1);
         QCOMPARE(baseTable->item(0, 0)->text(), QStringLiteral("设计文档"));
 
+        // 3b. .base cards view UI: responsive cards, cover color/image, inline filter, mode toggle
+        {
+            QImage coverImg(24, 24, QImage::Format_ARGB32);
+            coverImg.fill(QColor(0x7c, 0x3a, 0xed));
+            QDir(vault).mkpath(QStringLiteral("assets"));
+            QVERIFY(coverImg.save(vault + QStringLiteral("/assets/book_cover.png")));
+
+            miniobsidian::ParsedNote cardA;
+            cardA.title = QStringLiteral("卡片笔记A");
+            cardA.tags = {QStringLiteral("目录")};
+            cardA.frontmatter.insert(QStringLiteral("封面色彩代码"), QStringLiteral("#91D6FF"));
+            cardA.frontmatter.insert(QStringLiteral("排序"), QStringLiteral("1"));
+            QVERIFY(rawRepo->createNote(QStringLiteral("卡片/卡片笔记A.md"),
+                                        QStringLiteral("---\n封面色彩代码: \"#91D6FF\"\ntags:\n  - 目录\n排序: 1\n---\n# 卡片笔记A\n"),
+                                        cardA));
+
+            miniobsidian::ParsedNote cardB;
+            cardB.title = QStringLiteral("卡片笔记B");
+            cardB.tags = {QStringLiteral("目录")};
+            cardB.frontmatter.insert(QStringLiteral("封面色彩代码"), QStringLiteral("assets/book_cover.png"));
+            cardB.frontmatter.insert(QStringLiteral("排序"), QStringLiteral("2"));
+            QVERIFY(rawRepo->createNote(QStringLiteral("卡片/卡片笔记B.md"),
+                                        QStringLiteral("---\n封面色彩代码: \"assets/book_cover.png\"\ntags:\n  - 目录\n排序: 2\n---\n# 卡片笔记B\n"),
+                                        cardB));
+
+            QFile cardBase(vault + QStringLiteral("/卡片目录.base"));
+            QVERIFY(cardBase.open(QIODevice::WriteOnly));
+            cardBase.write(
+                "views:\n"
+                "  - type: cards\n"
+                "    name: 卡片视图\n"
+                "    filters:\n"
+                "      and:\n"
+                "        - file.folder == \"卡片\"\n"
+                "    order:\n"
+                "      - file.name\n"
+                "      - 排序\n"
+                "    image: note.封面色彩代码\n"
+                "    imageAspectRatio: 0.4\n"
+                "    cardSize: 180\n"
+                "  - type: table\n"
+                "    name: 表格视图\n"
+                "    filters:\n"
+                "      and:\n"
+                "        - file.folder == \"卡片\"\n"
+                "    order:\n"
+                "      - file.name\n");
+            cardBase.close();
+            controller.syncVaultFromDisk(false);
+
+            emit window.baseTableRequested(QStringLiteral("卡片目录.base"), QStringLiteral("卡片视图"));
+            QCoreApplication::processEvents();
+            miniobsidian::BaseViewWidget* baseView = nullptr;
+            for (auto* candidate : window.findChildren<miniobsidian::BaseViewWidget*>()) {
+                if (candidate->basePath() == QStringLiteral("卡片目录.base")) {
+                    baseView = candidate;
+                    break;
+                }
+            }
+            QVERIFY(baseView != nullptr);
+            QVERIFY(baseView->isCardsMode());
+            const auto cards = baseView->findChildren<QFrame*>(QStringLiteral("BaseCardFrame"));
+            QCOMPARE(cards.size(), 2);
+
+            QSignalSpy cardClickSpy(&window, &miniobsidian::MainWindow::noteSelected);
+            QTest::mouseClick(cards.first(), Qt::LeftButton);
+            QCoreApplication::processEvents();
+            QCOMPARE(cardClickSpy.count(), 1);
+            QVERIFY(cardClickSpy.first().first().toString().startsWith(QStringLiteral("卡片/")));
+
+            // Filter cards inline
+            auto* filterEdit = baseView->findChild<QLineEdit*>(QStringLiteral("BaseFilterEdit"));
+            QVERIFY(filterEdit != nullptr);
+            filterEdit->setText(QStringLiteral("笔记B"));
+            QCoreApplication::processEvents();
+            QCOMPARE(baseView->findChildren<QFrame*>(QStringLiteral("BaseCardFrame")).size(), 1);
+            filterEdit->clear();
+            QCoreApplication::processEvents();
+            QCOMPARE(baseView->findChildren<QFrame*>(QStringLiteral("BaseCardFrame")).size(), 2);
+
+            // Toggle to Table mode via button
+            auto* tableBtn = baseView->findChild<QToolButton*>(QStringLiteral("BaseTableModeBtn"));
+            QVERIFY(tableBtn != nullptr);
+            tableBtn->click();
+            QCoreApplication::processEvents();
+            QVERIFY(!baseView->isCardsMode());
+        }
+
         // 4. Vault-wide find & replace updates multiple files and re-indexes them
         emit window.vaultReplaceRequested(QStringLiteral("TODO"),
                                           QStringLiteral("DONE"),
@@ -2225,6 +2320,88 @@ private slots:
 
         qunsetenv("MINIOBSIDIAN_FORCE_SESSION_STORE");
         Q_UNUSED(errSpy);
+    }
+
+    void testSvgRenderingSupport()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString vault = dir.path();
+        QVERIFY(QDir().mkpath(vault + QStringLiteral("/assets")));
+        QVERIFY(QDir().mkpath(vault + QStringLiteral("/notes")));
+
+        const QByteArray sampleSvg(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 120\">"
+            "<rect width=\"240\" height=\"120\" fill=\"#4f46e5\"/>"
+            "</svg>");
+        {
+            QFile f1(vault + QStringLiteral("/assets/diagram.svg"));
+            QVERIFY(f1.open(QIODevice::WriteOnly));
+            f1.write(sampleSvg);
+        }
+        {
+            QFile f2(vault + QStringLiteral("/assets/my diagram.svg"));
+            QVERIFY(f2.open(QIODevice::WriteOnly));
+            f2.write(sampleSvg);
+        }
+
+        const QString md = QStringLiteral(
+            "![[diagram.svg]]\n\n"
+            "![[diagram.svg|320]]\n\n"
+            "![架构图](assets/diagram.svg)\n\n"
+            "![空格图](<assets/my diagram.svg> \"说明\")\n\n"
+            "![编码图](assets/my%20diagram.svg)\n\n"
+            "![数据URI](data:image/svg+xml;base64,%1)\n\n"
+            "<svg viewBox=\"0 0 200 80\">\n"
+            "  <rect width=\"200\" height=\"80\" fill=\"#10b981\"/>\n"
+            "</svg>\n\n"
+            "行内徽标 <svg width=\"16\" height=\"16\"><circle cx=\"8\" cy=\"8\" r=\"6\"/></svg> 文本。\n\n"
+            "```svg\n"
+            "<svg viewBox=\"0 0 100 40\"><rect width=\"100\" height=\"40\" fill=\"#f59e0b\"/></svg>\n"
+            "```\n\n"
+            "<svg onload=\"alert(1)\"><script>alert(2)</script><circle cx=\"10\" cy=\"10\" r=\"5\"/></svg>\n\n"
+            "代码占位 `<svg><rect/></svg>` 保留原文。\n")
+                               .arg(QString::fromLatin1(sampleSvg.toBase64()));
+
+        const QString html = miniobsidian::renderMarkdownToHtml(
+            md, QStringLiteral("SVG测试"), miniobsidian::ThemeColors::lightTheme(),
+            vault, QStringLiteral("notes/SVG测试.md"), 600);
+
+        QVERIFY(!html.contains(QStringLiteral("附件未找到")));
+        QVERIFY(html.contains(QStringLiteral("diagram.svg")));
+        QVERIFY(html.contains(QStringLiteral("width=\"320\"")));
+        QVERIFY(html.contains(QStringLiteral("my diagram.svg"))
+                || html.contains(QStringLiteral("my%20diagram.svg")));
+        QVERIFY(html.contains(QStringLiteral("alt=\"架构图\"")));
+        QVERIFY(html.contains(QStringLiteral("alt=\"空格图\"")));
+        QVERIFY(html.contains(QStringLiteral("alt=\"编码图\"")));
+        QVERIFY(html.contains(QStringLiteral("src=\"data:image/svg+xml;base64,")));
+        QVERIFY(html.contains(QStringLiteral("&lt;svg&gt;&lt;rect/&gt;&lt;/svg&gt;")));
+
+        static const QRegularExpression dataRe(QStringLiteral("data:image/svg\\+xml;base64,([A-Za-z0-9+/=]+)"));
+        auto it = dataRe.globalMatch(html);
+        int svgCount = 0;
+        while (it.hasNext()) {
+            const auto match = it.next();
+            const QByteArray decoded = QByteArray::fromBase64(match.captured(1).toLatin1());
+            QVERIFY(!decoded.contains("<script"));
+            QVERIFY(!decoded.contains("onload="));
+            QVERIFY(decoded.contains("xmlns=\"http://www.w3.org/2000/svg\""));
+            const QImage renderedImg = QImage::fromData(decoded, "SVG");
+            QVERIFY2(!renderedImg.isNull(), "Qt SVG image plugin failed to decode rendered inline SVG");
+            ++svgCount;
+        }
+        QVERIFY2(svgCount >= 5, qPrintable(QString::number(svgCount)));
+
+        QTextDocument doc;
+        doc.setHtml(html);
+        const auto matchFirst = dataRe.match(html);
+        QVERIFY(matchFirst.hasMatch());
+        const QVariant res = doc.resource(
+            QTextDocument::ImageResource,
+            QUrl(QStringLiteral("data:image/svg+xml;base64,") + matchFirst.captured(1)));
+        QVERIFY2(res.isValid() && !qvariant_cast<QImage>(res).isNull(),
+                 "QTextDocument did not resolve data:image/svg+xml;base64 resource");
     }
 };
 

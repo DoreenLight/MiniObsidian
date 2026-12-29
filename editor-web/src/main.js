@@ -77,7 +77,228 @@ function normalizeTitleKey(raw) {
 }
 
 function isImageTarget(target) {
-  return /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(String(target || "").trim());
+  return /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i.test(String(target || "").trim().split("#")[0].trim());
+}
+
+function parseDimensionMeta(rawMeta) {
+  const m = /^(\d{1,4})(?:x(\d{1,4}))?$/i.exec(String(rawMeta || "").trim());
+  if (!m) return null;
+  return {
+    width: parseInt(m[1], 10),
+    height: m[2] ? parseInt(m[2], 10) : 0
+  };
+}
+
+function parseMarkdownImageTarget(rawInsideParens) {
+  const trimmed = String(rawInsideParens || "").trim();
+  if (!trimmed) return "";
+  let src = "";
+  if (trimmed.startsWith("<")) {
+    const endAngle = trimmed.indexOf(">");
+    if (endAngle <= 1) return "";
+    src = trimmed.slice(1, endAngle).trim();
+  } else if (/^data:/i.test(trimmed)) {
+    const titleMatch = /\s+["'(]/.exec(trimmed);
+    src = titleMatch ? trimmed.slice(0, titleMatch.index).trim() : trimmed;
+  } else {
+    const wsMatch = /\s/.exec(trimmed);
+    src = wsMatch ? trimmed.slice(0, wsMatch.index).trim() : trimmed;
+  }
+  const lower = src.toLowerCase();
+  if (!src || lower.startsWith("javascript:") || lower.startsWith("vbscript:") || lower.startsWith("data:text/")) {
+    return "";
+  }
+  if (lower.startsWith("data:") && !/^data:image\/(svg\+xml|png|jpe?g|gif|webp|bmp|x-icon|vnd\.microsoft\.icon)[;,]/i.test(lower)) {
+    return "";
+  }
+  return src;
+}
+
+function buildMarkdownImageHtml(rawAlt, rawParens) {
+  let alt = String(rawAlt || "");
+  let dims = null;
+  const pipeIdx = alt.lastIndexOf("|");
+  if (pipeIdx >= 0) {
+    const parsed = parseDimensionMeta(alt.slice(pipeIdx + 1));
+    if (parsed) {
+      dims = parsed;
+      alt = alt.slice(0, pipeIdx).trim();
+    }
+  }
+  const src = parseMarkdownImageTarget(rawParens);
+  if (!src) return "";
+  const styleParts = [];
+  if (dims && dims.width > 0) styleParts.push(`width:${dims.width}px`);
+  if (dims && dims.height > 0) styleParts.push(`height:${dims.height}px`);
+  const styleAttr = styleParts.length > 0 ? ` style="${styleParts.join(";")}"` : "";
+  return `<img class="mo-md-img" src="${escapeHtml(resolveAssetUrl(src))}" alt="${escapeHtml(alt)}"${styleAttr} />`;
+}
+
+function parseStandaloneMarkdownImage(trimmedLine) {
+  if (!trimmedLine.startsWith("![")) return null;
+  const closeBracket = trimmedLine.indexOf("]", 2);
+  if (closeBracket < 2 || trimmedLine[closeBracket + 1] !== "(") return null;
+  let depth = 1;
+  let p = closeBracket + 2;
+  while (p < trimmedLine.length && depth > 0) {
+    if (trimmedLine[p] === "\\" && p + 1 < trimmedLine.length) {
+      p += 2;
+      continue;
+    }
+    if (trimmedLine[p] === "(") depth++;
+    else if (trimmedLine[p] === ")") depth--;
+    if (depth === 0) break;
+    p++;
+  }
+  if (depth !== 0 || p !== trimmedLine.length - 1) return null;
+  let alt = trimmedLine.slice(2, closeBracket);
+  let width = 0;
+  let height = 0;
+  const pipeIdx = alt.lastIndexOf("|");
+  if (pipeIdx >= 0) {
+    const parsed = parseDimensionMeta(alt.slice(pipeIdx + 1));
+    if (parsed) {
+      width = parsed.width;
+      height = parsed.height;
+      alt = alt.slice(0, pipeIdx).trim();
+    }
+  }
+  const src = parseMarkdownImageTarget(trimmedLine.slice(closeBracket + 2, p));
+  if (!src) return null;
+  return { alt, src, width, height };
+}
+
+function sanitizeSvgStyleText(cssText) {
+  return String(cssText || "")
+    .replace(/javascript\s*:/gi, "")
+    .replace(/vbscript\s*:/gi, "")
+    .replace(/expression\s*\(/gi, "")
+    .replace(/@import\b[^;]*(;|$)/gi, "")
+    .replace(/behavior\s*:/gi, "")
+    .replace(/-moz-binding\s*:/gi, "")
+    .replace(/url\(\s*['"]?\s*(?:javascript|vbscript|file):[^)]*\)/gi, "none");
+}
+
+function isSafeSvgHref(rawVal) {
+  const normalized = String(rawVal || "").replace(/[\u0000-\u0020]+/g, "").toLowerCase();
+  if (!normalized) return false;
+  if (/^(javascript|vbscript|file):/i.test(normalized)) return false;
+  if (normalized.startsWith("data:")) {
+    return /^data:image\/(png|jpe?g|gif|webp|bmp);/i.test(normalized);
+  }
+  return true;
+}
+
+function sanitizeSvgElementTree(svgEl) {
+  const forbiddenTags = new Set([
+    "script", "iframe", "object", "embed", "applet", "meta", "link", "base",
+    "form", "input", "button", "textarea", "select", "audio", "video"
+  ]);
+  const walk = (node) => {
+    const children = Array.from(node.children || []);
+    for (const child of children) {
+      const tag = (child.localName || child.tagName || "").toLowerCase();
+      if (forbiddenTags.has(tag)) {
+        child.remove();
+        continue;
+      }
+      if (tag === "style") {
+        child.textContent = sanitizeSvgStyleText(child.textContent);
+      }
+      for (const attr of Array.from(child.attributes || [])) {
+        const name = attr.name.toLowerCase();
+        if (name.startsWith("on") || name === "srcdoc" || name === "formaction" || name === "xlink:actuate" || name === "xlink:show") {
+          child.removeAttribute(attr.name);
+          continue;
+        }
+        if (name === "href" || name === "xlink:href" || name === "src" || name === "action") {
+          if (!isSafeSvgHref(attr.value)) {
+            child.removeAttribute(attr.name);
+          }
+          continue;
+        }
+        if (name === "style") {
+          child.setAttribute(attr.name, sanitizeSvgStyleText(attr.value));
+        }
+      }
+      walk(child);
+    }
+  };
+  for (const attr of Array.from(svgEl.attributes || [])) {
+    const name = attr.name.toLowerCase();
+    if (name.startsWith("on") || name === "srcdoc" || name === "formaction") {
+      svgEl.removeAttribute(attr.name);
+    } else if (name === "style") {
+      svgEl.setAttribute(attr.name, sanitizeSvgStyleText(attr.value));
+    }
+  }
+  walk(svgEl);
+}
+
+function sanitizeSvgMarkup(rawSvg) {
+  let text = String(rawSvg || "").trim();
+  if (!text) return "";
+  text = text.replace(/^(?:\s*<\?xml[\s\S]*?\?>\s*)+/i, "");
+  text = text.replace(/^(?:\s*<!DOCTYPE[\s\S]*?>\s*)+/i, "").trim();
+  if (!/^<svg(?=\s|>|\/)/i.test(text) || !/<\/svg>\s*$/i.test(text)) {
+    return "";
+  }
+  let prepared = text.replace(/^<svg\b([^>]*)>/i, (full, attrs) => {
+    let nextAttrs = attrs;
+    if (!/\bxmlns\s*=/i.test(nextAttrs)) {
+      nextAttrs += ' xmlns="http://www.w3.org/2000/svg"';
+    }
+    if (/\bxlink:/i.test(text) && !/\bxmlns:xlink\s*=/i.test(nextAttrs)) {
+      nextAttrs += ' xmlns:xlink="http://www.w3.org/1999/xlink"';
+    }
+    return `<svg${nextAttrs}>`;
+  });
+
+  let svgEl = null;
+  try {
+    const doc = new DOMParser().parseFromString(prepared, "image/svg+xml");
+    if (!doc.querySelector("parsererror") && doc.documentElement && doc.documentElement.tagName.toLowerCase() === "svg") {
+      svgEl = doc.documentElement;
+    }
+  } catch {}
+
+  if (!svgEl) {
+    try {
+      const tpl = document.createElement("template");
+      tpl.innerHTML = prepared;
+      const found = tpl.content.querySelector("svg");
+      if (found) {
+        if (!found.getAttribute("xmlns")) {
+          found.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+        }
+        svgEl = found;
+      }
+    } catch {}
+  }
+  if (!svgEl) return "";
+
+  sanitizeSvgElementTree(svgEl);
+  if (!svgEl.hasAttribute("width") && !svgEl.hasAttribute("height")) {
+    const vb = (svgEl.getAttribute("viewBox") || "").trim().split(/[\s,]+/);
+    if (vb.length === 4) {
+      const vbW = parseFloat(vb[2]);
+      const vbH = parseFloat(vb[3]);
+      if (Number.isFinite(vbW) && vbW > 0 && Number.isFinite(vbH) && vbH > 0) {
+        svgEl.setAttribute("width", String(vbW));
+      }
+    }
+  }
+  return new XMLSerializer().serializeToString(svgEl);
+}
+
+function svgElementToDataUrl(svgEl) {
+  if (!svgEl) return "";
+  const clone = svgEl.cloneNode(true);
+  if (!clone.getAttribute("xmlns")) {
+    clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+  }
+  const xml = new XMLSerializer().serializeToString(clone);
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(xml)}`;
 }
 
 function parseEmbedSpec(inner) {
@@ -126,14 +347,20 @@ function fuzzyScore(needle, haystack) {
 }
 
 class ImageWidget extends WidgetType {
-  constructor(src, alt, width) {
+  constructor(src, alt, width = 0, height = 0) {
     super();
     this.src = src;
     this.alt = alt;
     this.width = width;
+    this.height = height;
   }
   eq(other) {
-    return other.src === this.src && other.alt === this.alt && other.width === this.width;
+    return (
+      other.src === this.src &&
+      other.alt === this.alt &&
+      other.width === this.width &&
+      other.height === this.height
+    );
   }
   toDOM() {
     const img = document.createElement("img");
@@ -143,10 +370,170 @@ class ImageWidget extends WidgetType {
     if (this.width > 0) {
       img.style.width = `${this.width}px`;
     }
+    if (this.height > 0) {
+      img.style.height = `${this.height}px`;
+    }
     img.addEventListener("click", () => openLightbox(img.src));
     return img;
   }
 }
+
+class SvgWidget extends WidgetType {
+  constructor(rawSvg, sanitizedSvg) {
+    super();
+    this.rawSvg = rawSvg;
+    this.sanitizedSvg = sanitizedSvg;
+  }
+  eq(other) {
+    return other.sanitizedSvg === this.sanitizedSvg;
+  }
+  toDOM() {
+    const wrap = document.createElement("div");
+    wrap.className = "cm-widget-svg mo-svg-block";
+    wrap.innerHTML = this.sanitizedSvg;
+    const zoomBtn = document.createElement("button");
+    zoomBtn.type = "button";
+    zoomBtn.className = "mo-svg-zoom-btn";
+    zoomBtn.title = "放大查看 SVG";
+    zoomBtn.textContent = "⤢";
+    zoomBtn.addEventListener("mousedown", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+    });
+    zoomBtn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const svgEl = wrap.querySelector("svg");
+      if (svgEl) openLightbox(svgElementToDataUrl(svgEl));
+    });
+    wrap.appendChild(zoomBtn);
+    return wrap;
+  }
+}
+
+const setModeRefreshEffect = StateEffect.define();
+
+function countSvgTagDelta(lineText) {
+  const opens = (lineText.match(/<svg(?=\s|>|\/)/gi) || []).length;
+  const closes = (lineText.match(/<\/svg>/gi) || []).length;
+  return opens - closes;
+}
+
+function buildSvgBlockDecorations(state) {
+  if (currentMode !== "live") {
+    return Decoration.none;
+  }
+  const activeRanges = state.selection.ranges.map((r) => ({
+    fromLine: state.doc.lineAt(r.from).number,
+    toLine: state.doc.lineAt(r.to).number
+  }));
+  const overlapsSelection = (startLn, endLn) =>
+    activeRanges.some((r) => r.fromLine <= endLn && r.toLine >= startLn);
+
+  const builder = new RangeSetBuilder();
+  const totalLines = state.doc.lines;
+  let ln = 1;
+
+  if (totalLines >= 1 && state.doc.line(1).text.trim() === "---") {
+    ln = 2;
+    while (ln <= totalLines) {
+      const t = state.doc.line(ln).text.trim();
+      if (t === "---" || t === "...") {
+        ln++;
+        break;
+      }
+      ln++;
+    }
+  }
+
+  while (ln <= totalLines) {
+    const lineObj = state.doc.line(ln);
+    const trimmed = lineObj.text.trim();
+
+    const fenceMatch = /^(`{3,}|~{3,})(.*)$/.exec(trimmed);
+    if (fenceMatch) {
+      const fenceChar = fenceMatch[1][0];
+      const fenceLen = fenceMatch[1].length;
+      const lang = fenceMatch[2].trim().toLowerCase();
+      const startLn = ln;
+      const codeLines = [];
+      ln++;
+      while (ln <= totalLines) {
+        const curTrim = state.doc.line(ln).text.trim();
+        if (curTrim.length >= fenceLen && curTrim === fenceChar.repeat(curTrim.length)) {
+          break;
+        }
+        codeLines.push(state.doc.line(ln).text);
+        ln++;
+      }
+      const endLn = Math.min(ln, totalLines);
+      if (lang === "svg") {
+        const sanitized = sanitizeSvgMarkup(codeLines.join("\n"));
+        if (sanitized && !overlapsSelection(startLn, endLn)) {
+          builder.add(
+            state.doc.line(startLn).from,
+            state.doc.line(endLn).to,
+            Decoration.replace({ widget: new SvgWidget(codeLines.join("\n"), sanitized), block: true })
+          );
+        }
+      }
+      ln = endLn + 1;
+      continue;
+    }
+
+    const startsRawSvg =
+      /^<svg(?=\s|>|\/)/i.test(trimmed) ||
+      (/^<\?xml\b/i.test(trimmed) &&
+        ((/<svg(?=\s|>|\/)/i.test(trimmed)) ||
+          (ln + 1 <= totalLines && /^<svg(?=\s|>|\/)/i.test(state.doc.line(ln + 1).text.trim()))));
+
+    if (startsRawSvg) {
+      const startLn = ln;
+      const svgLines = [];
+      let depth = 0;
+      let sawOpen = false;
+      while (ln <= totalLines && svgLines.length < 2000) {
+        const curText = state.doc.line(ln).text;
+        svgLines.push(curText);
+        if (/<svg(?=\s|>|\/)/i.test(curText)) sawOpen = true;
+        depth += countSvgTagDelta(curText);
+        if (sawOpen && depth <= 0 && /<\/svg>/i.test(curText)) {
+          break;
+        }
+        ln++;
+      }
+      const endLn = Math.min(ln, totalLines);
+      const rawSvg = svgLines.join("\n");
+      const sanitized = sanitizeSvgMarkup(rawSvg);
+      if (sanitized && !overlapsSelection(startLn, endLn)) {
+        builder.add(
+          state.doc.line(startLn).from,
+          state.doc.line(endLn).to,
+          Decoration.replace({ widget: new SvgWidget(rawSvg, sanitized), block: true })
+        );
+      }
+      ln = endLn + 1;
+      continue;
+    }
+
+    ln++;
+  }
+  return builder.finish();
+}
+
+const svgBlockField = StateField.define({
+  create(state) {
+    return buildSvgBlockDecorations(state);
+  },
+  update(value, tr) {
+    const refresh = tr.effects.some((e) => e.is(setModeRefreshEffect));
+    if (tr.docChanged || tr.selection || refresh) {
+      return buildSvgBlockDecorations(tr.state);
+    }
+    return value;
+  },
+  provide: (f) => EditorView.decorations.from(f)
+});
 
 class EmbedWidget extends WidgetType {
   constructor(key, target, anchor, cachedMd) {
@@ -194,6 +581,12 @@ class EmbedWidget extends WidgetType {
         if (ext) {
           ev.preventDefault();
           host?.onExternalUrlClicked?.(ext.getAttribute("href") || "");
+          return;
+        }
+        const card = ev.target.closest(".mo-base-card");
+        if (card) {
+          const target = card.getAttribute("data-target") || "";
+          if (target) host?.onWikilinkClicked?.(target, "");
         }
       });
     }
@@ -285,11 +678,13 @@ function buildLiveDecorations(editorView) {
           const parts = embedMatch[1].split("|");
           const target = parts[0].trim();
           if (isImageTarget(target)) {
-            const width = parts[1] && /^\d+$/.test(parts[1].trim()) ? parseInt(parts[1].trim(), 10) : 0;
+            const dims = parts[1] ? parseDimensionMeta(parts[1]) : null;
             builder.add(
               line.from,
               line.to,
-              Decoration.replace({ widget: new ImageWidget(target, target, width) })
+              Decoration.replace({
+                widget: new ImageWidget(target, target, dims ? dims.width : 0, dims ? dims.height : 0)
+              })
             );
             pos = line.to + 1;
             continue;
@@ -306,6 +701,19 @@ function buildLiveDecorations(editorView) {
             pos = line.to + 1;
             continue;
           }
+        }
+
+        const mdImg = parseStandaloneMarkdownImage(trimmed);
+        if (mdImg) {
+          builder.add(
+            line.from,
+            line.to,
+            Decoration.replace({
+              widget: new ImageWidget(mdImg.src, mdImg.alt, mdImg.width, mdImg.height)
+            })
+          );
+          pos = line.to + 1;
+          continue;
         }
       }
 
@@ -365,25 +773,90 @@ const livePreviewPlugin = ViewPlugin.fromClass(
 );
 
 function renderInlineReading(raw) {
-  let out = escapeHtml(raw);
-  out = out.replace(/`([^`\n]+)`/g, (_, code) => `<code class="mo-code">${code}</code>`);
-  out = out.replace(/\$([^$\n]+)\$/g, (_, tex) => {
-    try {
-      return katex.renderToString(tex, { displayMode: false, throwOnError: false });
-    } catch {
-      return `$${tex}$`;
-    }
+  const placeholders = [];
+  const stash = (html) => {
+    const token = `\uE000MO_PH_${placeholders.length}\uE001`;
+    placeholders.push(html);
+    return token;
+  };
+
+  let text = String(raw || "");
+
+  // 1. Stash inline code spans first so `<svg>` inside backticks remains literal code
+  text = text.replace(/`([^`\n]+)`/g, (_, code) => stash(`<code class="mo-code">${escapeHtml(code)}</code>`));
+
+  // 2. Stash inline <svg>...</svg> elements before HTML escaping
+  text = text.replace(/<svg(?=\s|>|\/)[\s\S]*?<\/svg>/gi, (match) => {
+    const sanitized = sanitizeSvgMarkup(match);
+    if (!sanitized) return match;
+    return stash(`<span class="mo-svg-inline" title="点击放大查看">${sanitized}</span>`);
   });
-  out = out.replace(/!\[\[([^\]]+)\]\]/g, (_, inner) => {
+
+  // 3. Stash standard Markdown images ![alt](url) with balanced parentheses
+  let imgOut = "";
+  for (let i = 0; i < text.length; ) {
+    if (text[i] === "!" && text[i + 1] === "[") {
+      const closeBracket = text.indexOf("]", i + 2);
+      if (closeBracket >= i + 2 && text[closeBracket + 1] === "(") {
+        let depth = 1;
+        let p = closeBracket + 2;
+        while (p < text.length && depth > 0) {
+          if (text[p] === "\\" && p + 1 < text.length) {
+            p += 2;
+            continue;
+          }
+          if (text[p] === "(") depth++;
+          else if (text[p] === ")") depth--;
+          if (depth === 0) break;
+          p++;
+        }
+        if (depth === 0 && p < text.length) {
+          const renderedImg = buildMarkdownImageHtml(
+            text.slice(i + 2, closeBracket),
+            text.slice(closeBracket + 2, p)
+          );
+          if (renderedImg) {
+            imgOut += stash(renderedImg);
+            i = p + 1;
+            continue;
+          }
+        }
+      }
+    }
+    imgOut += text[i];
+    i++;
+  }
+  text = imgOut;
+
+  // 4. Stash Obsidian image & note embeds ![[...]]
+  text = text.replace(/!\[\[([^\]]+)\]\]/g, (_, inner) => {
     const parts = inner.split("|");
     const target = parts[0].trim();
     const meta = (parts[1] || "").trim();
     if (!isImageTarget(target)) {
       const spec = parseEmbedSpec(inner);
-      return `<a href="#" class="wikilink" data-target="${escapeHtml(spec.target)}" data-anchor="${escapeHtml(spec.anchor)}">${escapeHtml(spec.key || inner)}</a>`;
+      return stash(
+        `<a href="#" class="wikilink" data-target="${escapeHtml(spec.target)}" data-anchor="${escapeHtml(spec.anchor)}">${escapeHtml(spec.key || inner)}</a>`
+      );
     }
-    const widthAttr = /^\d+$/.test(meta) ? ` style="width:${meta}px"` : "";
-    return `<img src="${escapeHtml(resolveAssetUrl(target))}" alt="${escapeHtml(target)}"${widthAttr} />`;
+    const dims = parseDimensionMeta(meta);
+    const styleParts = [];
+    if (dims && dims.width > 0) styleParts.push(`width:${dims.width}px`);
+    if (dims && dims.height > 0) styleParts.push(`height:${dims.height}px`);
+    const styleAttr = styleParts.length > 0 ? ` style="${styleParts.join(";")}"` : "";
+    return stash(`<img src="${escapeHtml(resolveAssetUrl(target))}" alt="${escapeHtml(target)}"${styleAttr} />`);
+  });
+
+  // 5. Escape remaining plain text
+  let out = escapeHtml(text);
+
+  // 6. Stash inline KaTeX and links so underscores/hashes in attributes aren't re-formatted
+  out = out.replace(/\$([^$\n]+)\$/g, (_, tex) => {
+    try {
+      return stash(katex.renderToString(tex, { displayMode: false, throwOnError: false }));
+    } catch {
+      return `$${tex}$`;
+    }
   });
   out = out.replace(/\[\[([^\]]+)\]\]/g, (_, inner) => {
     const [left, alias] = inner.split("|");
@@ -392,16 +865,87 @@ function renderInlineReading(raw) {
     const cleanAnchor = (anchor || "").trim();
     const label = (alias || "").trim() || inner.trim();
     const exists = !cleanTarget || knownTitles.has(normalizeTitleKey(cleanTarget));
-    return `<a href="#" class="${exists ? "wikilink" : "wikilink dangling"}" data-target="${escapeHtml(cleanTarget)}" data-anchor="${escapeHtml(cleanAnchor)}">${escapeHtml(label)}</a>`;
+    return stash(
+      `<a href="#" class="${exists ? "wikilink" : "wikilink dangling"}" data-target="${escapeHtml(cleanTarget)}" data-anchor="${escapeHtml(cleanAnchor)}">${escapeHtml(label)}</a>`
+    );
   });
-  out = out.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, url) => `<a href="${escapeHtml(url)}" class="ext-link">${label}</a>`);
+  out = out.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, url) =>
+    stash(`<a href="${escapeHtml(url)}" class="ext-link">${label}</a>`)
+  );
+
+  // 7. Inline formatting & tags
   out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   out = out.replace(/(?<!\*)\*([^*]+)\*(?!\*)/g, "<em>$1</em>");
   out = out.replace(/(^|[\s(])_([^_\n]+)_/g, "$1<em>$2</em>");
   out = out.replace(/==([^=]+)==/g, '<mark class="mo-mark">$1</mark>');
   out = out.replace(/~~([^~]+)~~/g, "<del>$1</del>");
   out = out.replace(/(^|\s)#([\p{L}\p{N}_/-]+)/gu, '$1<span class="mo-tag">#$2</span>');
-  return out;
+
+  // 8. Restore stashed HTML tokens
+  return out.replace(/\uE000MO_PH_(\d+)\uE001/g, (_, idxStr) => placeholders[Number(idxStr)] ?? "");
+}
+
+function renderBaseCardsHtml(jsonText) {
+  let data = null;
+  try {
+    data = JSON.parse(jsonText);
+  } catch {
+    return `<pre>${escapeHtml(jsonText)}</pre>`;
+  }
+  const cols = Array.isArray(data?.columns) ? data.columns : [];
+  const rows = Array.isArray(data?.rows) ? data.rows : [];
+  const rowPaths = Array.isArray(data?.rowPaths) ? data.rowPaths : [];
+  const rowImages = Array.isArray(data?.rowImages) ? data.rowImages : [];
+  const cardSize = Math.max(130, Math.min(320, Number(data?.cardSize) || 190));
+  const aspect = Math.max(0.25, Math.min(2.5, Number(data?.imageAspectRatio) || 0.75));
+  const fit = data?.imageFit === "contain" ? "contain" : "cover";
+  const hasImgCol = Boolean(data?.imageProperty);
+  const coverHeight = Math.max(52, Math.min(240, Math.round(cardSize * aspect)));
+
+  const cleanText = (s) => String(s || "").replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2").replace(/\[\[([^\]]+)\]\]/g, "$1").trim();
+  const extractImgToken = (raw) => {
+    let t = String(raw || "").trim();
+    if (!t || (t.startsWith("{{") && t.endsWith("}}"))) return "";
+    if (t.startsWith("![[") && t.endsWith("]]")) t = t.slice(3, -2).trim();
+    else if (t.startsWith("[[") && t.endsWith("]]")) t = t.slice(2, -2).trim();
+    const pipe = t.indexOf("|");
+    if (pipe >= 0) t = t.slice(0, pipe).trim();
+    return t;
+  };
+
+  if (rows.length === 0) {
+    return '<div class="mo-embed-loading">（暂无匹配卡片）</div>';
+  }
+
+  const cardsHtml = rows.map((row, idx) => {
+    const title = cleanText(row[0]) || rowPaths[idx] || "未命名";
+    const relPath = String(rowPaths[idx] || "");
+    const linkTarget = relPath.replace(/\.md$/i, "");
+    const coverToken = extractImgToken(rowImages[idx]);
+
+    let coverHtml = "";
+    if (hasImgCol || coverToken) {
+      if (/^#[0-9a-fA-F]{3,8}$/.test(coverToken) || /^rgb\(/i.test(coverToken)) {
+        coverHtml = `<div class="mo-base-card-cover" style="height:${coverHeight}px;background:${escapeHtml(coverToken)};"><span>${escapeHtml(title.slice(0, 1))}</span></div>`;
+      } else if (coverToken) {
+        const src = /^https?:\/\//i.test(coverToken) ? coverToken : resolveAssetUrl(coverToken);
+        coverHtml = `<div class="mo-base-card-cover" style="height:${coverHeight}px;"><img src="${escapeHtml(src)}" alt="${escapeHtml(title)}" style="object-fit:${fit};" /></div>`;
+      } else {
+        coverHtml = `<div class="mo-base-card-cover mo-base-card-cover-empty" style="height:${coverHeight}px;"><span>${escapeHtml(title.slice(0, 1))}</span></div>`;
+      }
+    }
+
+    const propsHtml = [];
+    for (let c = 1; c < cols.length && c < row.length && propsHtml.length < 4; c++) {
+      const val = cleanText(row[c]);
+      if (!val) continue;
+      propsHtml.push(`<div class="mo-base-card-prop"><span>${escapeHtml(cols[c])}:</span> ${escapeHtml(val)}</div>`);
+    }
+
+    return `<div class="mo-base-card" data-target="${escapeHtml(linkTarget)}">${coverHtml}<div class="mo-base-card-body"><div class="mo-base-card-title"><a href="#" class="wikilink" data-target="${escapeHtml(linkTarget)}" data-anchor="">${escapeHtml(title)}</a></div>${propsHtml.join("")}</div></div>`;
+  }).join("");
+
+  return `<div class="mo-base-cards-grid" style="--mo-card-size:${cardSize}px;">${cardsHtml}</div>`;
 }
 
 function renderMarkdownBodyHtml(mdText, depth = 0) {
@@ -450,18 +994,44 @@ function renderMarkdownBodyHtml(mdText, depth = 0) {
       }
     }
 
-    if (trimmed.startsWith("```")) {
-      const lang = trimmed.slice(3).trim();
+    const fenceMatch = /^(`{3,}|~{3,})(.*)$/.exec(trimmed);
+    if (fenceMatch) {
+      const fenceChar = fenceMatch[1][0];
+      const fenceLen = fenceMatch[1].length;
+      const lang = fenceMatch[2].trim();
       const codeLines = [];
       i++;
-      while (i < lines.length && !lines[i].trim().startsWith("```")) {
+      while (i < lines.length) {
+        const curTrim = lines[i].trim();
+        if (curTrim.length >= fenceLen && curTrim === fenceChar.repeat(curTrim.length)) {
+          break;
+        }
         codeLines.push(lines[i]);
         i++;
       }
       i++;
       const codeText = codeLines.join("\n");
-      if (lang.toLowerCase() === "mermaid") {
+      if (lang.toLowerCase() === "miniobsidian-base-cards") {
+        parts.push(renderBaseCardsHtml(codeText));
+      } else if (lang.toLowerCase() === "mermaid") {
         parts.push(`<div class="mo-mermaid-wrap"><div class="mermaid">${escapeHtml(codeText)}</div></div>`);
+      } else if (lang.toLowerCase() === "svg") {
+        const sanitizedSvg = sanitizeSvgMarkup(codeText);
+        let highlighted = escapeHtml(codeText);
+        try {
+          highlighted = hljs.getLanguage("xml")
+            ? hljs.highlight(codeText, { language: "xml" }).value
+            : hljs.highlightAuto(codeText).value;
+        } catch {}
+        if (sanitizedSvg) {
+          parts.push(
+            `<div class="mo-svg-card"><div class="mo-code-header"><span>svg</span><div class="mo-code-header-actions"><button type="button" class="mo-svg-toggle-btn">源码</button><button type="button" class="mo-copy-btn" data-code="${escapeHtml(codeText)}">复制</button></div></div><div class="mo-svg-block">${sanitizedSvg}</div><pre class="mo-svg-source" hidden><code>${highlighted}</code></pre></div>`
+          );
+        } else {
+          parts.push(
+            `<div class="mo-code-block"><div class="mo-code-header"><span>svg</span><button type="button" class="mo-copy-btn" data-code="${escapeHtml(codeText)}">复制</button></div><pre><code>${highlighted}</code></pre></div>`
+          );
+        }
       } else {
         let highlighted = escapeHtml(codeText);
         try {
@@ -470,10 +1040,39 @@ function renderMarkdownBodyHtml(mdText, depth = 0) {
             : hljs.highlightAuto(codeText).value;
         } catch {}
         parts.push(
-          `<div class="mo-code-block"><div class="mo-code-header"><span>${escapeHtml(lang || "text")}</span><button class="mo-copy-btn" data-code="${escapeHtml(codeText)}">复制</button></div><pre><code>${highlighted}</code></pre></div>`
+          `<div class="mo-code-block"><div class="mo-code-header"><span>${escapeHtml(lang || "text")}</span><button type="button" class="mo-copy-btn" data-code="${escapeHtml(codeText)}">复制</button></div><pre><code>${highlighted}</code></pre></div>`
         );
       }
       continue;
+    }
+
+    const startsBlockSvg =
+      /^<svg(?=\s|>|\/)/i.test(trimmed) ||
+      (/^<\?xml\b/i.test(trimmed) &&
+        ((/<svg(?=\s|>|\/)/i.test(trimmed)) ||
+          (i + 1 < lines.length && /^<svg(?=\s|>|\/)/i.test(lines[i + 1].trim()))));
+    if (startsBlockSvg) {
+      let j = i;
+      const svgLines = [];
+      let depth = 0;
+      let sawOpen = false;
+      while (j < lines.length && svgLines.length < 2000) {
+        const curLine = lines[j];
+        svgLines.push(curLine);
+        if (/<svg(?=\s|>|\/)/i.test(curLine)) sawOpen = true;
+        depth += countSvgTagDelta(curLine);
+        if (sawOpen && depth <= 0 && /<\/svg>/i.test(curLine)) {
+          j++;
+          break;
+        }
+        j++;
+      }
+      const sanitizedSvg = sanitizeSvgMarkup(svgLines.join("\n"));
+      if (sanitizedSvg) {
+        parts.push(`<div class="mo-svg-block">${sanitizedSvg}</div>`);
+        i = j;
+        continue;
+      }
     }
 
     if (trimmed === "$$") {
@@ -511,7 +1110,10 @@ function renderMarkdownBodyHtml(mdText, depth = 0) {
       if (cm) {
         const collapsed = cm[2] === "-" ? " collapsed" : "";
         const title = cm[3] || cm[1].toUpperCase();
-        const bodyHtml = qLines.slice(1).map((l) => `<p>${renderInlineReading(l)}</p>`).join("");
+        const innerMd = qLines.slice(1).join("\n");
+        const bodyHtml = depth < 2
+          ? renderMarkdownBodyHtml(innerMd, depth + 1)
+          : qLines.slice(1).map((l) => `<p>${renderInlineReading(l)}</p>`).join("");
         parts.push(`<div class="mo-callout${collapsed}"><div class="mo-callout-title">${escapeHtml(title)}</div><div class="mo-callout-body">${bodyHtml}</div></div>`);
       } else {
         parts.push(`<blockquote>${qLines.map((l) => `<p>${renderInlineReading(l)}</p>`).join("")}</blockquote>`);
@@ -902,6 +1504,7 @@ function initEditor() {
         markdown(),
         search(),
         flashLineField,
+        svgBlockField,
         livePreviewPlugin,
         customKeys,
         EditorView.updateListener.of((update) => {
@@ -1000,7 +1603,7 @@ function syncModeUi() {
   } else {
     ed.hidden = false;
     rd.hidden = true;
-    if (view) view.dispatch({});
+    if (view) view.dispatch({ effects: setModeRefreshEffect.of(currentMode) });
   }
 }
 
@@ -1143,6 +1746,19 @@ document.addEventListener("DOMContentLoaded", () => {
   initEditor();
   const rd = document.getElementById("reading-pane");
   rd.addEventListener("click", (ev) => {
+    const svgToggleBtn = ev.target.closest(".mo-svg-toggle-btn");
+    if (svgToggleBtn) {
+      const card = svgToggleBtn.closest(".mo-svg-card");
+      const previewEl = card?.querySelector(".mo-svg-block");
+      const sourceEl = card?.querySelector(".mo-svg-source");
+      if (previewEl && sourceEl) {
+        const showingSource = !sourceEl.hidden;
+        sourceEl.hidden = showingSource;
+        previewEl.hidden = !showingSource;
+        svgToggleBtn.textContent = showingSource ? "源码" : "预览";
+      }
+      return;
+    }
     const copyBtn = ev.target.closest(".mo-copy-btn");
     if (copyBtn) {
       const code = copyBtn.getAttribute("data-code") || "";
@@ -1168,8 +1784,19 @@ document.addEventListener("DOMContentLoaded", () => {
       host?.onExternalUrlClicked?.(ext.getAttribute("href") || "");
       return;
     }
+    const card = ev.target.closest(".mo-base-card");
+    if (card) {
+      const target = card.getAttribute("data-target") || "";
+      if (target) host?.onWikilinkClicked?.(target, "");
+      return;
+    }
     if (ev.target.tagName === "IMG") {
       openLightbox(ev.target.src);
+      return;
+    }
+    const inlineSvg = ev.target.closest(".mo-svg-block svg, .mo-svg-inline svg");
+    if (inlineSvg) {
+      openLightbox(svgElementToDataUrl(inlineSvg));
       return;
     }
     const cb = ev.target.closest(".mo-task-cb");

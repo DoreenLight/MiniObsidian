@@ -27,6 +27,10 @@ struct BaseViewDef {
     BaseFilterGroup filters;
     QStringList order;
     QVector<BaseSortRule> sort;
+    QString imageProperty;
+    QString imageFit = QStringLiteral("cover");
+    double imageAspectRatio = 0.75;
+    int cardSize = 200;
 };
 
 struct BaseFileDef {
@@ -205,6 +209,25 @@ BaseFileDef parseBaseYaml(const QString& yamlText)
                             currentView->type = v;
                         } else if (k == QStringLiteral("name")) {
                             currentView->name = v;
+                        } else if (k == QStringLiteral("image")) {
+                            currentView->imageProperty = v;
+                        } else if (k == QStringLiteral("imageFit")) {
+                            const QString lower = v.toLower();
+                            if (lower == QLatin1String("contain") || lower == QLatin1String("cover")) {
+                                currentView->imageFit = lower;
+                            }
+                        } else if (k == QStringLiteral("imageAspectRatio")) {
+                            bool ok = false;
+                            const double r = v.toDouble(&ok);
+                            if (ok && r >= 0.1 && r <= 4.0) {
+                                currentView->imageAspectRatio = r;
+                            }
+                        } else if (k == QStringLiteral("cardSize")) {
+                            bool ok = false;
+                            const int sz = v.toInt(&ok);
+                            if (ok && sz >= 80 && sz <= 600) {
+                                currentView->cardSize = sz;
+                            }
                         }
                     }
                 }
@@ -950,6 +973,13 @@ BaseTableResult BaseQueryEngine::evaluateYaml(const INoteRepository& repo,
         }
     }
     result.viewName = activeView.name;
+    result.viewType = (activeView.type.compare(QStringLiteral("cards"), Qt::CaseInsensitive) == 0)
+        ? QStringLiteral("cards")
+        : QStringLiteral("table");
+    result.imageProperty = activeView.imageProperty;
+    result.imageFit = activeView.imageFit;
+    result.imageAspectRatio = activeView.imageAspectRatio;
+    result.cardSize = activeView.cardSize;
 
     QStringList orderCols = activeView.order;
     if (orderCols.isEmpty()) {
@@ -1004,6 +1034,7 @@ BaseTableResult BaseQueryEngine::evaluateYaml(const INoteRepository& repo,
 
     result.rows.reserve(matched.size());
     result.rowPaths.reserve(matched.size());
+    result.rowImages.reserve(matched.size());
     for (const EvalNoteContext& ctx : matched) {
         QStringList row;
         row.reserve(orderCols.size());
@@ -1012,6 +1043,9 @@ BaseTableResult BaseQueryEngine::evaluateYaml(const INoteRepository& repo,
         }
         result.rows.append(std::move(row));
         result.rowPaths.append(ctx.meta.relPath);
+        result.rowImages.append(activeView.imageProperty.isEmpty()
+                                    ? QString()
+                                    : ctx.propValue(activeView.imageProperty).trimmed());
     }
     return result;
 }

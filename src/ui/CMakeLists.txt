@@ -1,6 +1,8 @@
 set(MINIOBSIDIAN_UI_SOURCES
     MainWindow.h
     MainWindow.cpp
+    BaseViewWidget.h
+    BaseViewWidget.cpp
     NoteTab.h
     NoteTab.cpp
     MarkdownRenderer.h
@@ -41,6 +43,7 @@ target_link_libraries(miniobsidian_ui PUBLIC
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
+    Qt6::Network
 )
 
 if(MINIOBSIDIAN_ENABLE_WEBENGINE)

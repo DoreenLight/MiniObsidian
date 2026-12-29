@@ -4,6 +4,7 @@
 #include "ui/WebNoteEditor.h"
 #endif
 
+#include <QBuffer>
 #include <QByteArray>
 #include <QDir>
 #include <QFile>
@@ -654,6 +655,148 @@ QString resolveVaultAssetPath(const QString& rawTarget,
     return {};
 }
 
+bool isSafeDataImageUri(const QString& rawUrl)
+{
+    static const QRegularExpression dataImgRe(
+        QStringLiteral("^data:image/(svg\\+xml|png|jpe?g|gif|webp|bmp)(?:;|,)"),
+        QRegularExpression::CaseInsensitiveOption);
+    return dataImgRe.match(rawUrl.trimmed()).hasMatch();
+}
+
+QString extractMarkdownImageSrc(const QString& rawInsideParens)
+{
+    const QString trimmed = rawInsideParens.trimmed();
+    if (trimmed.isEmpty()) {
+        return {};
+    }
+    if (trimmed.startsWith(QLatin1Char('<'))) {
+        const int endAngle = trimmed.indexOf(QLatin1Char('>'));
+        if (endAngle <= 1) {
+            return {};
+        }
+        return trimmed.mid(1, endAngle - 1).trimmed();
+    }
+    if (trimmed.toLower().startsWith(QLatin1String("data:"))) {
+        static const QRegularExpression titleRe(QStringLiteral("\\s+[\"'\\(]"));
+        const QRegularExpressionMatch tm = titleRe.match(trimmed);
+        return tm.hasMatch() ? trimmed.left(tm.capturedStart()).trimmed() : trimmed;
+    }
+    static const QRegularExpression wsRe(QStringLiteral("\\s"));
+    const QRegularExpressionMatch wm = wsRe.match(trimmed);
+    return wm.hasMatch() ? trimmed.left(wm.capturedStart()).trimmed() : trimmed;
+}
+
+QString sanitizeSvgForQt(const QString& rawSvg)
+{
+    QString s = rawSvg.trimmed();
+    if (s.isEmpty()) {
+        return {};
+    }
+    static const QRegularExpression xmlDeclRe(QStringLiteral("^(\\s*<\\?xml[^>]*\\?>)+"),
+                                              QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression doctypeRe(QStringLiteral("^(\\s*<!DOCTYPE[^>]*>)+"),
+                                              QRegularExpression::CaseInsensitiveOption);
+    s.remove(xmlDeclRe);
+    s.remove(doctypeRe);
+    s = s.trimmed();
+
+    static const QRegularExpression openSvgRe(QStringLiteral("^<svg(?=\\s|>|/)([^>]*)>"),
+                                              QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression closeSvgRe(QStringLiteral("</svg>\\s*$"),
+                                               QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpressionMatch openMatch = openSvgRe.match(s);
+    if (!openMatch.hasMatch() || !closeSvgRe.match(s).hasMatch()) {
+        return {};
+    }
+
+    static const QRegularExpression dangerousBlockRe(
+        QStringLiteral("<(script|iframe|object|embed|applet)\\b[^>]*>[\\s\\S]*?</\\1>"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression dangerousSelfClosingRe(
+        QStringLiteral("<(script|iframe|object|embed|applet|meta|link|base)\\b[^>]*/?>"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression eventAttrRe(
+        QStringLiteral("\\s+on[a-z]+\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s>]+)"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression jsHrefRe(
+        QStringLiteral("(href|xlink:href|src)\\s*=\\s*([\"'])\\s*(?:javascript|vbscript):[^\"']*\\2"),
+        QRegularExpression::CaseInsensitiveOption);
+
+    s.remove(dangerousBlockRe);
+    s.remove(dangerousSelfClosingRe);
+    s.remove(eventAttrRe);
+    s.replace(jsHrefRe, QStringLiteral("\\1=\\2#\\2"));
+
+    const QRegularExpressionMatch refreshedOpen = openSvgRe.match(s);
+    if (refreshedOpen.hasMatch()) {
+        QString attrs = refreshedOpen.captured(1);
+        if (!attrs.contains(QStringLiteral("xmlns="), Qt::CaseInsensitive)) {
+            attrs += QStringLiteral(" xmlns=\"http://www.w3.org/2000/svg\"");
+        }
+        if (s.contains(QStringLiteral("xlink:"), Qt::CaseInsensitive)
+            && !attrs.contains(QStringLiteral("xmlns:xlink="), Qt::CaseInsensitive)) {
+            attrs += QStringLiteral(" xmlns:xlink=\"http://www.w3.org/1999/xlink\"");
+        }
+        s.replace(0, refreshedOpen.capturedLength(0), QStringLiteral("<svg%1>").arg(attrs));
+    }
+    return s;
+}
+
+int countSvgTagDelta(const QString& text)
+{
+    static const QRegularExpression openRe(QStringLiteral("<svg(?=\\s|>|/)"),
+                                           QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression closeRe(QStringLiteral("</svg>"),
+                                            QRegularExpression::CaseInsensitiveOption);
+    int delta = 0;
+    auto itOpen = openRe.globalMatch(text);
+    while (itOpen.hasNext()) {
+        itOpen.next();
+        ++delta;
+    }
+    auto itClose = closeRe.globalMatch(text);
+    while (itClose.hasNext()) {
+        itClose.next();
+        --delta;
+    }
+    return delta;
+}
+
+QString buildInlineSvgImageHtml(const QString& rawSvg, int maxImageWidth)
+{
+    const QString sanitized = sanitizeSvgForQt(rawSvg);
+    if (sanitized.isEmpty()) {
+        return {};
+    }
+    QByteArray svgBytes = sanitized.toUtf8();
+    QBuffer buf(&svgBytes);
+    buf.open(QIODevice::ReadOnly);
+    QImageReader reader(&buf, "svg");
+    QSize natural = reader.size();
+    if (!natural.isValid()) {
+        static const QRegularExpression vbRe(
+            QStringLiteral("viewBox\\s*=\\s*[\"'][^\"'\\d-]*[-\\d.]+[\\s,]+[-\\d.]+[\\s,]+([\\d.]+)[\\s,]+([\\d.]+)"),
+            QRegularExpression::CaseInsensitiveOption);
+        const QRegularExpressionMatch vbm = vbRe.match(sanitized);
+        if (vbm.hasMatch()) {
+            const int w = qRound(vbm.captured(1).toDouble());
+            const int h = qRound(vbm.captured(2).toDouble());
+            if (w > 0 && h > 0) {
+                natural = QSize(w, h);
+            }
+        }
+    }
+
+    const int maxW = qMax(180, maxImageWidth);
+    QString attrs;
+    if (natural.isValid() && natural.width() > maxW) {
+        attrs = QStringLiteral(" width=\"%1\"").arg(maxW);
+    }
+    const QString dataUri = QStringLiteral("data:image/svg+xml;base64,")
+        + QString::fromLatin1(svgBytes.toBase64());
+    return QStringLiteral("<img src=\"%1\" alt=\"SVG\"%2 />").arg(dataUri, attrs);
+}
+
 QString buildImageHtml(const QString& rawSrc,
                        const QString& alt,
                        int explicitWidth,
@@ -665,8 +808,9 @@ QString buildImageHtml(const QString& rawSrc,
     const QString lower = trimmed.toLower();
     if (lower.startsWith(QLatin1String("http://"))
         || lower.startsWith(QLatin1String("https://"))
-        || lower.startsWith(QLatin1String("file://"))) {
-        const QString safeSrc = sanitizeHref(trimmed);
+        || lower.startsWith(QLatin1String("file://"))
+        || isSafeDataImageUri(trimmed)) {
+        const QString safeSrc = isSafeDataImageUri(trimmed) ? trimmed.toHtmlEscaped() : sanitizeHref(trimmed);
         if (safeSrc.isEmpty()) {
             return {};
         }
@@ -892,14 +1036,69 @@ QString renderInlineMarkdown(const QString& raw, const InlineStyle& st, const Re
             }
         }
 
-        // Image ![alt](url) (also supports ![alt|500](url) width modifier)
+        // Inline <svg ...>...</svg> inside a paragraph (placed after backtick code spans)
+        if (ch == QLatin1Char('<') && raw.mid(i, 4).compare(QLatin1String("<svg"), Qt::CaseInsensitive) == 0
+            && (i + 4 == n || raw.at(i + 4).isSpace() || raw.at(i + 4) == QLatin1Char('>') || raw.at(i + 4) == QLatin1Char('/'))) {
+            int scan = i + 4;
+            int depth = 1;
+            int closeEnd = -1;
+            while (scan < n) {
+                const int nextTag = raw.indexOf(QLatin1Char('<'), scan);
+                if (nextTag < 0) {
+                    break;
+                }
+                if (raw.mid(nextTag, 6).compare(QLatin1String("</svg>"), Qt::CaseInsensitive) == 0) {
+                    --depth;
+                    if (depth == 0) {
+                        closeEnd = nextTag + 6;
+                        break;
+                    }
+                    scan = nextTag + 6;
+                } else if (raw.mid(nextTag, 4).compare(QLatin1String("<svg"), Qt::CaseInsensitive) == 0
+                           && (nextTag + 4 == n || raw.at(nextTag + 4).isSpace()
+                               || raw.at(nextTag + 4) == QLatin1Char('>')
+                               || raw.at(nextTag + 4) == QLatin1Char('/'))) {
+                    ++depth;
+                    scan = nextTag + 4;
+                } else {
+                    scan = nextTag + 1;
+                }
+            }
+            if (closeEnd > i) {
+                const QString svgImg = buildInlineSvgImageHtml(raw.mid(i, closeEnd - i), ctx.maxImageWidth);
+                if (!svgImg.isEmpty()) {
+                    out.append(svgImg);
+                    i = closeEnd;
+                    continue;
+                }
+            }
+        }
+
+        // Image ![alt](url) (also supports ![alt|500](url), balanced parens, and <url> "title")
         if (ch == QLatin1Char('!') && i + 1 < n && raw.at(i + 1) == QLatin1Char('[')) {
             const int closeBracket = raw.indexOf(QLatin1Char(']'), i + 2);
             if (closeBracket > i + 1 && closeBracket + 1 < n && raw.at(closeBracket + 1) == QLatin1Char('(')) {
-                const int closeParen = raw.indexOf(QLatin1Char(')'), closeBracket + 2);
-                if (closeParen > closeBracket + 1) {
+                int depth = 1;
+                int closeParen = closeBracket + 2;
+                while (closeParen < n && depth > 0) {
+                    if (raw.at(closeParen) == QLatin1Char('\\') && closeParen + 1 < n) {
+                        closeParen += 2;
+                        continue;
+                    }
+                    if (raw.at(closeParen) == QLatin1Char('(')) {
+                        ++depth;
+                    } else if (raw.at(closeParen) == QLatin1Char(')')) {
+                        --depth;
+                        if (depth == 0) {
+                            break;
+                        }
+                    }
+                    ++closeParen;
+                }
+                if (depth == 0 && closeParen > closeBracket + 1) {
                     QString alt = raw.mid(i + 2, closeBracket - (i + 2));
-                    const QString src = raw.mid(closeBracket + 2, closeParen - (closeBracket + 2)).trimmed();
+                    const QString src = extractMarkdownImageSrc(
+                        raw.mid(closeBracket + 2, closeParen - (closeBracket + 2)));
                     int expW = 0;
                     int expH = 0;
                     if (const int pipe = alt.lastIndexOf(QLatin1Char('|')); pipe >= 0) {
@@ -1286,7 +1485,17 @@ QString renderBlocksToHtml(const QStringList& lines,
                     codeLines.push_back(lines.at(i));
                     ++i;
                 }
-                const QString escapedCode = codeLines.join(QLatin1Char('\n')).toHtmlEscaped();
+                const QString rawCode = codeLines.join(QLatin1Char('\n'));
+                if (lang.compare(QLatin1String("svg"), Qt::CaseInsensitive) == 0) {
+                    const QString svgImg = buildInlineSvgImageHtml(rawCode, ctx.maxImageWidth);
+                    if (!svgImg.isEmpty()) {
+                        html.append(QStringLiteral(
+                            "<div style=\"margin-top:10px; margin-bottom:14px;\">%1</div>")
+                                        .arg(svgImg));
+                        continue;
+                    }
+                }
+                const QString escapedCode = rawCode.toHtmlEscaped();
                 html.append(QStringLiteral(
                     "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"11\" "
                     "style=\"background-color:%1; border:1px solid %2; margin-top:10px; margin-bottom:14px;\">"
@@ -1598,6 +1807,42 @@ QString renderBlocksToHtml(const QStringList& lines,
             }
         }
 
+        // 7b. Standalone inline <svg>...</svg> block (single-line or multi-line)
+        static const QRegularExpression blockSvgStartRe(
+            QStringLiteral("^(?:<\\?xml\\b[^\\n]*|<svg(?=\\s|>|/))"),
+            QRegularExpression::CaseInsensitiveOption);
+        if (blockSvgStartRe.match(trimmed).hasMatch()) {
+            const bool isXmlFollowedBySvg = !trimmed.startsWith(QLatin1String("<svg"), Qt::CaseInsensitive)
+                && (trimmed.contains(QLatin1String("<svg"), Qt::CaseInsensitive)
+                    || (i + 1 < total && lines.at(i + 1).trimmed().startsWith(QLatin1String("<svg"), Qt::CaseInsensitive)));
+            if (trimmed.startsWith(QLatin1String("<svg"), Qt::CaseInsensitive) || isXmlFollowedBySvg) {
+                int j = i;
+                QStringList svgLines;
+                int depth = 0;
+                bool sawOpen = false;
+                while (j < total && svgLines.size() < 2000) {
+                    const QString& cur = lines.at(j);
+                    svgLines.push_back(cur);
+                    if (cur.contains(QLatin1String("<svg"), Qt::CaseInsensitive)) {
+                        sawOpen = true;
+                    }
+                    depth += countSvgTagDelta(cur);
+                    ++j;
+                    if (sawOpen && depth <= 0 && cur.contains(QLatin1String("</svg>"), Qt::CaseInsensitive)) {
+                        break;
+                    }
+                }
+                const QString svgImg = buildInlineSvgImageHtml(svgLines.join(QLatin1Char('\n')), ctx.maxImageWidth);
+                if (!svgImg.isEmpty()) {
+                    html.append(QStringLiteral(
+                        "<div style=\"margin-top:10px; margin-bottom:14px;\">%1</div>")
+                                    .arg(svgImg));
+                    i = j;
+                    continue;
+                }
+            }
+        }
+
         // 8. Standard paragraph (merge consecutive plain lines until blank or block boundary)
         QStringList paraParts;
         while (i < total) {
@@ -1607,6 +1852,7 @@ QString renderBlocksToHtml(const QStringList& lines,
                 && (curTrim.isEmpty() || headingRe.match(curTrim).hasMatch()
                     || isHorizontalRule(curTrim) || curTrim.startsWith(QLatin1Char('>'))
                     || curTrim.startsWith(QStringLiteral("```")) || curTrim.startsWith(QStringLiteral("~~~"))
+                    || curTrim.startsWith(QLatin1String("<svg"), Qt::CaseInsensitive)
                     || (ctx.embedDepth < 1 && noteEmbedRe.match(curTrim).hasMatch())
                     || matchListLine(cur).matched
                     || (i + 1 < total && cur.contains(QLatin1Char('|'))

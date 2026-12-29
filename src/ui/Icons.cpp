@@ -1,0 +1,158 @@
+#include "ui/Icons.h"
+
+#include <QPainter>
+#include <QPainterPath>
+#include <QPixmap>
+
+namespace miniobsidian {
+
+namespace {
+
+void paintGeometry(QPainter& painter, UiIcon icon)
+{
+    switch (icon) {
+    case UiIcon::Files:
+        painter.drawRoundedRect(QRectF(4.5, 3.5, 15, 17), 2, 2);
+        painter.drawLine(QPointF(8, 8.5), QPointF(16, 8.5));
+        painter.drawLine(QPointF(8, 12.5), QPointF(16, 12.5));
+        painter.drawLine(QPointF(8, 16.5), QPointF(13, 16.5));
+        break;
+    case UiIcon::Search:
+        painter.drawEllipse(QPointF(10.5, 10.5), 6.2, 6.2);
+        painter.drawLine(QPointF(15.2, 15.2), QPointF(20, 20));
+        break;
+    case UiIcon::Tag: {
+        QPainterPath path;
+        path.moveTo(3, 10.5);
+        path.lineTo(10.5, 3);
+        path.lineTo(20.5, 3);
+        path.lineTo(20.5, 13);
+        path.lineTo(13, 20.5);
+        path.closeSubpath();
+        painter.drawPath(path);
+        painter.drawEllipse(QPointF(16.5, 7), 1.5, 1.5);
+        break;
+    }
+    case UiIcon::Graph:
+        painter.drawEllipse(QPointF(6.5, 17.5), 3.0, 3.0);
+        painter.drawEllipse(QPointF(17.5, 17.5), 3.0, 3.0);
+        painter.drawEllipse(QPointF(12.0, 6.5), 3.0, 3.0);
+        painter.drawLine(QPointF(8.8, 15.8), QPointF(10.7, 9.4));
+        painter.drawLine(QPointF(15.2, 15.8), QPointF(13.3, 9.4));
+        painter.drawLine(QPointF(9.6, 17.5), QPointF(14.4, 17.5));
+        break;
+    case UiIcon::Sparkle: {
+        QPainterPath path;
+        path.moveTo(12, 2.5);
+        path.quadTo(12.7, 9.3, 21.5, 12);
+        path.quadTo(12.7, 14.7, 12, 21.5);
+        path.quadTo(11.3, 14.7, 2.5, 12);
+        path.quadTo(11.3, 9.3, 12, 2.5);
+        painter.drawPath(path);
+        break;
+    }
+    case UiIcon::Book: {
+        QPainterPath path;
+        path.moveTo(12, 6.5);
+        path.lineTo(4, 4.5);
+        path.lineTo(4, 18);
+        path.lineTo(12, 20);
+        path.lineTo(20, 18);
+        path.lineTo(20, 4.5);
+        path.lineTo(12, 6.5);
+        painter.drawPath(path);
+        painter.drawLine(QPointF(12, 6.5), QPointF(12, 20));
+        break;
+    }
+    case UiIcon::Pencil: {
+        QPainterPath path;
+        path.moveTo(4, 20);
+        path.lineTo(5.8, 14.2);
+        path.lineTo(14.8, 5.2);
+        path.lineTo(18.8, 9.2);
+        path.lineTo(9.8, 18.2);
+        path.closeSubpath();
+        painter.drawPath(path);
+        painter.drawLine(QPointF(5.8, 14.2), QPointF(9.8, 18.2));
+        break;
+    }
+    case UiIcon::Split:
+        painter.drawRoundedRect(QRectF(3.5, 4.5, 17, 15), 2, 2);
+        painter.drawLine(QPointF(12, 4.5), QPointF(12, 19.5));
+        break;
+    case UiIcon::Folder: {
+        QPainterPath path;
+        path.moveTo(3, 6.5);
+        path.lineTo(9.5, 6.5);
+        path.lineTo(11.5, 9);
+        path.lineTo(21, 9);
+        path.lineTo(21, 18.5);
+        path.lineTo(3, 18.5);
+        path.closeSubpath();
+        painter.drawPath(path);
+        break;
+    }
+    case UiIcon::Reload:
+        painter.drawArc(QRectF(4.5, 4.5, 15, 15), 50 * 16, 285 * 16);
+        painter.drawLine(QPointF(17.9, 4.2), QPointF(18.2, 9.3));
+        painter.drawLine(QPointF(18.2, 9.3), QPointF(13.3, 8.1));
+        break;
+    case UiIcon::Plus:
+        painter.drawLine(QPointF(12, 5.5), QPointF(12, 18.5));
+        painter.drawLine(QPointF(5.5, 12), QPointF(18.5, 12));
+        break;
+    case UiIcon::Trash:
+        painter.drawLine(QPointF(4, 7), QPointF(20, 7));
+        painter.drawLine(QPointF(9.5, 7), QPointF(9.5, 4.5));
+        painter.drawLine(QPointF(9.5, 4.5), QPointF(14.5, 4.5));
+        painter.drawLine(QPointF(14.5, 4.5), QPointF(14.5, 7));
+        painter.drawLine(QPointF(6.5, 7), QPointF(7.5, 20));
+        painter.drawLine(QPointF(7.5, 20), QPointF(16.5, 20));
+        painter.drawLine(QPointF(16.5, 20), QPointF(17.5, 7));
+        painter.drawLine(QPointF(10.5, 10.5), QPointF(10.8, 17));
+        painter.drawLine(QPointF(13.5, 10.5), QPointF(13.2, 17));
+        break;
+    case UiIcon::Close:
+        painter.drawLine(QPointF(7, 7), QPointF(17, 17));
+        painter.drawLine(QPointF(17, 7), QPointF(7, 17));
+        break;
+    }
+}
+
+QPixmap renderIcon(UiIcon icon, const QColor& color)
+{
+    const int canvas = 64;
+    const qreal grid = 24.0;
+    QPixmap pixmap(canvas, canvas);
+    pixmap.fill(Qt::transparent);
+
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.scale(canvas / grid, canvas / grid);
+
+    QPen pen(color);
+    pen.setWidthF(1.6);
+    pen.setCapStyle(Qt::RoundCap);
+    pen.setJoinStyle(Qt::RoundJoin);
+    painter.setPen(pen);
+    painter.setBrush(Qt::NoBrush);
+    paintGeometry(painter, icon);
+    return pixmap;
+}
+
+} // namespace
+
+QIcon makeIcon(UiIcon icon, const QColor& color)
+{
+    const QColor hover(0xe6, 0xe6, 0xea);
+    const QColor accent(0xb7, 0xa6, 0xf5);
+
+    QIcon result;
+    result.addPixmap(renderIcon(icon, color), QIcon::Normal, QIcon::Off);
+    result.addPixmap(renderIcon(icon, hover), QIcon::Normal, QIcon::On);
+    result.addPixmap(renderIcon(icon, hover), QIcon::Active, QIcon::Off);
+    result.addPixmap(renderIcon(icon, accent), QIcon::Selected, QIcon::On);
+    return result;
+}
+
+} // namespace miniobsidian

@@ -1,6 +1,12 @@
 add_library(miniobsidian_ui STATIC
     MainWindow.h
     MainWindow.cpp
+    NoteTab.h
+    NoteTab.cpp
+    GraphView.h
+    GraphView.cpp
+    Icons.h
+    Icons.cpp
 )
 
 target_include_directories(miniobsidian_ui PUBLIC

@@ -13,6 +13,7 @@
 class QCheckBox;
 class QComboBox;
 class QDialog;
+class QFrame;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -23,6 +24,7 @@ class QSplitter;
 class QStackedWidget;
 class QTabBar;
 class QTabWidget;
+class QTextBrowser;
 class QTextEdit;
 class QTimer;
 class QToolButton;
@@ -66,6 +68,14 @@ public slots:
     void showAiActions(const QVector<miniobsidian::AiFileAction>& actions);
     void setTemplates(const QStringList& templateRelPaths);
     void setAiTestResult(bool ok, const QString& message);
+    // Claudian v2.1 additions (non-breaking).
+    void appendAiThinkingChunk(const QString& delta);
+    void setAiConversationList(const QVector<QPair<QString, QString>>& sessions,
+                               const QString& activeSessionId);
+    void loadAiConversationMessages(const QVector<miniobsidian::AiMessage>& messages);
+    void setAiUndoDepth(int count);
+    void showAiActionDiff(const miniobsidian::AiFileAction& action,
+                          const QString& existingContent);
     // v2.0 additions (see docs/V2_ARCHITECTURE.md section 4).
     void openNoteAtLine(const QString& relPath, int lineNumber, const QString& highlightTerm = {});
     void setLivePreviewMarkdown(const QString& relPath, const QString& previewMarkdown);
@@ -97,6 +107,12 @@ signals:
     void aiConfigChanged(const miniobsidian::AiConfig& config);
     void aiTestConnectionRequested(const miniobsidian::AiConfig& config);
     void aiTestCancelRequested();
+    void aiSendWithContextRequested(const QString& prompt,
+                                    bool includeLinkedNotes,
+                                    const QStringList& extraRelPaths);
+    void aiNewConversationRequested();
+    void aiSelectConversationRequested(const QString& sessionId);
+    void aiRegenerateRequested();
     void aiCancelRequested();
     void aiUndoRequested();
     void renameTagRequested(const QString& oldTag, const QString& newTag);
@@ -117,6 +133,9 @@ private:
     void setupUi();
     void applyTheme();
     void toggleTheme();
+    void openThemeMenu();
+    void selectThemeById(const QString& themeId);
+    void importExternalThemeFile();
 
     QWidget* createRibbon();
     QWidget* createLeftSidebar();
@@ -167,8 +186,18 @@ private:
     void sendAiInput();
     void setAiBusy(bool busy);
     void appendUserBubble(const QString& text);
-    QLabel* ensureAiStreamBubble();
+    QFrame* ensureAiStreamBubbleWidget();
+    void renderAiAssistantBubbleContent(QFrame* bubble);
+    void addAiActionCardWithDiff(const miniobsidian::AiFileAction& action,
+                                 const QString& existingContent);
     void addAiActionCard(const miniobsidian::AiFileAction& action);
+    void clearAiMessages();
+    void rebuildAiContextPills();
+    void addAiMentionNote(const QString& relPath);
+    void maybeShowAiInputPopup();
+    void acceptAiPopupItem();
+    void closeAiPopup();
+    void resizeAiBubbles();
     void scrollAiToBottom();
 
     // v2.0 helpers.
@@ -214,9 +243,16 @@ private:
     QCheckBox* m_aiLinkedBox = nullptr;
     QToolButton* m_aiGearButton = nullptr;
     QToolButton* m_aiUndoButton = nullptr;
+    QToolButton* m_aiNewChatButton = nullptr;
+    QToolButton* m_aiHistoryButton = nullptr;
+    QToolButton* m_aiModelBadge = nullptr;
     QToolButton* m_aiSendButton = nullptr;
+    QWidget* m_aiContextBar = nullptr;
+    QFrame* m_aiComposerFrame = nullptr;
+    QFrame* m_aiPopupCard = nullptr;
+    QListWidget* m_aiPopupList = nullptr;
     QTextEdit* m_aiInput = nullptr;
-    QLabel* m_aiStreamLabel = nullptr;
+    QFrame* m_aiStreamBubble = nullptr;
     QDialog* m_aiSettingsDialog = nullptr;
     QComboBox* m_aiSettingsModeCombo = nullptr;
     QLineEdit* m_aiBaseUrlEdit = nullptr;
@@ -227,6 +263,13 @@ private:
     QToolButton* m_aiTestButton = nullptr;
     QLabel* m_aiTestStatusLabel = nullptr;
     QVector<QToolButton*> m_aiChips;
+    QVector<QFrame*> m_aiAssistantBubbles;
+    QVector<QPair<QString, QString>> m_aiSessions;
+    QString m_aiActiveSessionId;
+    QStringList m_aiExtraRelPaths;
+    QStringList m_aiPopupValues;
+    bool m_aiPopupSlashMode = false;
+    int m_aiUndoDepth = 0;
     QTimer* m_searchDebounce = nullptr;
     QToolButton* m_themeButton = nullptr;
     QVector<QPair<QToolButton*, int>> m_iconButtons;
@@ -246,6 +289,7 @@ private:
     QString m_activeRelPath;
     QString m_tagFilter;
     QString m_aiStreamText;
+    QString m_aiStreamThinking;
     QStringList m_templateRelPaths;
     AiConfig m_aiConfig;
     bool m_aiBusy = false;

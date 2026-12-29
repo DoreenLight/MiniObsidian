@@ -5,8 +5,16 @@
 
 namespace miniobsidian {
 
-// Two palettes matching the local Obsidian Typewriter theme (Light & Dark).
+// Palette + metadata descriptor for MiniObsidian themes (builtin, JSON, or
+// imported Obsidian CSS themes).
 struct ThemeColors {
+    QString id = QStringLiteral("typewriter-light");
+    QString displayName = QStringLiteral("Typewriter 浅色");
+    QString familyId = QStringLiteral("typewriter");
+    QString sourceTag = QStringLiteral("内置");
+    QString proseFont;
+    QString monoFont;
+
     bool dark = false;
 
     QColor ribbonBg;
@@ -40,6 +48,10 @@ struct ThemeColors {
     static ThemeColors darkTheme()
     {
         ThemeColors colors;
+        colors.id = QStringLiteral("typewriter-dark");
+        colors.displayName = QStringLiteral("Typewriter 深色");
+        colors.familyId = QStringLiteral("typewriter");
+        colors.sourceTag = QStringLiteral("内置");
         colors.dark = true;
         colors.ribbonBg = QColor(0x2f, 0x2a, 0x25);
         colors.panelBg = QColor(0x3a, 0x34, 0x2e);
@@ -69,6 +81,10 @@ struct ThemeColors {
     static ThemeColors lightTheme()
     {
         ThemeColors colors;
+        colors.id = QStringLiteral("typewriter-light");
+        colors.displayName = QStringLiteral("Typewriter 浅色");
+        colors.familyId = QStringLiteral("typewriter");
+        colors.sourceTag = QStringLiteral("内置");
         colors.dark = false;
         colors.ribbonBg = QColor(0xdd, 0xd4, 0xc2);
         colors.panelBg = QColor(0xe4, 0xdc, 0xcb);

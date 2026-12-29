@@ -19,18 +19,27 @@ public:
 
     void setTheme(const ThemeColors& colors);
     void setKnownTitles(const QSet<QString>& titles);
+    void setLivePreviewEnabled(bool enabled);
+    bool isLivePreviewEnabled() const { return m_livePreview; }
+    void setActiveBlockNumber(int blockNumber);
 
 protected:
     void highlightBlock(const QString& text) override;
 
 private:
     QSet<QString> m_titles;
+    bool m_livePreview = true;
+    int m_activeBlockNumber = -1;
+    QTextCharFormat m_hiddenSyntax;
+    QTextCharFormat m_mutedSyntax;
     QTextCharFormat m_h1;
     QTextCharFormat m_h2;
     QTextCharFormat m_h3;
     QTextCharFormat m_heading;
     QTextCharFormat m_bold;
     QTextCharFormat m_italic;
+    QTextCharFormat m_strike;
+    QTextCharFormat m_highlight;
     QTextCharFormat m_quote;
     QTextCharFormat m_task;
     QTextCharFormat m_code;

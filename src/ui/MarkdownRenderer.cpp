@@ -1099,6 +1099,14 @@ QString renderMarkdownToHtml(const QString& markdown,
 
     bodyHtml.append(renderBlocksToHtml(lines, fm.bodyStartLine, colors, st, false));
 
+    const QString proseFont = colors.proseFont.trimmed().isEmpty()
+        ? kProseFontStack
+        : colors.proseFont.trimmed() + QStringLiteral(", ") + kProseFontStack;
+    const QString monoFont = colors.monoFont.trimmed().isEmpty()
+        ? kMonoFontStack
+        : colors.monoFont.trimmed() + QStringLiteral(", ") + kMonoFontStack;
+    Q_UNUSED(monoFont);
+
     return QStringLiteral(
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
         "<style>"
@@ -1107,7 +1115,7 @@ QString renderMarkdownToHtml(const QString& markdown,
         "ul, ol { margin-top: 4px; margin-bottom: 8px; }"
         "</style></head>"
         "<body>%4</body></html>")
-        .arg(kProseFontStack, st.textColor, st.linkColor, bodyHtml);
+        .arg(proseFont, st.textColor, st.linkColor, bodyHtml);
 }
 
 void loadObsidianThemeFonts(const QString& vaultRoot)

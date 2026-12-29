@@ -4,6 +4,7 @@
 #include "ui/Theme.h"
 
 #include <QPlainTextEdit>
+#include <QPoint>
 #include <QSet>
 #include <QString>
 #include <QStringList>
@@ -48,6 +49,10 @@ public:
 
     void setKeyHandler(KeyHandler handler) { m_keyHandler = std::move(handler); }
     void setWikilinkHandler(WikilinkHandler handler) { m_wikilinkHandler = std::move(handler); }
+    void setEditorMargins(int left, int top, int right, int bottom)
+    {
+        setViewportMargins(left, top, right, bottom);
+    }
     bool isComposing() const { return m_composing; }
 
 protected:
@@ -96,6 +101,8 @@ public:
     void setLivePreviewMarkdown(const QString& previewMarkdown);
     void setHoverPreviewData(const miniobsidian::HoverPreviewData& data);
     void showPageFind();
+    void insertTextAtCursor(const QString& text);
+    void togglePreviewEditMode();
 
 signals:
     void saveRequested(const QString& relPath, const QString& content);
@@ -117,6 +124,7 @@ signals:
     void livePreviewRequested(const QString& relPath, const QString& rawContent);
     void hoverPreviewRequested(const QString& targetTitle, const QString& fromRelPath);
     void noteHeadingsRequested(const QString& targetTitle);
+    void sendSelectionToAiRequested(const QString& relPath, const QString& selectedText);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -137,6 +145,8 @@ private:
     void applyMode();
     void refreshPreview();
     void updatePreviewMargins();
+    void updateEditorMargins();
+    void enterEditNearPreviewPos(const QPoint& pos);
     void styleDanglingLinks();
     void handleAnchor(const QUrl& url);
     void showEditorMenu(const QPoint& position);
@@ -218,6 +228,7 @@ private:
     bool m_hoverDangling = false;
 
     QTimer* m_liveTimer = nullptr;
+    QPoint m_previewPressPos;
 };
 
 } // namespace miniobsidian

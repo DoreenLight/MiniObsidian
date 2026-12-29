@@ -7,12 +7,15 @@ add_library(miniobsidian_ui STATIC
     MarkdownRenderer.cpp
     MarkdownHighlighter.h
     MarkdownHighlighter.cpp
+    ThemeManager.h
+    ThemeManager.cpp
     FuzzyMatch.h
     GraphView.h
     GraphView.cpp
     Icons.h
     Icons.cpp
     Theme.h
+    ../../resources/themes.qrc
 )
 
 target_include_directories(miniobsidian_ui PUBLIC

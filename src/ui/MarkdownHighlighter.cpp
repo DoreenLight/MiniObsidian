@@ -2,6 +2,7 @@
 
 #include <QFont>
 #include <QRegularExpression>
+#include <QTextBlock>
 #include <QTextDocument>
 
 namespace miniobsidian {
@@ -14,20 +15,28 @@ MarkdownHighlighter::MarkdownHighlighter(QTextDocument* document)
 
 void MarkdownHighlighter::setTheme(const ThemeColors& colors)
 {
+    m_hiddenSyntax = QTextCharFormat();
+    m_hiddenSyntax.setForeground(colors.editorBg);
+    m_hiddenSyntax.setFontPointSize(1.0);
+
+    m_mutedSyntax = QTextCharFormat();
+    m_mutedSyntax.setForeground(colors.muted);
+
     m_heading = QTextCharFormat();
     m_heading.setForeground(colors.titleColor());
     m_heading.setFontWeight(QFont::DemiBold);
 
     m_h1 = m_heading;
     m_h1.setFontWeight(QFont::Bold);
-    m_h1.setFontPointSize(16.0);
+    m_h1.setFontPointSize(20.0);
 
     m_h2 = m_heading;
     m_h2.setFontWeight(QFont::Bold);
-    m_h2.setFontPointSize(13.5);
+    m_h2.setFontPointSize(16.5);
 
     m_h3 = m_heading;
-    m_h3.setFontPointSize(12.0);
+    m_h3.setFontWeight(QFont::Bold);
+    m_h3.setFontPointSize(14.2);
 
     m_bold = QTextCharFormat();
     m_bold.setForeground(colors.titleColor());
@@ -35,6 +44,14 @@ void MarkdownHighlighter::setTheme(const ThemeColors& colors)
 
     m_italic = QTextCharFormat();
     m_italic.setFontItalic(true);
+
+    m_strike = QTextCharFormat();
+    m_strike.setForeground(colors.muted);
+    m_strike.setFontStrikeOut(true);
+
+    m_highlight = QTextCharFormat();
+    m_highlight.setForeground(colors.titleColor());
+    m_highlight.setBackground(colors.highlightBg.isValid() ? colors.highlightBg : colors.selection);
 
     m_quote = QTextCharFormat();
     m_quote.setForeground(colors.muted);
@@ -58,6 +75,8 @@ void MarkdownHighlighter::setTheme(const ThemeColors& colors)
 
     m_link = QTextCharFormat();
     m_link.setForeground(colors.link);
+    m_link.setUnderlineStyle(QTextCharFormat::SingleUnderline);
+    m_link.setUnderlineColor(colors.link);
 
     m_dangling = QTextCharFormat();
     m_dangling.setForeground(colors.danglingLink);
@@ -65,6 +84,39 @@ void MarkdownHighlighter::setTheme(const ThemeColors& colors)
     m_dangling.setUnderlineColor(colors.danglingLink);
 
     rehighlight();
+}
+
+void MarkdownHighlighter::setLivePreviewEnabled(bool enabled)
+{
+    if (m_livePreview == enabled) {
+        return;
+    }
+    m_livePreview = enabled;
+    rehighlight();
+}
+
+void MarkdownHighlighter::setActiveBlockNumber(int blockNumber)
+{
+    if (m_activeBlockNumber == blockNumber) {
+        return;
+    }
+    const int oldBlock = m_activeBlockNumber;
+    m_activeBlockNumber = blockNumber;
+    if (!m_livePreview || !document()) {
+        return;
+    }
+    if (oldBlock >= 0) {
+        const QTextBlock prev = document()->findBlockByNumber(oldBlock);
+        if (prev.isValid()) {
+            rehighlightBlock(prev);
+        }
+    }
+    if (blockNumber >= 0) {
+        const QTextBlock cur = document()->findBlockByNumber(blockNumber);
+        if (cur.isValid()) {
+            rehighlightBlock(cur);
+        }
+    }
 }
 
 void MarkdownHighlighter::setKnownTitles(const QSet<QString>& titles)
@@ -106,15 +158,26 @@ void MarkdownHighlighter::highlightBlock(const QString& text)
         return;
     }
 
-    static const QRegularExpression heading(QStringLiteral("^(#{1,6})\\s"));
+    const bool hideSyntax = m_livePreview
+        && (currentBlock().blockNumber() != m_activeBlockNumber);
+    const QTextCharFormat& delFmt = hideSyntax ? m_hiddenSyntax : m_mutedSyntax;
+
+    static const QRegularExpression heading(QStringLiteral("^(#{1,6}\\s+)"));
     const QRegularExpressionMatch hMatch = heading.match(text);
     if (hMatch.hasMatch()) {
-        const int level = hMatch.captured(1).size();
+        const int level = hMatch.captured(1).trimmed().size();
         const QTextCharFormat& fmt = (level == 1) ? m_h1
             : (level == 2) ? m_h2
             : (level == 3) ? m_h3
             : m_heading;
         setFormat(0, text.length(), fmt);
+        if (hideSyntax) {
+            setFormat(0, hMatch.capturedLength(1), m_hiddenSyntax);
+        } else {
+            QTextCharFormat prefixFmt = fmt;
+            prefixFmt.setForeground(m_mutedSyntax.foreground());
+            setFormat(0, hMatch.capturedLength(1), prefixFmt);
+        }
     } else if (trimmed.startsWith(QStringLiteral(">"))) {
         setFormat(0, text.length(), m_quote);
     }
@@ -125,25 +188,47 @@ void MarkdownHighlighter::highlightBlock(const QString& text)
         setFormat(taskMatch.capturedStart(), taskMatch.capturedLength(), m_task);
     }
 
-    static const QRegularExpression boldRe(QStringLiteral("\\*\\*([^\\*\\n]+)\\*\\*"));
+    static const QRegularExpression boldRe(QStringLiteral("(\\*\\*)([^\\*\\n]+)(\\*\\*)"));
     auto iterator = boldRe.globalMatch(text);
     while (iterator.hasNext()) {
         const QRegularExpressionMatch match = iterator.next();
-        setFormat(match.capturedStart(), match.capturedLength(), m_bold);
+        setFormat(match.capturedStart(1), match.capturedLength(1), delFmt);
+        setFormat(match.capturedStart(2), match.capturedLength(2), m_bold);
+        setFormat(match.capturedStart(3), match.capturedLength(3), delFmt);
     }
 
-    static const QRegularExpression italicRe(QStringLiteral("(?<!\\*)\\*([^\\*\\n]+)\\*(?!\\*)"));
+    static const QRegularExpression italicRe(QStringLiteral("(?<!\\*)(\\*)([^\\*\\n]+)(\\*)(?!\\*)"));
     iterator = italicRe.globalMatch(text);
     while (iterator.hasNext()) {
         const QRegularExpressionMatch match = iterator.next();
-        setFormat(match.capturedStart(), match.capturedLength(), m_italic);
+        setFormat(match.capturedStart(1), match.capturedLength(1), delFmt);
+        setFormat(match.capturedStart(2), match.capturedLength(2), m_italic);
+        setFormat(match.capturedStart(3), match.capturedLength(3), delFmt);
     }
 
-    static const QRegularExpression wikilink(QStringLiteral("\\[\\[([^\\]\\n]+)\\]\\]"));
+    static const QRegularExpression strikeRe(QStringLiteral("(~~)([^~\\n]+)(~~)"));
+    iterator = strikeRe.globalMatch(text);
+    while (iterator.hasNext()) {
+        const QRegularExpressionMatch match = iterator.next();
+        setFormat(match.capturedStart(1), match.capturedLength(1), delFmt);
+        setFormat(match.capturedStart(2), match.capturedLength(2), m_strike);
+        setFormat(match.capturedStart(3), match.capturedLength(3), delFmt);
+    }
+
+    static const QRegularExpression highlightRe(QStringLiteral("(==)([^=\\n]+)(==)"));
+    iterator = highlightRe.globalMatch(text);
+    while (iterator.hasNext()) {
+        const QRegularExpressionMatch match = iterator.next();
+        setFormat(match.capturedStart(1), match.capturedLength(1), delFmt);
+        setFormat(match.capturedStart(2), match.capturedLength(2), m_highlight);
+        setFormat(match.capturedStart(3), match.capturedLength(3), delFmt);
+    }
+
+    static const QRegularExpression wikilink(QStringLiteral("(\\[\\[)([^\\]\\n]+)(\\]\\])"));
     iterator = wikilink.globalMatch(text);
     while (iterator.hasNext()) {
         const QRegularExpressionMatch match = iterator.next();
-        QString inner = match.captured(1);
+        QString inner = match.captured(2);
         if (const int pipe = inner.indexOf(QLatin1Char('|')); pipe >= 0) {
             inner = inner.left(pipe);
         }
@@ -152,7 +237,19 @@ void MarkdownHighlighter::highlightBlock(const QString& text)
         }
         inner = inner.trimmed();
         const bool known = inner.isEmpty() || m_titles.contains(inner.toCaseFolded());
-        setFormat(match.capturedStart(), match.capturedLength(), known ? m_link : m_dangling);
+        setFormat(match.capturedStart(1), match.capturedLength(1), delFmt);
+        setFormat(match.capturedStart(2), match.capturedLength(2), known ? m_link : m_dangling);
+        setFormat(match.capturedStart(3), match.capturedLength(3), delFmt);
+    }
+
+    static const QRegularExpression mdLinkRe(
+        QStringLiteral("(?<!!)(\\[)([^\\]\\n]+)(\\]\\([^\\)\\s]+\\))"));
+    iterator = mdLinkRe.globalMatch(text);
+    while (iterator.hasNext()) {
+        const QRegularExpressionMatch match = iterator.next();
+        setFormat(match.capturedStart(1), match.capturedLength(1), delFmt);
+        setFormat(match.capturedStart(2), match.capturedLength(2), m_link);
+        setFormat(match.capturedStart(3), match.capturedLength(3), delFmt);
     }
 
     // '#tag' only counts when the hash opens the block or follows a space, so
@@ -164,11 +261,13 @@ void MarkdownHighlighter::highlightBlock(const QString& text)
         setFormat(match.capturedStart(1) - 1, match.capturedLength(1) + 1, m_tag);
     }
 
-    static const QRegularExpression inlineCode(QStringLiteral("`[^`\\n]*`"));
+    static const QRegularExpression inlineCode(QStringLiteral("(`)([^`\\n]*)(`)"));
     iterator = inlineCode.globalMatch(text);
     while (iterator.hasNext()) {
         const QRegularExpressionMatch match = iterator.next();
-        setFormat(match.capturedStart(), match.capturedLength(), m_code);
+        setFormat(match.capturedStart(1), match.capturedLength(1), delFmt);
+        setFormat(match.capturedStart(2), match.capturedLength(2), m_code);
+        setFormat(match.capturedStart(3), match.capturedLength(3), delFmt);
     }
 }
 

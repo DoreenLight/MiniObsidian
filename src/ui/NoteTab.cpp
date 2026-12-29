@@ -439,8 +439,16 @@ NoteTab::NoteTab(const NoteDocument& doc, const QString& previewMarkdown, QWidge
         m_liveTimer->start();
         maybeShowCompletion();
     });
+    connect(m_editor, &QPlainTextEdit::cursorPositionChanged, this, [this]() {
+        if (m_highlighter) {
+            m_highlighter->setActiveBlockNumber(m_editor->textCursor().blockNumber());
+        }
+    });
     connect(m_editor, &QWidget::customContextMenuRequested, this, &NoteTab::showEditorMenu);
     connect(m_preview, &QTextBrowser::anchorClicked, this, &NoteTab::handleAnchor);
+
+    auto* toggleShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_E), this);
+    connect(toggleShortcut, &QShortcut::activated, this, &NoteTab::togglePreviewEditMode);
 }
 
 NoteTab::~NoteTab()
@@ -507,6 +515,10 @@ void NoteTab::buildTopBar()
     m_moreButton->setToolTip(QStringLiteral("更多"));
     connect(m_moreButton, &QToolButton::clicked, this, [this]() {
         QMenu menu(this);
+        QAction* liveSyntax = menu.addAction(QStringLiteral("编辑态保留源码标记"));
+        liveSyntax->setCheckable(true);
+        liveSyntax->setChecked(m_highlighter && !m_highlighter->isLivePreviewEnabled());
+        menu.addSeparator();
         QAction* localGraph = menu.addAction(QStringLiteral("打开局部图谱"));
         QAction* rename = menu.addAction(QStringLiteral("重命名"));
         menu.addSeparator();
@@ -515,7 +527,11 @@ void NoteTab::buildTopBar()
         if (!chosen) {
             return;
         }
-        if (chosen == localGraph) {
+        if (chosen == liveSyntax) {
+            if (m_highlighter) {
+                m_highlighter->setLivePreviewEnabled(!liveSyntax->isChecked());
+            }
+        } else if (chosen == localGraph) {
             emit localGraphRequested(m_relPath);
         } else if (chosen == rename) {
             bool confirmed = false;
@@ -764,11 +780,24 @@ void NoteTab::showEditorMenu(const QPoint& position)
 {
     QMenu* menu = m_editor->createStandardContextMenu();
     menu->addSeparator();
+    const bool hasSel = m_editor->textCursor().hasSelection();
+    QAction* sendToAi = menu->addAction(QStringLiteral("发送到 Claudian…"));
+    sendToAi->setEnabled(hasSel);
     QAction* extract = menu->addAction(QStringLiteral("提取为新笔记…"));
-    extract->setEnabled(m_editor->textCursor().hasSelection());
+    extract->setEnabled(hasSel);
     QAction* chosen = menu->exec(m_editor->viewport()->mapToGlobal(position));
+    const bool sendAiChosen = (chosen == sendToAi);
     const bool extractChosen = (chosen == extract);
     delete menu;
+
+    if (sendAiChosen) {
+        QString selected = m_editor->textCursor().selectedText();
+        selected.replace(QChar(0x2029), QLatin1Char('\n'));
+        if (!selected.trimmed().isEmpty()) {
+            emit sendSelectionToAiRequested(m_relPath, selected);
+        }
+        return;
+    }
 
     if (!extractChosen) {
         return;
@@ -839,6 +868,91 @@ void NoteTab::setVaultRoot(const QString& vaultRoot)
     const QString baseDir = QFileInfo(fullNotePath).absolutePath();
     m_preview->document()->setBaseUrl(QUrl::fromLocalFile(baseDir + QLatin1Char('/')));
     refreshPreview();
+}
+
+void NoteTab::insertTextAtCursor(const QString& text)
+{
+    if (text.isEmpty() || !m_editor) {
+        return;
+    }
+    if (m_mode == Mode::Preview) {
+        m_mode = Mode::Edit;
+        applyMode();
+    }
+    QTextCursor cursor = m_editor->textCursor();
+    cursor.insertText(text);
+    m_editor->setTextCursor(cursor);
+    m_editor->setFocus();
+}
+
+void NoteTab::togglePreviewEditMode()
+{
+    m_mode = (m_mode == Mode::Preview) ? Mode::Edit : Mode::Preview;
+    applyMode();
+    if (m_mode != Mode::Preview && m_editor) {
+        m_editor->setFocus();
+    }
+}
+
+void NoteTab::updateEditorMargins()
+{
+    if (!m_editor) {
+        return;
+    }
+    const int avail = m_editor->width();
+    const int hPad = (m_mode == Mode::Split)
+        ? qMax(20, (avail - 680) / 2)
+        : qMax(42, (avail - 740) / 2);
+    m_editor->setEditorMargins(hPad, 18, hPad, 24);
+}
+
+void NoteTab::enterEditNearPreviewPos(const QPoint& pos)
+{
+    if (!m_preview || !m_editor) {
+        return;
+    }
+    const QTextCursor previewCursor = m_preview->cursorForPosition(pos);
+    QString needle = previewCursor.block().text().trimmed();
+    // Strip leading bullets / markers to locate the source line reliably.
+    static const QRegularExpression prefixRe(QStringLiteral("^(?:[☐☑•]|\\d+\\.)\\s*"));
+    needle.remove(prefixRe);
+    if (needle.size() > 36) {
+        needle = needle.left(36);
+    }
+
+    qreal ratio = 0.0;
+    if (QScrollBar* sb = m_preview->verticalScrollBar(); sb && sb->maximum() > 0) {
+        ratio = static_cast<qreal>(sb->value()) / static_cast<qreal>(sb->maximum());
+    }
+
+    int targetLine = -1;
+    if (needle.size() >= 3) {
+        const QStringList lines = m_editor->toPlainText().split(QLatin1Char('\n'));
+        for (int i = 0; i < lines.size(); ++i) {
+            if (lines.at(i).contains(needle, Qt::CaseInsensitive)) {
+                targetLine = i;
+                break;
+            }
+        }
+    }
+    if (targetLine < 0) {
+        const int totalBlocks = qMax(1, m_editor->document()->blockCount());
+        targetLine = qBound(0, qRound(ratio * (totalBlocks - 1)), totalBlocks - 1);
+    }
+
+    m_mode = Mode::Edit;
+    applyMode();
+
+    const QTextBlock block = m_editor->document()->findBlockByNumber(targetLine);
+    if (block.isValid()) {
+        QTextCursor cursor(block);
+        m_editor->setTextCursor(cursor);
+        m_editor->centerCursor();
+    }
+    if (m_highlighter) {
+        m_highlighter->setActiveBlockNumber(m_editor->textCursor().blockNumber());
+    }
+    m_editor->setFocus();
 }
 
 void NoteTab::updatePreviewMargins()
@@ -1466,17 +1580,19 @@ void NoteTab::applyMode()
     const QColor iconColor = m_colors.dark ? QColor(0xac, 0xac, 0xb2) : QColor(0x4b, 0x4b, 0x52);
     m_modeButton->setIcon(makeIcon(m_mode == Mode::Edit ? UiIcon::Book : UiIcon::Pencil,
                                    iconColor));
-    m_modeButton->setText(m_mode == Mode::Edit ? QStringLiteral("预览")
-                                               : QStringLiteral("编辑"));
-    m_modeButton->setToolTip(m_mode == Mode::Edit ? QStringLiteral("切换到渲染阅读视图")
-                                                  : QStringLiteral("切换到源码编辑视图"));
+    m_modeButton->setText(m_mode == Mode::Edit ? QStringLiteral("阅读")
+                                               : QStringLiteral("实时编辑"));
+    m_modeButton->setToolTip(m_mode == Mode::Edit ? QStringLiteral("切换到沉浸阅读视图（Ctrl+E）")
+                                                  : QStringLiteral("切换到实时预览编辑（Ctrl+E，也可直接点击正文编辑）"));
     updatePreviewMargins();
+    updateEditorMargins();
 }
 
 void NoteTab::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
     updatePreviewMargins();
+    updateEditorMargins();
 }
 
 bool NoteTab::eventFilter(QObject* watched, QEvent* event)
@@ -1493,7 +1609,22 @@ bool NoteTab::eventFilter(QObject* watched, QEvent* event)
         closeCompletion();
     }
     if (m_preview != nullptr && watched == m_preview->viewport()) {
-        if (event->type() == QEvent::MouseButtonDblClick) {
+        if (event->type() == QEvent::MouseButtonPress) {
+            auto* mouseEvent = static_cast<QMouseEvent*>(event);
+            if (mouseEvent->button() == Qt::LeftButton) {
+                m_previewPressPos = mouseEvent->pos();
+            }
+        } else if (event->type() == QEvent::MouseButtonRelease) {
+            auto* mouseEvent = static_cast<QMouseEvent*>(event);
+            if (mouseEvent->button() == Qt::LeftButton
+                && m_mode == Mode::Preview
+                && m_preview->anchorAt(mouseEvent->pos()).isEmpty()
+                && !m_preview->textCursor().hasSelection()
+                && (mouseEvent->pos() - m_previewPressPos).manhattanLength() < 6) {
+                enterEditNearPreviewPos(mouseEvent->pos());
+                return true;
+            }
+        } else if (event->type() == QEvent::MouseButtonDblClick) {
             auto* mouseEvent = static_cast<QMouseEvent*>(event);
             if (mouseEvent->button() == Qt::LeftButton
                 && m_preview->anchorAt(mouseEvent->pos()).isEmpty()

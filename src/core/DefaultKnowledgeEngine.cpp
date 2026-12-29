@@ -3,6 +3,7 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QJsonArray>
+#include <QMap>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
@@ -14,7 +15,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <numeric>
+#include <vector>
 
 namespace miniobsidian {
 namespace {
@@ -222,10 +225,14 @@ struct WikiMatch {
     int len = 0;
     QString target;   // Title / path before an optional #heading
     QString anchor;   // Optional #heading part
+    QString alias;    // Explicit |alias when given
     QString display;  // Alias when given, otherwise target (+ anchor)
+    bool selfLink = false; // [[#anchor]] refers to the current note
 };
 
-QVector<WikiMatch> findWikiLinks(const QString& text, const QVector<Span>& spans)
+// selfTarget enables [[#anchor]] resolution for parseNote(); empty leaves such links untouched.
+QVector<WikiMatch> findWikiLinks(const QString& text, const QVector<Span>& spans,
+                                 const QString& selfTarget = {})
 {
     static const QRegularExpression re(QStringLiteral(R"(\[\[([^\[\]\r\n]+?)\]\])"));
     QVector<WikiMatch> matches;
@@ -253,16 +260,22 @@ QVector<WikiMatch> findWikiLinks(const QString& text, const QVector<Span>& spans
                 anchor = inner.mid(hash + 1).trimmed();
                 inner = inner.left(hash).trimmed();
             }
-            if (inner.isEmpty()) {
+            const bool isSelf = inner.isEmpty() && !anchor.isEmpty() && !selfTarget.isEmpty();
+            if (inner.isEmpty() && !isSelf) {
                 continue;
             }
+            QString target = isSelf ? selfTarget : inner;
             QString display = alias;
             if (display.isEmpty()) {
-                display = anchor.isEmpty() ? inner : inner + QChar(u'#') + anchor;
+                if (isSelf) {
+                    display = target + QChar(u'#') + anchor;
+                } else {
+                    display = anchor.isEmpty() ? inner : inner + QChar(u'#') + anchor;
+                }
             }
             matches.push_back({static_cast<int>(span.start + m.capturedStart(0)),
                                static_cast<int>(m.capturedLength(0)),
-                               inner, anchor, display});
+                               target, anchor, alias, display, isSelf});
         }
     }
     return matches;
@@ -541,6 +554,360 @@ QString detectedAiScene(const QString& userPrompt)
     return {};
 }
 
+QStringList splitFrontmatterList(const QString& raw)
+{
+    QStringList out;
+    for (const QString& part : raw.split(QChar(u','), Qt::SkipEmptyParts)) {
+        const QString item = unquote(part.trimmed());
+        if (!item.isEmpty() && !out.contains(item)) {
+            out << item;
+        }
+    }
+    return out;
+}
+
+QVector<int> computeLineStarts(const QString& text)
+{
+    QVector<int> starts{0};
+    for (int i = 0; i < text.size(); ++i) {
+        if (text.at(i) == QChar(u'\n')) {
+            starts.push_back(i + 1);
+        }
+    }
+    return starts;
+}
+
+int lineIndexOfPos(const QVector<int>& lineStarts, int pos)
+{
+    auto it = std::upper_bound(lineStarts.cbegin(), lineStarts.cend(), pos);
+    return static_cast<int>(std::distance(lineStarts.cbegin(), it)) - 1;
+}
+
+bool isCodePosition(int pos, const QVector<Span>& spans)
+{
+    for (const Span& span : spans) {
+        if (span.code && pos >= span.start && pos < span.start + span.len) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool nodeMatchesSearchFilter(const GraphNode& node,
+                             const QString& needle,
+                             const QStringList& aliases)
+{
+    if (needle.isEmpty()) {
+        return true;
+    }
+    const Qt::CaseSensitivity cs = Qt::CaseInsensitive;
+    if (node.title.contains(needle, cs) || node.relPath.contains(needle, cs)
+        || node.primaryTag.contains(needle, cs)) {
+        return true;
+    }
+    for (const QString& alias : aliases) {
+        if (alias.contains(needle, cs)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Shared topology builder for v1 and v2 graph layouts.
+GraphData buildGraphTopology(const QVector<NoteMeta>& notes,
+                             const QVector<NoteLink>& links,
+                             bool undirectedEdgeDedup)
+{
+    GraphData graph;
+    QHash<QString, int> indexOf;
+
+    auto ensureNode = [&](const QString& id, const QString& title, const QString& relPath,
+                          const QString& primaryTag, bool dangling) -> int {
+        if (indexOf.contains(id)) {
+            return indexOf.value(id);
+        }
+        GraphNode node;
+        node.id = id;
+        node.title = title;
+        node.relPath = relPath;
+        node.primaryTag = primaryTag;
+        node.isDangling = dangling;
+        indexOf.insert(id, graph.nodes.size());
+        graph.nodes.push_back(node);
+        return graph.nodes.size() - 1;
+    };
+
+    for (const NoteMeta& meta : notes) {
+        if (meta.relPath.isEmpty()) {
+            continue;
+        }
+        ensureNode(meta.relPath,
+                   meta.title.isEmpty() ? titleFromRelPath(meta.relPath) : meta.title,
+                   meta.relPath,
+                   meta.tags.isEmpty() ? QString() : meta.tags.first(),
+                   false);
+    }
+
+    QSet<QString> seenEdges;
+    for (const NoteLink& link : links) {
+        if (link.sourcePath.isEmpty()) {
+            continue;
+        }
+        const int srcIdx = indexOf.contains(link.sourcePath)
+                               ? indexOf.value(link.sourcePath)
+                               : ensureNode(link.sourcePath, titleFromRelPath(link.sourcePath),
+                                            link.sourcePath, QString(), false);
+
+        int dstIdx = -1;
+        bool dangling = false;
+        if (link.resolved && !link.targetPath.isEmpty()) {
+            const QString targetTitle = indexOf.contains(link.targetPath)
+                                            ? graph.nodes[indexOf.value(link.targetPath)].title
+                                            : titleFromRelPath(link.targetPath);
+            dstIdx = ensureNode(link.targetPath, targetTitle, link.targetPath, QString(), false);
+        } else {
+            QString title = link.targetTitle.trimmed();
+            if (title.isEmpty()) {
+                title = titleFromRelPath(link.targetPath);
+            }
+            if (title.isEmpty()) {
+                continue;
+            }
+            dstIdx = ensureNode(QStringLiteral("dangling:") + title, title, QString(), QString(), true);
+            dangling = true;
+        }
+        if (dstIdx == srcIdx) {
+            continue;
+        }
+        const QString a = graph.nodes[srcIdx].id;
+        const QString b = graph.nodes[dstIdx].id;
+        const QString edgeKey = undirectedEdgeDedup
+                                    ? (a < b ? a + QChar(0x001F) + b : b + QChar(0x001F) + a)
+                                    : (a + QChar(0x001F) + b);
+        if (seenEdges.contains(edgeKey)) {
+            continue;
+        }
+        seenEdges.insert(edgeKey);
+
+        GraphEdge edge;
+        edge.sourceId = a;
+        edge.targetId = b;
+        edge.isDangling = dangling || graph.nodes[srcIdx].isDangling;
+        graph.edges.push_back(edge);
+    }
+    return graph;
+}
+
+void cropLocalSubgraph(GraphData& graph, const QString& centerRelPath, int maxHops)
+{
+    if (centerRelPath.isEmpty()) {
+        return;
+    }
+    QHash<QString, int> indexOf;
+    QHash<QString, QSet<QString>> adjacency;
+    for (int i = 0; i < graph.nodes.size(); ++i) {
+        indexOf.insert(graph.nodes[i].id, i);
+    }
+    for (const GraphEdge& edge : graph.edges) {
+        adjacency[edge.sourceId].insert(edge.targetId);
+        adjacency[edge.targetId].insert(edge.sourceId);
+    }
+    if (!indexOf.contains(centerRelPath)) {
+        graph.nodes.clear();
+        graph.edges.clear();
+        return;
+    }
+    QSet<QString> visited{centerRelPath};
+    QStringList frontier{centerRelPath};
+    const int hops = qBound(1, maxHops, 3);
+    for (int hop = 0; hop < hops && !frontier.isEmpty(); ++hop) {
+        QStringList nextFrontier;
+        for (const QString& current : frontier) {
+            for (const QString& neighbor : adjacency.value(current)) {
+                if (!visited.contains(neighbor)) {
+                    visited.insert(neighbor);
+                    nextFrontier << neighbor;
+                }
+            }
+        }
+        frontier = nextFrontier;
+    }
+    QVector<GraphNode> keptNodes;
+    for (const GraphNode& node : graph.nodes) {
+        if (visited.contains(node.id)) {
+            keptNodes.push_back(node);
+        }
+    }
+    QVector<GraphEdge> keptEdges;
+    for (const GraphEdge& edge : graph.edges) {
+        if (visited.contains(edge.sourceId) && visited.contains(edge.targetId)) {
+            keptEdges.push_back(edge);
+        }
+    }
+    graph.nodes = keptNodes;
+    graph.edges = keptEdges;
+}
+
+// Flat quadtree for Barnes-Hut repulsion approximation (theta = 0.7).
+constexpr double kBhTheta = 0.7;
+constexpr int kBhMaxDepth = 24;
+
+struct BhCell {
+    double cx = 0.0;
+    double cy = 0.0;
+    double half = 0.0;
+    double mass = 0.0;
+    double comX = 0.0;
+    double comY = 0.0;
+    int body = -1;
+    bool split = false;
+    int child[4] = {-1, -1, -1, -1};
+};
+
+class BarnesHutTree {
+public:
+    explicit BarnesHutTree(int reserveCapacity = 0)
+    {
+        if (reserveCapacity > 0) {
+            m_cells.reserve(static_cast<std::size_t>(reserveCapacity));
+        }
+    }
+
+    void build(const double* xs, const double* ys, int count, double padding)
+    {
+        m_xs = xs;
+        m_ys = ys;
+        m_cells.clear();
+        if (count <= 0) {
+            return;
+        }
+        const std::size_t minCap = static_cast<std::size_t>(std::max(16, count * 4));
+        if (m_cells.capacity() < minCap) {
+            m_cells.reserve(minCap);
+        }
+        double extent = std::max(1.0, padding);
+        for (int i = 0; i < count; ++i) {
+            extent = std::max(extent, std::max(std::abs(xs[i]), std::abs(ys[i])) + padding);
+        }
+        m_cells.push_back(makeCell(0.0, 0.0, extent));
+        for (int i = 0; i < count; ++i) {
+            placeBody(0, i, 0);
+        }
+    }
+
+    void forceOn(int body, double strength, double& fx, double& fy) const
+    {
+        if (!m_cells.empty()) {
+            accumulate(m_cells.data(), 0, body, strength, fx, fy);
+        }
+    }
+
+private:
+    static BhCell makeCell(double cx, double cy, double half)
+    {
+        BhCell cell;
+        cell.cx = cx;
+        cell.cy = cy;
+        cell.half = half;
+        return cell;
+    }
+
+    static int quadrant(double cx, double cy, double x, double y)
+    {
+        return (x >= cx ? 1 : 0) | (y >= cy ? 2 : 0);
+    }
+
+    static void childBounds(const BhCell& c, int q, double& cx, double& cy, double& half)
+    {
+        half = c.half * 0.5;
+        cx = c.cx + ((q & 1) ? half : -half);
+        cy = c.cy + ((q & 2) ? half : -half);
+    }
+
+    void addMass(int idx, double x, double y)
+    {
+        BhCell& c = m_cells[static_cast<std::size_t>(idx)];
+        const double newMass = c.mass + 1.0;
+        c.comX = (c.comX * c.mass + x) / newMass;
+        c.comY = (c.comY * c.mass + y) / newMass;
+        c.mass = newMass;
+    }
+
+    void placeBody(int idx, int body, int depth)
+    {
+        const std::size_t uidx = static_cast<std::size_t>(idx);
+        addMass(idx, m_xs[body], m_ys[body]);
+        if (!m_cells[uidx].split && m_cells[uidx].body == -1) {
+            m_cells[uidx].body = body;
+            return;
+        }
+        if (depth >= kBhMaxDepth) {
+            return;
+        }
+        if (!m_cells[uidx].split) {
+            const int old = m_cells[uidx].body;
+            const double cx = m_cells[uidx].cx;
+            const double cy = m_cells[uidx].cy;
+            const int q = quadrant(cx, cy, m_xs[old], m_ys[old]);
+            double ccx = 0.0, ccy = 0.0, chalf = 0.0;
+            childBounds(m_cells[uidx], q, ccx, ccy, chalf);
+            m_cells[uidx].body = -1;
+            m_cells[uidx].split = true;
+            const int newIdx = static_cast<int>(m_cells.size());
+            m_cells.push_back(makeCell(ccx, ccy, chalf));
+            m_cells[uidx].child[q] = newIdx;
+            placeBody(newIdx, old, depth + 1);
+        }
+        const double cx = m_cells[uidx].cx;
+        const double cy = m_cells[uidx].cy;
+        const int q = quadrant(cx, cy, m_xs[body], m_ys[body]);
+        if (m_cells[uidx].child[q] == -1) {
+            double ccx = 0.0, ccy = 0.0, chalf = 0.0;
+            childBounds(m_cells[uidx], q, ccx, ccy, chalf);
+            const int newIdx = static_cast<int>(m_cells.size());
+            m_cells.push_back(makeCell(ccx, ccy, chalf));
+            m_cells[uidx].child[q] = newIdx;
+        }
+        placeBody(m_cells[uidx].child[q], body, depth + 1);
+    }
+
+    void accumulate(const BhCell* cells,
+                    int idx,
+                    int body,
+                    double strength,
+                    double& fx,
+                    double& fy) const
+    {
+        const BhCell& c = cells[idx];
+        if (c.mass <= 0.0) {
+            return;
+        }
+        if (!c.split && c.body == body) {
+            return; // self cell
+        }
+        const double dx = m_xs[body] - c.comX;
+        const double dy = m_ys[body] - c.comY;
+        const double d2 = dx * dx + dy * dy + 1e-2;
+        const double size = 2.0 * c.half;
+        if (!c.split || size * size < kBhTheta * kBhTheta * d2) {
+            const double d = std::sqrt(d2);
+            const double f = strength * c.mass / d2;
+            fx += f * dx / d;
+            fy += f * dy / d;
+            return;
+        }
+        for (int q = 0; q < 4; ++q) {
+            if (c.child[q] != -1) {
+                accumulate(cells, c.child[q], body, strength, fx, fy);
+            }
+        }
+    }
+
+    const double* m_xs = nullptr;
+    const double* m_ys = nullptr;
+    std::vector<BhCell> m_cells;
+};
+
 } // namespace
 
 ParsedNote DefaultKnowledgeEngine::parseNote(const QString& relPath, const QString& rawMarkdown) const
@@ -565,26 +932,69 @@ ParsedNote DefaultKnowledgeEngine::parseNote(const QString& relPath, const QStri
     const QString frontmatterTags = fm.fields.value(QStringLiteral("tags"));
     if (!frontmatterTags.isEmpty()) {
         for (const QString& tag : frontmatterTags.split(QChar(u','), Qt::SkipEmptyParts)) {
-            addTag(tag);
+            addTag(unquote(tag.trimmed()));
         }
     }
+
+    // [v2.0] YAML aliases: supports aliases: [A, B], aliases: A, B and block-list "- A".
+    QString rawAliases = fm.fields.value(QStringLiteral("aliases"));
+    if (rawAliases.isEmpty()) {
+        rawAliases = fm.fields.value(QStringLiteral("alias"));
+    }
+    parsed.aliases = splitFrontmatterList(rawAliases);
 
     const QVector<Span> spans = classifySpans(body);
     for (const QString& tag : findTags(body, spans)) {
         addTag(tag);
     }
 
-    QStringList seenTargets;
-    for (const WikiMatch& match : findWikiLinks(body, spans)) {
-        if (seenTargets.contains(match.target)) {
+    const int frontmatterLines = fm.found
+                                     ? text.left(text.size() - body.size()).count(QChar(u'\n'))
+                                     : 0;
+    const QVector<int> lineStarts = computeLineStarts(body);
+
+    // [v2.0] Headings: 0-based document line numbers, ignoring fenced/inline code.
+    static const QRegularExpression headingRe(
+        QStringLiteral(R"(^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$)"));
+    for (int li = 0; li < lineStarts.size(); ++li) {
+        const int start = lineStarts.at(li);
+        const int end = li + 1 < lineStarts.size() ? lineStarts.at(li + 1) - 1 : body.size();
+        if (isCodePosition(start, spans)) {
             continue;
         }
-        seenTargets << match.target;
+        const QString line = body.mid(start, end - start);
+        const QRegularExpressionMatch m = headingRe.match(line);
+        if (!m.hasMatch()) {
+            continue;
+        }
+        QString headingText = m.captured(2).trimmed();
+        while (headingText.endsWith(QChar(u'#')) && headingText.size() > 1
+               && headingText.at(headingText.size() - 2).isSpace()) {
+            headingText.chop(1);
+            headingText = headingText.trimmed();
+        }
+        if (!headingText.isEmpty()) {
+            parsed.headings.push_back({frontmatterLines + li, headingText});
+        }
+    }
+
+    // [v2.0] Every [[target#anchor|alias]] / [[#anchor]] occurrence is kept with exact
+    // 0-based lineNumber and <=120-char contextSnippet; no naive target-based dedup.
+    for (const WikiMatch& match : findWikiLinks(body, spans, parsed.title)) {
+        const int bodyLine = std::max(0, lineIndexOfPos(lineStarts, match.start));
+        const int start = lineStarts.at(bodyLine);
+        const int end = bodyLine + 1 < lineStarts.size()
+                            ? lineStarts.at(bodyLine + 1) - 1
+                            : body.size();
+        const QString snippet = body.mid(start, end - start).trimmed().left(120);
 
         NoteLink link;
         link.sourcePath = relPath;
         link.targetTitle = match.target;
-        link.alias = (match.display == match.target) ? QString() : match.display;
+        link.alias = match.alias;
+        link.anchor = match.anchor;
+        link.lineNumber = frontmatterLines + bodyLine;
+        link.contextSnippet = snippet;
         link.targetPath.clear(); // Core has no vault index; Data module resolves this field.
         link.resolved = false;
         parsed.outgoingLinks.push_back(link);
@@ -597,9 +1007,11 @@ QString DefaultKnowledgeEngine::toPreviewMarkdown(
     const std::function<QString(const QString&)>& resolveTarget) const
 {
     const QString text = normalizeMarkdown(rawMarkdown);
-    const QString body = splitFrontmatter(text).body;
+    const FrontmatterResult fm = splitFrontmatter(text);
+    const QString& body = fm.body;
     const QVector<Span> spans = classifySpans(body);
-    const QVector<WikiMatch> matches = findWikiLinks(body, spans);
+    const QVector<WikiMatch> matches = findWikiLinks(body, spans,
+                                                     fm.fields.value(QStringLiteral("title")));
 
     QString out;
     out.reserve(body.size() + matches.size() * 24);
@@ -668,123 +1080,12 @@ GraphData DefaultKnowledgeEngine::computeGraphLayout(const QVector<NoteMeta>& no
                                                        int maxHops,
                                                        const QSizeF& canvasSize) const
 {
-    GraphData graph;
+    GraphData graph = buildGraphTopology(notes, links, false);
+    cropLocalSubgraph(graph, centerRelPath, maxHops);
+
     QHash<QString, int> indexOf;
-
-    auto ensureNode = [&](const QString& id, const QString& title, const QString& relPath,
-                          const QString& primaryTag, bool dangling) -> int {
-        if (indexOf.contains(id)) {
-            return indexOf.value(id);
-        }
-        GraphNode node;
-        node.id = id;
-        node.title = title;
-        node.relPath = relPath;
-        node.primaryTag = primaryTag;
-        node.isDangling = dangling;
-        indexOf.insert(id, graph.nodes.size());
-        graph.nodes.push_back(node);
-        return graph.nodes.size() - 1;
-    };
-
-    for (const NoteMeta& meta : notes) {
-        if (meta.relPath.isEmpty()) {
-            continue;
-        }
-        ensureNode(meta.relPath,
-                   meta.title.isEmpty() ? titleFromRelPath(meta.relPath) : meta.title,
-                   meta.relPath,
-                   meta.tags.isEmpty() ? QString() : meta.tags.first(),
-                   false);
-    }
-
-    QSet<QString> seenEdges;
-    for (const NoteLink& link : links) {
-        if (link.sourcePath.isEmpty()) {
-            continue;
-        }
-        const int srcIdx = indexOf.contains(link.sourcePath)
-                               ? indexOf.value(link.sourcePath)
-                               : ensureNode(link.sourcePath, titleFromRelPath(link.sourcePath),
-                                            link.sourcePath, QString(), false);
-
-        int dstIdx = -1;
-        bool dangling = false;
-        if (link.resolved && !link.targetPath.isEmpty()) {
-            const QString targetTitle = indexOf.contains(link.targetPath)
-                                            ? graph.nodes[indexOf.value(link.targetPath)].title
-                                            : titleFromRelPath(link.targetPath);
-            dstIdx = ensureNode(link.targetPath, targetTitle, link.targetPath, QString(), false);
-        } else {
-            QString title = link.targetTitle.trimmed();
-            if (title.isEmpty()) {
-                title = titleFromRelPath(link.targetPath);
-            }
-            if (title.isEmpty()) {
-                continue;
-            }
-            dstIdx = ensureNode(QStringLiteral("dangling:") + title, title, QString(), QString(), true);
-            dangling = true;
-        }
-        if (dstIdx == srcIdx) {
-            continue;
-        }
-        const QString edgeKey = graph.nodes[srcIdx].id + QChar(0x001F) + graph.nodes[dstIdx].id;
-        if (seenEdges.contains(edgeKey)) {
-            continue;
-        }
-        seenEdges.insert(edgeKey);
-
-        GraphEdge edge;
-        edge.sourceId = graph.nodes[srcIdx].id;
-        edge.targetId = graph.nodes[dstIdx].id;
-        edge.isDangling = dangling || graph.nodes[srcIdx].isDangling;
-        graph.edges.push_back(edge);
-    }
-
-    // Local N-hop subgraph when a center note is specified.
-    if (!centerRelPath.isEmpty()) {
-        if (!indexOf.contains(centerRelPath)) {
-            return {};
-        }
-        QHash<QString, QSet<QString>> adjacency;
-        for (const GraphEdge& edge : graph.edges) {
-            adjacency[edge.sourceId].insert(edge.targetId);
-            adjacency[edge.targetId].insert(edge.sourceId);
-        }
-        QSet<QString> visited{centerRelPath};
-        QStringList frontier{centerRelPath};
-        const int hops = qMax(1, maxHops);
-        for (int hop = 0; hop < hops && !frontier.isEmpty(); ++hop) {
-            QStringList nextFrontier;
-            for (const QString& current : frontier) {
-                for (const QString& neighbor : adjacency.value(current)) {
-                    if (!visited.contains(neighbor)) {
-                        visited.insert(neighbor);
-                        nextFrontier << neighbor;
-                    }
-                }
-            }
-            frontier = nextFrontier;
-        }
-        QVector<GraphNode> keptNodes;
-        for (const GraphNode& node : graph.nodes) {
-            if (visited.contains(node.id)) {
-                keptNodes.push_back(node);
-            }
-        }
-        QVector<GraphEdge> keptEdges;
-        for (const GraphEdge& edge : graph.edges) {
-            if (visited.contains(edge.sourceId) && visited.contains(edge.targetId)) {
-                keptEdges.push_back(edge);
-            }
-        }
-        graph.nodes = keptNodes;
-        graph.edges = keptEdges;
-        indexOf.clear();
-        for (int i = 0; i < graph.nodes.size(); ++i) {
-            indexOf.insert(graph.nodes[i].id, i);
-        }
+    for (int i = 0; i < graph.nodes.size(); ++i) {
+        indexOf.insert(graph.nodes[i].id, i);
     }
 
     QHash<QString, QSet<QString>> neighbors;
@@ -1126,6 +1427,539 @@ QVector<AiFileAction> DefaultKnowledgeEngine::parseAiFileActions(const QString& 
         }
     }
     return actions;
+}
+
+SearchQuerySpec DefaultKnowledgeEngine::parseSearchQuery(const QString& rawQuery,
+                                                         const QString& extraTagFilter) const
+{
+    SearchQuerySpec spec;
+    spec.rawQuery = rawQuery.trimmed();
+    const QString text = spec.rawQuery;
+    const int n = text.size();
+
+    auto appendUnique = [](QStringList& list, const QString& value) {
+        if (!value.isEmpty() && !list.contains(value)) {
+            list << value;
+        }
+    };
+    auto cleanTag = [](QString tag) {
+        tag = tag.trimmed();
+        while (tag.startsWith(QChar(u'#'))) {
+            tag.remove(0, 1);
+        }
+        return tag.trimmed();
+    };
+
+    int i = 0;
+    while (i < n) {
+        while (i < n && text.at(i).isSpace()) {
+            ++i;
+        }
+        if (i >= n) {
+            break;
+        }
+        bool negated = false;
+        if (text.at(i) == QChar(u'-') && i + 1 < n && !text.at(i + 1).isSpace()) {
+            negated = true;
+            ++i;
+        }
+        QString token;
+        const QChar ch = text.at(i);
+        if (ch == QChar(u'"') || ch == QChar(u'\'')) {
+            const int close = text.indexOf(ch, i + 1);
+            const int end = close == -1 ? n : close;
+            token = text.mid(i + 1, end - i - 1).trimmed();
+            i = close == -1 ? n : close + 1;
+        } else {
+            const int start = i;
+            while (i < n && !text.at(i).isSpace()) {
+                ++i;
+            }
+            token = text.mid(start, i - start);
+        }
+        if (token.isEmpty() || token == QStringLiteral("-")) {
+            continue;
+        }
+
+        if (!negated) {
+            const int colon = token.indexOf(QChar(u':'));
+            if (colon > 0) {
+                const QString prefix = token.left(colon).trimmed().toLower();
+                const QString value = token.mid(colon + 1).trimmed();
+                if (prefix == QStringLiteral("tag") && !value.isEmpty()) {
+                    appendUnique(spec.tagFilters, cleanTag(value));
+                    continue;
+                }
+                if (prefix == QStringLiteral("path") && !value.isEmpty()) {
+                    spec.pathPrefix = value;
+                    continue;
+                }
+                if (prefix == QStringLiteral("title") && !value.isEmpty()) {
+                    spec.titleFilter = value;
+                    continue;
+                }
+                if (prefix == QStringLiteral("tag") || prefix == QStringLiteral("path")
+                    || prefix == QStringLiteral("title")) {
+                    continue; // empty operator value: safely ignored
+                }
+            }
+            if (token.startsWith(QChar(u'#')) && token.size() > 1) {
+                appendUnique(spec.tagFilters, cleanTag(token));
+                continue;
+            }
+        }
+        if (negated) {
+            appendUnique(spec.excludeTerms, token);
+        } else {
+            appendUnique(spec.includeTerms, token);
+        }
+    }
+    appendUnique(spec.tagFilters, cleanTag(extraTagFilter));
+    return spec;
+}
+
+GraphData DefaultKnowledgeEngine::computeGraphLayoutEx(const QVector<NoteMeta>& notes,
+                                                       const QVector<NoteLink>& links,
+                                                       const GraphFilterOptions& options) const
+{
+    GraphData graph = buildGraphTopology(notes, links, true);
+    QHash<QString, QStringList> aliasesByPath;
+    for (const NoteMeta& meta : notes) {
+        if (!meta.relPath.isEmpty() && !meta.aliases.isEmpty()) {
+            aliasesByPath.insert(meta.relPath, meta.aliases);
+        }
+    }
+
+    auto refreshDegrees = [&graph]() {
+        QHash<QString, QSet<QString>> neighbors;
+        for (const GraphEdge& edge : graph.edges) {
+            neighbors[edge.sourceId].insert(edge.targetId);
+            neighbors[edge.targetId].insert(edge.sourceId);
+        }
+        for (GraphNode& node : graph.nodes) {
+            node.degree = neighbors.value(node.id).size();
+        }
+    };
+
+    // 1) Search filter on title / relPath / primary tag / YAML aliases.
+    const QString needle = options.searchFilter.trimmed();
+    if (!needle.isEmpty()) {
+        QVector<GraphNode> keptNodes;
+        QSet<QString> keptIds;
+        for (const GraphNode& node : graph.nodes) {
+            if (nodeMatchesSearchFilter(node, needle, aliasesByPath.value(node.relPath))) {
+                keptNodes.push_back(node);
+                keptIds.insert(node.id);
+            }
+        }
+        graph.nodes = keptNodes;
+        QVector<GraphEdge> keptEdges;
+        for (const GraphEdge& edge : graph.edges) {
+            if (keptIds.contains(edge.sourceId) && keptIds.contains(edge.targetId)) {
+                keptEdges.push_back(edge);
+            }
+        }
+        graph.edges = keptEdges;
+    }
+
+    // 2) Dangling toggle.
+    if (!options.showDangling) {
+        QSet<QString> dropped;
+        QVector<GraphNode> keptNodes;
+        for (const GraphNode& node : graph.nodes) {
+            if (node.isDangling) {
+                dropped.insert(node.id);
+            } else {
+                keptNodes.push_back(node);
+            }
+        }
+        graph.nodes = keptNodes;
+        QVector<GraphEdge> keptEdges;
+        for (const GraphEdge& edge : graph.edges) {
+            if (!dropped.contains(edge.sourceId) && !dropped.contains(edge.targetId)) {
+                keptEdges.push_back(edge);
+            }
+        }
+        graph.edges = keptEdges;
+    }
+
+    refreshDegrees();
+
+    // 3) Orphan toggle.
+    if (!options.showOrphans) {
+        QVector<GraphNode> keptNodes;
+        for (const GraphNode& node : graph.nodes) {
+            if (node.degree > 0) {
+                keptNodes.push_back(node);
+            }
+        }
+        graph.nodes = keptNodes;
+    }
+
+    // 4) Local 1..3-hop subgraph around centerRelPath.
+    cropLocalSubgraph(graph, options.centerRelPath, options.maxHops);
+    refreshDegrees();
+
+    const int count = graph.nodes.size();
+    if (count == 0) {
+        return graph;
+    }
+    QHash<QString, int> indexOf;
+    for (int i = 0; i < count; ++i) {
+        indexOf.insert(graph.nodes[i].id, i);
+    }
+    QVector<int> edgeA;
+    QVector<int> edgeB;
+    edgeA.reserve(graph.edges.size());
+    edgeB.reserve(graph.edges.size());
+    for (const GraphEdge& edge : graph.edges) {
+        const int a = indexOf.value(edge.sourceId, -1);
+        const int b = indexOf.value(edge.targetId, -1);
+        if (a >= 0 && b >= 0 && a != b) {
+            edgeA.push_back(a);
+            edgeB.push_back(b);
+        }
+    }
+
+    // Unbounded adaptive scale centered at (0, 0): no 1000x700 clipping wall.
+    const double minDist = 60.0;
+    const double idealLen = 110.0 + 8.0 * std::sqrt(double(count));
+    const double repulsion = idealLen * idealLen * 0.75;
+    const double spring = 0.055;
+    const double gravity = 0.0035;
+    const double damping = 0.78;
+    const bool localMode = !options.centerRelPath.isEmpty();
+    const int pinned = localMode ? indexOf.value(options.centerRelPath, -1) : -1;
+
+    QVector<int> order(count);
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(), [&graph](int a, int b) {
+        if (graph.nodes[a].degree != graph.nodes[b].degree) {
+            return graph.nodes[a].degree > graph.nodes[b].degree;
+        }
+        return graph.nodes[a].id < graph.nodes[b].id;
+    });
+
+    QVector<double> xs(count, 0.0);
+    QVector<double> ys(count, 0.0);
+    double* px = xs.data();
+    double* py = ys.data();
+
+    if (localMode && pinned >= 0) {
+        std::rotate(order.begin(), std::find(order.begin(), order.end(), pinned),
+                    std::find(order.begin(), order.end(), pinned) + 1);
+        px[order[0]] = 0.0;
+        py[order[0]] = 0.0;
+
+        QHash<QString, QSet<QString>> adjacency;
+        for (const GraphEdge& edge : graph.edges) {
+            adjacency[edge.sourceId].insert(edge.targetId);
+            adjacency[edge.targetId].insert(edge.sourceId);
+        }
+        QHash<QString, int> hopOf;
+        const QString centerId = graph.nodes[pinned].id;
+        hopOf.insert(centerId, 0);
+        QStringList frontier{centerId};
+        const int maxH = qBound(1, options.maxHops, 3);
+        for (int hop = 1; hop <= maxH && !frontier.isEmpty(); ++hop) {
+            QStringList nextFrontier;
+            for (const QString& current : frontier) {
+                for (const QString& neighbor : adjacency.value(current)) {
+                    if (!hopOf.contains(neighbor)) {
+                        hopOf.insert(neighbor, hop);
+                        nextFrontier << neighbor;
+                    }
+                }
+            }
+            frontier = nextFrontier;
+        }
+        QMap<int, QVector<int>> byHop;
+        for (int k = 1; k < count; ++k) {
+            const int idx = order.at(k);
+            byHop[hopOf.value(graph.nodes[idx].id, maxH)].push_back(idx);
+        }
+        for (auto it = byHop.constBegin(); it != byHop.constEnd(); ++it) {
+            const int hop = it.key();
+            const QVector<int>& group = it.value();
+            const double radius = idealLen * (1.3 + 0.9 * (hop - 1));
+            for (int slot = 0; slot < group.size(); ++slot) {
+                const double angle = 2.0 * M_PI * slot / group.size() + hop * 0.5235987755982988;
+                const int idx = group.at(slot);
+                px[idx] = radius * std::cos(angle);
+                py[idx] = radius * std::sin(angle);
+            }
+        }
+    } else {
+        const double ringStep = minDist * 1.1;
+        px[order[0]] = 0.0;
+        py[order[0]] = 0.0;
+        int placed = 1;
+        for (int ring = 1; placed < count; ++ring) {
+            const int capacity = 6 * ring;
+            const double radius = ring * ringStep;
+            const double phase = ring * 0.5235987755982988;
+            for (int slot = 0; slot < capacity && placed < count; ++slot) {
+                const double angle = 2.0 * M_PI * slot / capacity + phase;
+                const int idx = order[placed++];
+                px[idx] = radius * std::cos(angle);
+                py[idx] = radius * std::sin(angle);
+            }
+        }
+    }
+
+    // Deterministic force-directed refinement: Barnes-Hut (theta = 0.7) for N > 60,
+    // exact pairwise repulsion otherwise.
+    const bool useBh = count > 60;
+    const int iterations = useBh ? 30 : 180;
+    BarnesHutTree tree(useBh ? count * 4 : 0);
+    QVector<double> vx(count, 0.0);
+    QVector<double> vy(count, 0.0);
+    double* pvx = vx.data();
+    double* pvy = vy.data();
+    const int edgeCount = edgeA.size();
+    const int* peA = edgeA.constData();
+    const int* peB = edgeB.constData();
+
+    for (int iter = 0; iter < iterations; ++iter) {
+        std::fill(pvx, pvx + count, 0.0);
+        std::fill(pvy, pvy + count, 0.0);
+        if (useBh) {
+            tree.build(px, py, count, idealLen);
+            for (int i = 0; i < count; ++i) {
+                double fx = 0.0;
+                double fy = 0.0;
+                tree.forceOn(i, repulsion, fx, fy);
+                pvx[i] += fx;
+                pvy[i] += fy;
+            }
+        } else {
+            for (int i = 0; i < count; ++i) {
+                for (int j = i + 1; j < count; ++j) {
+                    double dx = px[i] - px[j];
+                    double dy = py[i] - py[j];
+                    double d2 = dx * dx + dy * dy + 1e-2;
+                    if (d2 < 1e-4) {
+                        dx = 0.001 * ((i % 7) - 3);
+                        dy = 0.001 * ((j % 7) - 3);
+                        d2 = dx * dx + dy * dy + 1e-2;
+                    }
+                    const double f = repulsion / d2;
+                    const double fx = f * dx / std::sqrt(d2);
+                    const double fy = f * dy / std::sqrt(d2);
+                    pvx[i] += fx;
+                    pvy[i] += fy;
+                    pvx[j] -= fx;
+                    pvy[j] -= fy;
+                }
+            }
+        }
+        for (int e = 0; e < edgeCount; ++e) {
+            const int a = peA[e];
+            const int b = peB[e];
+            const double dx = px[b] - px[a];
+            const double dy = py[b] - py[a];
+            const double d = std::max(1e-2, std::sqrt(dx * dx + dy * dy));
+            const double f = (d - idealLen) * spring;
+            const double fx = f * dx / d;
+            const double fy = f * dy / d;
+            pvx[a] += fx;
+            pvy[a] += fy;
+            pvx[b] -= fx;
+            pvy[b] -= fy;
+        }
+        for (int i = 0; i < count; ++i) {
+            if (i == pinned) {
+                px[i] = 0.0;
+                py[i] = 0.0;
+                pvx[i] = 0.0;
+                pvy[i] = 0.0;
+                continue;
+            }
+            pvx[i] = qBound(-18.0, (pvx[i] - px[i] * gravity) * damping, 18.0);
+            pvy[i] = qBound(-18.0, (pvy[i] - py[i] * gravity) * damping, 18.0);
+            px[i] += pvx[i];
+            py[i] += pvy[i];
+        }
+    }
+
+    // Pre-allocated flat linked-list spatial hash grid (zero per-pass heap allocations).
+    int tableSize = 16;
+    while (tableSize < count * 4) {
+        tableSize <<= 1;
+    }
+    const uint32_t mask = static_cast<uint32_t>(tableSize - 1);
+    auto bucketSlot = [mask](int gx, int gy) -> uint32_t {
+        return ((static_cast<uint32_t>(gx) * 73856093u)
+                ^ (static_cast<uint32_t>(gy) * 19349663u)) & mask;
+    };
+    std::vector<int> head(static_cast<std::size_t>(tableSize), -1);
+    std::vector<int> next(static_cast<std::size_t>(count), -1);
+    std::vector<int> cellX(static_cast<std::size_t>(count));
+    std::vector<int> cellY(static_cast<std::size_t>(count));
+    const double invMinDist = 1.0 / minDist;
+    const double minDistSq = minDist * minDist;
+
+    const int maxPasses = useBh ? 120 : 80;
+    for (int pass = 0; pass < maxPasses; ++pass) {
+        std::fill(head.begin(), head.end(), -1);
+        for (int i = 0; i < count; ++i) {
+            const int gx = static_cast<int>(std::floor(px[i] * invMinDist));
+            const int gy = static_cast<int>(std::floor(py[i] * invMinDist));
+            cellX[static_cast<std::size_t>(i)] = gx;
+            cellY[static_cast<std::size_t>(i)] = gy;
+            const uint32_t slot = bucketSlot(gx, gy);
+            next[static_cast<std::size_t>(i)] = head[slot];
+            head[slot] = i;
+        }
+        double maxMove = 0.0;
+        for (int i = 0; i < count; ++i) {
+            const int gx = cellX[static_cast<std::size_t>(i)];
+            const int gy = cellY[static_cast<std::size_t>(i)];
+            for (int ox = -1; ox <= 1; ++ox) {
+                for (int oy = -1; oy <= 1; ++oy) {
+                    const uint32_t slot = bucketSlot(gx + ox, gy + oy);
+                    for (int j = head[slot]; j != -1; j = next[static_cast<std::size_t>(j)]) {
+                        if (j <= i) {
+                            continue;
+                        }
+                        double dx = px[i] - px[j];
+                        double dy = py[i] - py[j];
+                        double d2 = dx * dx + dy * dy;
+                        if (d2 >= minDistSq) {
+                            continue;
+                        }
+                        double d = std::sqrt(d2);
+                        if (d < 1e-4) {
+                            const double angle =
+                                2.0 * M_PI * double(i * count + j) / double(count * count + 1);
+                            dx = std::cos(angle);
+                            dy = std::sin(angle);
+                            d = 1.0;
+                        }
+                        const double overlap = minDist - d;
+                        const double ux = dx / d;
+                        const double uy = dy / d;
+                        if (i == pinned) {
+                            px[j] -= ux * overlap;
+                            py[j] -= uy * overlap;
+                        } else if (j == pinned) {
+                            px[i] += ux * overlap;
+                            py[i] += uy * overlap;
+                        } else {
+                            px[i] += ux * overlap * 0.5;
+                            py[i] += uy * overlap * 0.5;
+                            px[j] -= ux * overlap * 0.5;
+                            py[j] -= uy * overlap * 0.5;
+                        }
+                        maxMove = std::max(maxMove, overlap);
+                    }
+                }
+            }
+        }
+        if (maxMove < 0.05) {
+            break;
+        }
+    }
+
+    for (int i = 0; i < count; ++i) {
+        graph.nodes[i].x = px[i];
+        graph.nodes[i].y = py[i];
+    }
+    return graph;
+}
+
+QString DefaultKnowledgeEngine::linkMentionInMarkdown(const QString& rawMarkdown,
+                                                      const UnlinkedMention& mention,
+                                                      const QString& targetTitle) const
+{
+    const QString target = targetTitle.trimmed();
+    if (target.isEmpty() || mention.lineNumber < 0 || mention.matchStart < 0
+        || mention.matchLength <= 0 || mention.matchedTerm.isEmpty()) {
+        return rawMarkdown;
+    }
+    const QString text = normalizeMarkdown(rawMarkdown);
+    const QVector<int> lineStarts = computeLineStarts(text);
+    if (mention.lineNumber >= lineStarts.size()) {
+        return rawMarkdown;
+    }
+    const int lineStart = lineStarts.at(mention.lineNumber);
+    const int lineEnd = mention.lineNumber + 1 < lineStarts.size()
+                            ? lineStarts.at(mention.lineNumber + 1) - 1
+                            : text.size();
+    const int absStart = lineStart + mention.matchStart;
+    const int absEnd = absStart + mention.matchLength;
+    if (absEnd > lineEnd || text.mid(absStart, mention.matchLength) != mention.matchedTerm) {
+        return rawMarkdown;
+    }
+
+    const QVector<Span> spans = classifySpans(text);
+    if (isCodePosition(absStart, spans) || isCodePosition(absEnd - 1, spans)) {
+        return rawMarkdown;
+    }
+    for (const WikiMatch& match : findWikiLinks(text, spans)) {
+        if (absStart < match.start + match.len && absEnd > match.start) {
+            return rawMarkdown; // already inside an existing [[...]]
+        }
+    }
+    const int openBefore = text.lastIndexOf(QStringLiteral("[["), absStart);
+    if (openBefore != -1 && text.indexOf(QStringLiteral("]]"), openBefore) > absEnd) {
+        return rawMarkdown;
+    }
+
+    const QString replacement = (mention.matchedTerm.trimmed() == target)
+                                    ? QStringLiteral("[[%1]]").arg(target)
+                                    : QStringLiteral("[[%1|%2]]").arg(target, mention.matchedTerm);
+    QString out = text;
+    out.replace(absStart, mention.matchLength, replacement);
+    return out;
+}
+
+QString DefaultKnowledgeEngine::toHoverPreviewMarkdown(
+    const QString& rawMarkdown,
+    const std::function<QString(const QString&)>& resolveTarget,
+    int maxChars) const
+{
+    if (maxChars <= 0) {
+        return {};
+    }
+    const QString text = normalizeMarkdown(rawMarkdown);
+    const FrontmatterResult fm = splitFrontmatter(text);
+    const QString& body = fm.body;
+    if (body.size() <= maxChars) {
+        return toPreviewMarkdown(body, resolveTarget);
+    }
+
+    const QVector<Span> spans = classifySpans(body);
+    const QVector<WikiMatch> links =
+        findWikiLinks(body, spans, fm.fields.value(QStringLiteral("title")));
+    QVector<QPair<int, int>> forbidden;
+    for (const Span& span : spans) {
+        if (span.code) {
+            forbidden.push_back({span.start, span.start + span.len});
+        }
+    }
+    for (const WikiMatch& link : links) {
+        forbidden.push_back({link.start, link.start + link.len});
+    }
+    std::sort(forbidden.begin(), forbidden.end(),
+              [](const QPair<int, int>& a, const QPair<int, int>& b) {
+                  return a.first < b.first;
+              });
+
+    int cut = maxChars;
+    for (const QPair<int, int>& interval : forbidden) {
+        if (cut <= interval.first) {
+            break;
+        }
+        if (cut < interval.second) {
+            cut = interval.first;
+        }
+    }
+    const int lineStart = body.lastIndexOf(QChar(u'\n'), cut - 1) + 1;
+    if (cut - lineStart >= 40) {
+        cut = lineStart;
+    }
+    return toPreviewMarkdown(body.left(cut), resolveTarget);
 }
 
 } // namespace miniobsidian

@@ -35,11 +35,18 @@ QString replaceMatches(const QString& input, const Regex& pattern, Replacement r
 }
 
 template<class Edit>
-QString editBody(const QString& body, Edit edit)
+QString editBody(const QString& body, Edit edit, bool maskCode = false)
 {
     // A fence closes only with the same marker and at least as many characters.
     static const Regex fence(R"((?m)^[ \t]*(`{3,}|~{3,})[^\n]*(?:\n|\z))");
     static const Regex inlineCode(R"((?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`))");
+    auto code = [maskCode](QString text) {
+        if (maskCode)
+            for (auto& ch : text)
+                if (ch != '\n')
+                    ch = ' ';
+        return text;
+    };
     QString out;
     auto prose = [&](const QString& block) {
         qsizetype cursor = 0;
@@ -47,7 +54,7 @@ QString editBody(const QString& body, Edit edit)
         while (matches.hasNext()) {
             const auto m = matches.next();
             out += edit(block.mid(cursor, m.capturedStart() - cursor));
-            out += m.captured();
+            out += code(m.captured());
             cursor = m.capturedEnd();
         }
         out += edit(block.mid(cursor));
@@ -63,7 +70,7 @@ QString editBody(const QString& body, Edit edit)
                               .arg(marker.front()).arg(marker.size()));
         const auto end = close.match(body, open.capturedEnd());
         cursor = end.hasMatch() ? end.capturedEnd() : body.size();
-        out += body.mid(open.capturedStart(), cursor - open.capturedStart());
+        out += code(body.mid(open.capturedStart(), cursor - open.capturedStart()));
     }
     prose(body.mid(cursor));
     return out;
@@ -104,6 +111,27 @@ QString editYaml(QString header, const QString& oldTag, const QString& newTag)
     return lines.join('\n');
 }
 } // namespace
+
+// Keep UTF-16 positions identical to the editor while hiding non-prose spans.
+QString proseMask(const QString& text)
+{
+    const auto start = bodyStart(text);
+    if (start < 0)
+        return {};
+    QString header = text.left(start);
+    for (auto& ch : header)
+        if (ch != '\n')
+            ch = ' ';
+    return header + editBody(text.mid(start), [](QString part) {
+        static const Regex wiki(R"(\[\[[^\r\n]*?\]\])");
+        auto matches = wiki.globalMatch(part);
+        while (matches.hasNext()) {
+            const auto m = matches.next();
+            part.replace(m.capturedStart(), m.capturedLength(), QString(m.capturedLength(), ' '));
+        }
+        return part;
+    }, true);
+}
 
 QString links(QString text, const QHash<QString, QString>& targets)
 {

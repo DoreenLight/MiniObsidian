@@ -4,12 +4,17 @@
 #include "ui/Theme.h"
 
 #include <QPlainTextEdit>
+#include <QSet>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 #include <QWidget>
+#include <functional>
 
 class QFrame;
 class QLabel;
+class QLineEdit;
+class QListWidget;
 class QSplitter;
 class QTextBrowser;
 class QTimer;
@@ -18,10 +23,19 @@ class QUrl;
 
 namespace miniobsidian {
 
+class MarkdownHighlighter;
+
 struct OutlineEntry {
     int level = 1;   // 1..3, parsed from # / ## / ###
     int line = 0;    // zero-based block number in the editor
     QString text;
+};
+
+// One row of the [[ completion popup.
+struct CompletionItem {
+    QString label;   // text shown in the popup
+    QString insert;  // text written between [[ and ]]
+    QString search;  // extra haystack (path / alias) for fuzzy matching
 };
 
 // Source editor with the team lead's Obsidian-style key habits baked in.
@@ -29,18 +43,33 @@ class NoteEditor : public QPlainTextEdit {
 public:
     explicit NoteEditor(QWidget* parent = nullptr);
 
+    using KeyHandler = std::function<bool(QKeyEvent*)>;
+    using WikilinkHandler = std::function<void(const QString&, const QString&)>;
+
+    void setKeyHandler(KeyHandler handler) { m_keyHandler = std::move(handler); }
+    void setWikilinkHandler(WikilinkHandler handler) { m_wikilinkHandler = std::move(handler); }
+    bool isComposing() const { return m_composing; }
+
 protected:
     void keyPressEvent(QKeyEvent* event) override;
+    void inputMethodEvent(QInputMethodEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
 
 private:
     void applyHeadingLevel(int level);
     void moveCurrentLine(int direction);
     void deleteCurrentLine();
+    bool wikilinkAt(const QPoint& position, QString* target, QString* anchor) const;
+
+    KeyHandler m_keyHandler;
+    WikilinkHandler m_wikilinkHandler;
+    bool m_composing = false;
 };
 
 // One note tab: breadcrumb + backlink pill, editor/preview switch, split view,
-// refactor menu, dangling-link styling with hover preview and the external
-// change banner.
+// refactor menu, dangling-link styling, [[ completion popup, inline page find,
+// real hover previews and the external change banner.
 class NoteTab : public QWidget {
     Q_OBJECT
 public:
@@ -57,8 +86,15 @@ public:
     void showExternalBanner();
     void hideExternalBanner();
     void setTheme(const ThemeColors& colors);
-    void goToLine(int lineNumber);
+    void goToLine(int lineNumber, const QString& highlightTerm = QString());
     QVector<OutlineEntry> outline() const;
+
+    void setNoteTitles(const QSet<QString>& titles);
+    void setCompletionItems(const QVector<CompletionItem>& items);
+    void setHeadings(const QString& targetTitle, const QStringList& headings);
+    void setLivePreviewMarkdown(const QString& previewMarkdown);
+    void setHoverPreviewData(const miniobsidian::HoverPreviewData& data);
+    void showPageFind();
 
 signals:
     void saveRequested(const QString& relPath, const QString& content);
@@ -74,6 +110,12 @@ signals:
     void outlineChanged(const QVector<miniobsidian::OutlineEntry>& entries);
     void statusChanged(int characterCount);
     void backlinkBadgeClicked();
+    // v2.0 additions: anchor navigation, live split preview, real hover cards
+    // and heading completion for [[笔记#.
+    void wikilinkClickedWithAnchor(const QString& targetTitle, const QString& anchor);
+    void livePreviewRequested(const QString& relPath, const QString& rawContent);
+    void hoverPreviewRequested(const QString& targetTitle, const QString& fromRelPath);
+    void noteHeadingsRequested(const QString& targetTitle);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -87,6 +129,9 @@ private:
 
     void buildBanner();
     void buildTopBar();
+    void buildFindBar();
+    void buildHoverCard();
+    void buildCompletionPopup();
     void applyMode();
     void refreshPreview();
     void styleDanglingLinks();
@@ -99,10 +144,24 @@ private:
     void showHoverCard(const QString& target, bool dangling);
     void hideHoverCard();
 
+    bool handleEditorKey(QKeyEvent* event);
+    void activateWikilink(const QString& target, const QString& anchor);
+    void maybeShowCompletion();
+    void moveCompletion(int delta);
+    void acceptCompletion();
+    void closeCompletion();
+
+    void runFind(bool backwards);
+    void updateFindState();
+    void flashRange(int start, int length);
+    void clearFlash();
+
     QString m_relPath;
     QString m_title;
     QString m_previewSource;
     QString m_loadedContent;
+    QString m_liveSnapshot;
+    QString m_lastText;
     int m_backlinkCount = 0;
     bool m_loading = false;
     Mode m_mode = Mode::Edit;
@@ -113,18 +172,48 @@ private:
     QLabel* m_breadcrumb = nullptr;
     QToolButton* m_badgeButton = nullptr;
     QToolButton* m_moreButton = nullptr;
-    QPlainTextEdit* m_editor = nullptr;
+    NoteEditor* m_editor = nullptr;
+    MarkdownHighlighter* m_highlighter = nullptr;
     QTextBrowser* m_preview = nullptr;
     QSplitter* m_splitter = nullptr;
     QToolButton* m_modeButton = nullptr;
     QToolButton* m_splitButton = nullptr;
 
+    // Page find (Ctrl+F)
+    QWidget* m_findBar = nullptr;
+    QLineEdit* m_findEdit = nullptr;
+    QLabel* m_findCount = nullptr;
+    QToolButton* m_findCaseButton = nullptr;
+    QVector<int> m_findPositions;
+    int m_findIndex = -1;
+    QTimer* m_flashTimer = nullptr;
+    bool m_flashOn = false;
+    int m_flashStart = -1;
+    int m_flashLength = 0;
+
+    // [[ completion
+    QFrame* m_completionCard = nullptr;
+    QListWidget* m_completionList = nullptr;
+    QVector<CompletionItem> m_completionItems;
+    QStringList m_completionReplace;
+    QSet<QString> m_noteTitles;
+    QString m_headingTarget;
+    QStringList m_headingCache;
+    int m_completionAnchorStart = 0;
+    int m_completionAnchorEnd = 0;
+    bool m_completionHeadingMode = false;
+    bool m_completionHasItems = false;
+
     QTimer* m_hoverTimer = nullptr;
     QFrame* m_hoverCard = nullptr;
     QLabel* m_hoverTitle = nullptr;
-    QLabel* m_hoverBody = nullptr;
+    QLabel* m_hoverTags = nullptr;
+    QTextBrowser* m_hoverBody = nullptr;
+    QHash<QString, HoverPreviewData> m_hoverCache;
     QString m_hoverTarget;
     bool m_hoverDangling = false;
+
+    QTimer* m_liveTimer = nullptr;
 };
 
 } // namespace miniobsidian

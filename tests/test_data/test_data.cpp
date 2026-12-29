@@ -1,6 +1,8 @@
 #include "data/SqliteNoteRepository.h"
 
+#include <QElapsedTimer>
 #include <QFile>
+#include <algorithm>
 #include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QTest>
@@ -382,6 +384,178 @@ private slots:
         QCOMPARE(repo.searchNotes("复习计划", "日记").size(), 1);
         QVERIFY(repo.searchNotes("复习清单|任务").isEmpty());
         QVERIFY(repo.scanDiskChanges().isEmpty());
+    }
+
+    void migrateV1()
+    {
+        QVERIFY(repo.createNote("原文.md", "正文\r\n", {}));
+        repo.closeVault();
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "migration");
+            db.setDatabaseName(vault->filePath(".miniobsidian/index.db"));
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec("DROP TABLE links"));
+            QVERIFY(q.exec("CREATE TABLE links(source TEXT,target TEXT,target_path TEXT,alias TEXT,key_title TEXT)"));
+            QVERIFY(q.exec("DROP TABLE note_headings"));
+            QVERIFY(q.exec("DROP TABLE note_aliases"));
+            QVERIFY(q.exec("PRAGMA user_version=1"));
+        }
+        QSqlDatabase::removeDatabase("migration");
+        QVERIFY(repo.openVault(vault->path()));
+        QVERIFY(repo.listAllNotes().isEmpty());
+        QCOMPARE(repo.scanDiskChanges().size(), 1);
+        auto doc = repo.readNote("原文.md");
+        QVERIFY(doc);
+        QCOMPARE(doc->content, "正文\r\n");
+        ParsedNote parsed;
+        parsed.aliases = {"别名"};
+        QVERIFY(repo.upsertNoteIndex(*doc, parsed));
+        repo.closeVault();
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "migration");
+            db.setDatabaseName(vault->filePath(".miniobsidian/index.db"));
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec("PRAGMA user_version") && q.next());
+            QCOMPARE(q.value(0).toInt(), 2);
+        }
+        QSqlDatabase::removeDatabase("migration");
+        QVERIFY(repo.openVault(vault->path()));
+        QCOMPARE(repo.resolveLinkTarget("别名"), "原文.md");
+        QVERIFY(repo.scanDiskChanges().isEmpty());
+    }
+
+    void aliasesAndContext()
+    {
+        ParsedNote ref;
+        ref.outgoingLinks = {{"", "图论", "", "入口", false, "路径", 1, "[[图论#路径|入口]]"},
+                             {"", "网络", "", "", false, "", 2, "[[网络]]"}};
+        QVERIFY(repo.createNote("地图.md", "# 地图\n[[图论#路径|入口]]\n[[网络]]", ref));
+        ParsedNote target;
+        target.aliases = {"图论", "图论"};
+        target.headings = {{5, "路径"}, {3, "概览"}};
+        const QString path = "课程/网络.md";
+        QVERIFY(repo.createNote(path, "---\naliases: [图论]\n---\n# 概览\n\n## 路径", target));
+        QCOMPARE(repo.resolveLinkTarget("[[图论#路径|入口]]"), path);
+        QCOMPARE(repo.readNote(path)->meta.backlinkCount, 1);
+        QCOMPARE(repo.getNoteHeadings(path), (QVector<QPair<int, QString>>{{3, "概览"}, {5, "路径"}}));
+        const auto back = repo.getBacklinks(path);
+        QCOMPARE(back.size(), 2);
+        QCOMPARE(back.first().anchor, "路径");
+        QCOMPARE(back.first().lineNumber, 1);
+        QCOMPARE(back.first().contextSnippet, "[[图论#路径|入口]]");
+        QCOMPARE(repo.getOutgoingLinks("地图.md").last().lineNumber, 2);
+        QVERIFY(repo.createNote("图论.md", "同名", {}));
+        QCOMPARE(repo.getBacklinks(path).size(), 1);
+        QVERIFY(repo.deleteNote("图论.md"));
+        QCOMPARE(repo.getBacklinks(path).size(), 2);
+        const QString renamed = "课程/新网络.md";
+        QVERIFY(repo.renameNote(path, renamed, target));
+        QCOMPARE(repo.resolveLinkTarget("图论"), renamed);
+        const auto updated = repo.getBacklinks(renamed);
+        QCOMPARE(updated.size(), 2);
+        QCOMPARE(updated.first().contextSnippet, "[[图论#路径|入口]]");
+        QCOMPARE(updated.last().contextSnippet, "[[新网络]]");
+        QCOMPARE(repo.getNoteHeadings(renamed).size(), 2);
+        QVERIFY(repo.saveNote(renamed, "新正文", {}));
+        QVERIFY(repo.getNoteHeadings(renamed).isEmpty());
+        QVERIFY(!repo.getOutgoingLinks("地图.md").first().resolved);
+    }
+
+    void mentions()
+    {
+        ParsedNote target;
+        target.aliases = {"BFS"};
+        QVERIFY(repo.createNote("广搜.md", "广搜 BFS", target));
+        QVERIFY(repo.createNote("来源.md", "---\r\ntitle: BFS\r\n---\r\n"
+                                "用广搜 [[广搜#层次|BFS]] `BFS` BFS2\r\n~~~cpp\r\nBFS\r\n~~~\r\n  BFS 广搜", {}));
+        const auto matches = repo.findUnlinkedMentions("广搜.md");
+        QCOMPARE(matches.size(), 3);
+        QCOMPARE(matches.first().lineNumber, 3);
+        QCOMPARE(matches.first().matchStart, 1);
+        QCOMPARE(matches.at(1).lineNumber, 7);
+        QCOMPARE(matches.at(1).matchedTerm, "BFS");
+        QCOMPARE(matches.at(1).matchStart, 2);
+        QCOMPARE(matches.at(1).matchLength, 3);
+        QCOMPARE(repo.findUnlinkedMentions("广搜.md", 1).size(), 1);
+        QVERIFY(repo.findUnlinkedMentions("广搜.md", 0).isEmpty());
+    }
+
+    void advancedSearch()
+    {
+        ParsedNote p;
+        p.tags = {"开发", "复习"};
+        const auto body = QString("导言\r\n  Qt SQL 中文\r\n") + QString("索引词 索引词\r\n").repeated(25);
+        QVERIFY(repo.createNote("课_程/中文笔记.md", body, p));
+        QVERIFY(repo.createNote("课A程/中文笔记.md", body + "草稿", p));
+        QVERIFY(repo.createNote("其他.md", "Qt 和 SQL 中文 索引词", {}));
+        SearchQuerySpec spec;
+        spec.rawQuery = "\"Qt SQL\" 中文 索引词 -草稿 tag:#开发 tag:复习 path:课_程/ title:笔记";
+        const auto hits = repo.searchNotesAdvanced(spec);
+        QCOMPARE(hits.size(), 1);
+        QCOMPARE(hits.first().matches.size(), 20);
+        QCOMPARE(hits.first().totalMatches, 52);
+        const auto line = hits.first().matches.first();
+        QCOMPARE(line.lineNumber, 1);
+        QCOMPARE(line.column, 2);
+        QCOMPARE(line.length, 6);
+        QCOMPARE(line.lineText, "  Qt SQL 中文");
+        spec.rawQuery = "\"qt sql\" -草稿";
+        QCOMPARE(repo.searchNotesAdvanced(spec).size(), 1);
+        spec.caseSensitive = true;
+        QVERIFY(repo.searchNotesAdvanced(spec).isEmpty());
+        spec = {};
+        spec.includeTerms = {"Qt SQL", "索引词"};
+        spec.excludeTerms = {"草稿"};
+        spec.tagFilters = {"开发", "#复习"};
+        QCOMPARE(repo.searchNotesAdvanced(spec).size(), 1);
+        spec = {};
+        spec.pathPrefix = "课_程/";
+        QCOMPARE(repo.searchNotesAdvanced(spec).size(), 1);
+        spec.tagFilters = {"开发", "不存在"};
+        QVERIFY(repo.searchNotesAdvanced(spec).isEmpty());
+    }
+
+    void benchmarkVault()
+    {
+        auto title = [](int i) { return i ? QString("笔记%1").arg(i) : QString("检索"); };
+        for (int i = 0; i < 500; ++i) {
+            ParsedNote p;
+            p.tags = {i % 2 ? "复习" : "课程"};
+            QString body = QString("# %1\n检索 SQLite 课程资料\n").arg(title(i));
+            if (i % 5 == 0)
+                body += "全文索引\n";
+            for (int j = 1; j <= 3; ++j) {
+                const auto next = title((i + j) % 500);
+                p.outgoingLinks.append(NoteLink{"", next, "", ""});
+                body += "[[" + next + "]]\n";
+            }
+            QVERIFY(repo.createNote("课程/" + title(i) + ".md", body, p));
+        }
+        QCOMPARE(repo.getAllLinks().size(), 1500);
+        QCOMPARE(repo.getBacklinks("课程/检索.md").size(), 3);
+        auto measure = [&](const QString& query, int expected) {
+            SearchQuerySpec spec;
+            spec.rawQuery = query;
+            QVector<qint64> times;
+            for (int i = 0; i < 5; ++i) {
+                QElapsedTimer timer;
+                timer.start();
+                const auto hits = repo.searchNotesAdvanced(spec);
+                times << timer.nsecsElapsed();
+                QCOMPARE(hits.size(), expected);
+                QVERIFY(!hits.first().matches.isEmpty());
+                if (query == "检索")
+                    QCOMPARE(hits.first().title, "检索");
+            }
+            std::sort(times.begin(), times.end());
+            qInfo() << "500 notes median ms" << query << times.at(2) / 1e6;
+            QVERIFY(times.at(2) < 50000000);
+        };
+        measure("SQLite 全文索引", 100);
+        measure("检索", 500);
+        measure("SQLite tag:复习 path:课程/ title:笔记 -全文索引", 200);
     }
 
     void invalidPaths()

@@ -11,14 +11,14 @@
 /CMakeLists.txt     @DoreenLight
 
 # 界面组
-/src/ui/            @JujUbeeeeR
+/src/ui/            @JujUbeeeeR @DoreenLight
 
 # 核心组
-/src/core/          @hqy-1
-/tests/test_core/   @hqy-1
+/src/core/          @hqy-1 @DoreenLight
+/tests/test_core/   @hqy-1 @DoreenLight
 
 # 数据 / 测试组
-/src/data/          @Jiao-Yixuan18
-/tests/test_data/   @Jiao-Yixuan18
-/tests/sample_vault/ @Jiao-Yixuan18
-/docs/DEFECTS.md    @Jiao-Yixuan18
+/src/data/          @Jiao-Yixuan18 @DoreenLight
+/tests/test_data/   @Jiao-Yixuan18 @DoreenLight
+/tests/sample_vault/ @Jiao-Yixuan18 @DoreenLight
+/docs/DEFECTS.md    @Jiao-Yixuan18 @DoreenLight

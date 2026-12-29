@@ -18,7 +18,7 @@ target_link_libraries(miniobsidian_app_lib PUBLIC
     Qt6::Network
 )
 
-add_executable(MiniObsidian
+add_executable(MiniObsidian WIN32
     main.cpp
 )
 

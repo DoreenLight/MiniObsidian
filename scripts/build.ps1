@@ -1,6 +1,7 @@
 param(
     [switch]$Test,
     [switch]$Run,
+    [switch]$Deploy,
     [switch]$Clean,
     [string]$BuildType = "Debug"
 )
@@ -165,6 +166,39 @@ if (-not (Test-Path (Join-Path $BuildDir "build.ninja"))) {
 & $CmakeExe --build $BuildDir --parallel
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+$AppDir = Join-Path $BuildDir "src\app"
+$ExePath = Join-Path $AppDir "MiniObsidian.exe"
+$HasQtDll = (Test-Path (Join-Path $AppDir "Qt6Core.dll")) -or (Test-Path (Join-Path $AppDir "Qt6Cored.dll"))
+if (($Deploy -or -not $HasQtDll) -and (Test-Path $ExePath)) {
+    $WindeployExe = Join-Path $QtBin "windeployqt6.exe"
+    if (-not (Test-Path $WindeployExe)) {
+        $WindeployExe = Join-Path $QtBin "windeployqt.exe"
+    }
+    if (Test-Path $WindeployExe) {
+        Write-Host "=== Deploying Qt & MinGW runtime DLLs ==="
+        & $WindeployExe --no-translations --no-opengl-sw --dir $AppDir $ExePath
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+    foreach ($dll in @("libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll")) {
+        $srcDll = Join-Path $MingwBin $dll
+        $dstDll = Join-Path $AppDir $dll
+        if ((Test-Path $srcDll) -and (-not (Test-Path $dstDll))) {
+            Copy-Item $srcDll $dstDll -Force
+        }
+    }
+    $sqlDir = Join-Path $AppDir "sqldrivers"
+    $hasSqlite = (Test-Path (Join-Path $sqlDir "qsqlite.dll")) -or (Test-Path (Join-Path $sqlDir "qsqlited.dll"))
+    if (-not $hasSqlite) {
+        New-Item -ItemType Directory -Path $sqlDir -Force | Out-Null
+        foreach ($sDll in @("qsqlite.dll", "qsqlited.dll")) {
+            $srcSql = Join-Path $QtPlugins "sqldrivers\$sDll"
+            if (Test-Path $srcSql) {
+                Copy-Item $srcSql (Join-Path $sqlDir $sDll) -Force
+            }
+        }
+    }
+}
+
 if ($Test) {
     Write-Host "=== Running CTest ==="
     & $CtestExe --test-dir $BuildDir --output-on-failure
@@ -172,7 +206,6 @@ if ($Test) {
 }
 
 if ($Run) {
-    $ExePath = Join-Path $BuildDir "src\app\MiniObsidian.exe"
     if (-not (Test-Path $ExePath)) {
         throw "Executable not found: $ExePath"
     }

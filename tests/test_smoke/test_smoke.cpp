@@ -607,6 +607,20 @@ private slots:
         QVERIFY(tempDir.isValid());
         const QString vaultPath = tempDir.filePath(QStringLiteral("vault"));
         QVERIFY(QDir().mkpath(vaultPath));
+        QVERIFY(QDir().mkpath(vaultPath + QStringLiteral("/_templates")));
+
+        {
+            QFile f(vaultPath + QStringLiteral("/_templates/日记.md"));
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write("# {{title}}\n\n日期: {{date}}\n");
+            f.close();
+        }
+        {
+            QFile f(vaultPath + QStringLiteral("/_templates/LF.md"));
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write("# {{title}}\n\n自定义模板LF正文\n");
+            f.close();
+        }
 
         const QString scriptPath = tempDir.filePath(QStringLiteral("mock_cli.ps1"));
         {
@@ -659,6 +673,20 @@ private slots:
         QVERIFY(tempDir.isValid());
         const QString vaultPath = tempDir.filePath(QStringLiteral("vault"));
         QVERIFY(QDir().mkpath(vaultPath));
+        QVERIFY(QDir().mkpath(vaultPath + QStringLiteral("/_templates")));
+
+        {
+            QFile f(vaultPath + QStringLiteral("/_templates/日记.md"));
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write("# {{title}}\n\n日期: {{date}}\n");
+            f.close();
+        }
+        {
+            QFile f(vaultPath + QStringLiteral("/_templates/LF.md"));
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write("# {{title}}\n\n自定义模板LF正文\n");
+            f.close();
+        }
 
         // Seed a CRLF note reproducing M3-01 & M3-02 from docs/DEFECTS.md
         const QString dailyPath = vaultPath + QStringLiteral("/2026-12-29.md");
@@ -736,6 +764,25 @@ private slots:
 
         emit window.aiCancelRequested();
         emit window.aiUndoRequested();
+
+        // 4. M3-04: custom templates loaded & rendered via createNoteRequested
+        const QStringList templates = rawRepo->listTemplates();
+        QVERIFY(templates.contains(QStringLiteral("_templates/日记.md")));
+        QVERIFY(templates.contains(QStringLiteral("_templates/LF.md")));
+        emit window.createNoteRequested(QStringLiteral("模板实测.md"),
+                                        QStringLiteral("_templates/LF.md"));
+        const auto tplNote = rawRepo->readNote(QStringLiteral("模板实测.md"));
+        QVERIFY(tplNote.has_value());
+        QVERIFY(tplNote->content.contains(QStringLiteral("自定义模板LF正文")));
+
+        // 5. M3-03: rename active note while multiple tabs are open
+        emit window.noteSelected(QStringLiteral("预览对照.md"));
+        emit window.renameNoteRequested(QStringLiteral("预览对照.md"),
+                                        QStringLiteral("预览对照新版"));
+        QCOMPARE(controller.activeRelPath(), QStringLiteral("预览对照新版.md"));
+        QVERIFY(rawRepo->readNote(QStringLiteral("预览对照新版.md")).has_value());
+        QVERIFY(!rawRepo->readNote(QStringLiteral("预览对照.md")).has_value());
+
         QCOMPARE(errorSpy.count(), 0);
     }
 };

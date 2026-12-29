@@ -512,7 +512,9 @@ void NoteTab::updateContent(const NoteDocument& doc, const QString& previewMarkd
         m_editor->setPlainText(doc.content);
         m_loading = false;
     }
-    m_loadedContent = doc.content;
+    // Store what the editor actually holds: QPlainTextEdit normalises line
+    // endings, so comparing with the raw file text would look "edited".
+    m_loadedContent = m_editor->toPlainText();
     m_previewSource = previewMarkdown;
     updateBacklinkCount(doc.meta.backlinkCount);
     refreshPreview();

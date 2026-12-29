@@ -945,7 +945,7 @@ QWidget* MainWindow::createFileTreePage()
     newNoteButton->setToolTip(QStringLiteral("新建笔记"));
     newNoteButton->setFixedSize(22, 22);
     connect(newNoteButton, &QToolButton::clicked, this, [this]() {
-        createNoteInFolder(QString());
+        createNoteInFolder(defaultNewNoteFolder());
     });
 
     auto* templateButton = new QToolButton(page);
@@ -2060,12 +2060,61 @@ void MainWindow::deleteNoteAt(const QString& relPath)
         return;
     }
 
+    if (!shouldPromptBeforeDelete()) {
+        emit deleteNoteRequested(relPath);
+        return;
+    }
+
     const auto answer = QMessageBox::question(
         this, QStringLiteral("删除"),
         QStringLiteral("确定删除「%1」？").arg(noteTitleFromPath(relPath)));
     if (answer == QMessageBox::Yes) {
         emit deleteNoteRequested(relPath);
     }
+}
+
+QJsonObject MainWindow::readObsidianAppConfig() const
+{
+    if (m_vaultRoot.trimmed().isEmpty()) {
+        return {};
+    }
+    QFile f(QDir(m_vaultRoot).filePath(QStringLiteral(".obsidian/app.json")));
+    if (!f.open(QIODevice::ReadOnly)) {
+        return {};
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+    return doc.isObject() ? doc.object() : QJsonObject{};
+}
+
+QString MainWindow::defaultNewNoteFolder() const
+{
+    const QJsonObject cfg = readObsidianAppConfig();
+    if (cfg.isEmpty()) {
+        return {};
+    }
+    const QString loc = cfg.value(QStringLiteral("newFileLocation")).toString().trimmed().toLower();
+    if (loc == QLatin1String("folder")) {
+        QString folder = cfg.value(QStringLiteral("newFileFolderPath")).toString().trimmed();
+        folder.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        while (folder.startsWith(QLatin1Char('/'))) {
+            folder.remove(0, 1);
+        }
+        while (folder.endsWith(QLatin1Char('/'))) {
+            folder.chop(1);
+        }
+        return folder;
+    }
+    if (loc == QLatin1String("current") && !m_activeRelPath.isEmpty()) {
+        const QString dir = QFileInfo(m_activeRelPath).path();
+        return (dir == QLatin1String(".")) ? QString() : dir;
+    }
+    return {};
+}
+
+bool MainWindow::shouldPromptBeforeDelete() const
+{
+    const QJsonObject cfg = readObsidianAppConfig();
+    return cfg.value(QStringLiteral("promptDelete")).toBool(true);
 }
 
 void MainWindow::renameNoteAt(const QString& relPath)
@@ -2367,6 +2416,12 @@ void MainWindow::openQuickSwitcher()
         QString fileName = createTitle.trimmed();
         if (!fileName.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive)) {
             fileName += QStringLiteral(".md");
+        }
+        if (!fileName.contains(QLatin1Char('/')) && !fileName.contains(QLatin1Char('\\'))) {
+            const QString folder = defaultNewNoteFolder();
+            if (!folder.isEmpty()) {
+                fileName = folder + QLatin1Char('/') + fileName;
+            }
         }
         emit createNoteRequested(fileName, QString());
         return;
@@ -2687,7 +2742,7 @@ void MainWindow::navigateHistory(int delta)
 
 void MainWindow::createNoteInFolderShortcut()
 {
-    createNoteInFolder(QString());
+    createNoteInFolder(defaultNewNoteFolder());
 }
 
 void MainWindow::saveCurrentNote()
@@ -2925,6 +2980,12 @@ void MainWindow::createNoteFromTemplate(const QString& templateRelPath)
     QString fileName = title.trimmed();
     if (!fileName.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive)) {
         fileName += QStringLiteral(".md");
+    }
+    if (!fileName.contains(QLatin1Char('/')) && !fileName.contains(QLatin1Char('\\'))) {
+        const QString folder = defaultNewNoteFolder();
+        if (!folder.isEmpty()) {
+            fileName = folder + QLatin1Char('/') + fileName;
+        }
     }
     emit createNoteRequested(fileName, trimmed);
 }
@@ -3368,6 +3429,17 @@ void MainWindow::openAiSettings()
             m_aiCliPathEdit->setText(QStringLiteral("claude"));
             m_aiArgsEdit->setText(QStringLiteral("-p {prompt}"));
         });
+        auto* claudeStdinPreset = new QToolButton(presetRow);
+        claudeStdinPreset->setObjectName(QStringLiteral("AiChip"));
+        claudeStdinPreset->setText(QStringLiteral("Claude (Stdin)"));
+        claudeStdinPreset->setToolTip(QStringLiteral("通过标准输入传递长提示词，避免 Windows cmd.exe 参数长度与换行限制"));
+        claudeStdinPreset->setFixedHeight(20);
+        claudeStdinPreset->setCursor(Qt::PointingHandCursor);
+        connect(claudeStdinPreset, &QToolButton::clicked, this, [this]() {
+            m_aiSettingsModeCombo->setCurrentIndex(1);
+            m_aiCliPathEdit->setText(QStringLiteral("claude"));
+            m_aiArgsEdit->setText(QStringLiteral("-p {stdin}"));
+        });
         auto* codexPreset = new QToolButton(presetRow);
         codexPreset->setObjectName(QStringLiteral("AiChip"));
         codexPreset->setText(QStringLiteral("Codex CLI"));
@@ -3379,6 +3451,7 @@ void MainWindow::openAiSettings()
             m_aiArgsEdit->setText(QStringLiteral("exec --skip-git-repo-check -"));
         });
         presetLayout->addWidget(claudePreset);
+        presetLayout->addWidget(claudeStdinPreset);
         presetLayout->addWidget(codexPreset);
         presetLayout->addStretch();
 

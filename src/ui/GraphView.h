@@ -33,6 +33,7 @@ public:
 
     const GraphNode& node() const { return m_node; }
     int degree() const { return m_node.degree; }
+    const QVector<GraphEdgeItem*>& edges() const { return m_edges; }
     void addEdge(GraphEdgeItem* edge);
     void setActivatedHandler(std::function<void()> handler);
     void setHoverHandler(std::function<void(bool)> handler);
@@ -120,6 +121,7 @@ signals:
 
 protected:
     void wheelEvent(QWheelEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
 
 private:

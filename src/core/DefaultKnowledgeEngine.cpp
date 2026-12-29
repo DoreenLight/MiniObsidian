@@ -1741,13 +1741,18 @@ GraphData DefaultKnowledgeEngine::computeGraphLayoutEx(const QVector<NoteMeta>& 
         }
     }
 
-    // Deterministic force-directed refinement: Barnes-Hut (theta = 0.7) for N > 60,
-    // exact pairwise repulsion otherwise.
+    // Deterministic force-directed refinement with simulated-annealing cooling:
+    // Barnes-Hut (theta = 0.7) for N > 60, exact pairwise repulsion otherwise.
     const bool useBh = count > 60;
-    const int iterations = useBh ? 30 : 180;
+    const int iterations = useBh ? 40 : 180;
+    const double maxStep = 24.0;
     BarnesHutTree tree(useBh ? count * 4 : 0);
+    QVector<double> fxVec(count, 0.0);
+    QVector<double> fyVec(count, 0.0);
     QVector<double> vx(count, 0.0);
     QVector<double> vy(count, 0.0);
+    double* pfx = fxVec.data();
+    double* pfy = fyVec.data();
     double* pvx = vx.data();
     double* pvy = vy.data();
     const int edgeCount = edgeA.size();
@@ -1755,16 +1760,16 @@ GraphData DefaultKnowledgeEngine::computeGraphLayoutEx(const QVector<NoteMeta>& 
     const int* peB = edgeB.constData();
 
     for (int iter = 0; iter < iterations; ++iter) {
-        std::fill(pvx, pvx + count, 0.0);
-        std::fill(pvy, pvy + count, 0.0);
+        std::fill(pfx, pfx + count, 0.0);
+        std::fill(pfy, pfy + count, 0.0);
         if (useBh) {
             tree.build(px, py, count, idealLen);
             for (int i = 0; i < count; ++i) {
                 double fx = 0.0;
                 double fy = 0.0;
                 tree.forceOn(i, repulsion, fx, fy);
-                pvx[i] += fx;
-                pvy[i] += fy;
+                pfx[i] += fx;
+                pfy[i] += fy;
             }
         } else {
             for (int i = 0; i < count; ++i) {
@@ -1780,10 +1785,10 @@ GraphData DefaultKnowledgeEngine::computeGraphLayoutEx(const QVector<NoteMeta>& 
                     const double f = repulsion / d2;
                     const double fx = f * dx / std::sqrt(d2);
                     const double fy = f * dy / std::sqrt(d2);
-                    pvx[i] += fx;
-                    pvy[i] += fy;
-                    pvx[j] -= fx;
-                    pvy[j] -= fy;
+                    pfx[i] += fx;
+                    pfy[i] += fy;
+                    pfx[j] -= fx;
+                    pfy[j] -= fy;
                 }
             }
         }
@@ -1796,11 +1801,14 @@ GraphData DefaultKnowledgeEngine::computeGraphLayoutEx(const QVector<NoteMeta>& 
             const double f = (d - idealLen) * spring;
             const double fx = f * dx / d;
             const double fy = f * dy / d;
-            pvx[a] += fx;
-            pvy[a] += fy;
-            pvx[b] -= fx;
-            pvy[b] -= fy;
+            pfx[a] += fx;
+            pfy[a] += fy;
+            pfx[b] -= fx;
+            pfy[b] -= fy;
         }
+        const double progress = double(iter) / double(iterations);
+        const double temp = maxStep * (1.0 - 0.85 * progress);
+        double maxDisp = 0.0;
         for (int i = 0; i < count; ++i) {
             if (i == pinned) {
                 px[i] = 0.0;
@@ -1809,10 +1817,20 @@ GraphData DefaultKnowledgeEngine::computeGraphLayoutEx(const QVector<NoteMeta>& 
                 pvy[i] = 0.0;
                 continue;
             }
-            pvx[i] = qBound(-18.0, (pvx[i] - px[i] * gravity) * damping, 18.0);
-            pvy[i] = qBound(-18.0, (pvy[i] - py[i] * gravity) * damping, 18.0);
+            pvx[i] = pvx[i] * 0.65 + (pfx[i] - px[i] * gravity) * damping;
+            pvy[i] = pvy[i] * 0.65 + (pfy[i] - py[i] * gravity) * damping;
+            const double speed = std::hypot(pvx[i], pvy[i]);
+            if (speed > temp) {
+                const double s = temp / speed;
+                pvx[i] *= s;
+                pvy[i] *= s;
+            }
             px[i] += pvx[i];
             py[i] += pvy[i];
+            maxDisp = std::max(maxDisp, std::min(speed, temp));
+        }
+        if (iter >= 10 && maxDisp < 0.25) {
+            break;
         }
     }
 

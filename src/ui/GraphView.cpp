@@ -11,6 +11,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPen>
 #include <QPolygonF>
@@ -315,6 +316,7 @@ GraphView::GraphView(QWidget* parent)
     setScene(m_scene);
     setRenderHint(QPainter::Antialiasing, true);
     setRenderHint(QPainter::TextAntialiasing, true);
+    setOptimizationFlag(QGraphicsView::DontSavePainterState, true);
     setDragMode(QGraphicsView::ScrollHandDrag);
     setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
     setResizeAnchor(QGraphicsView::AnchorViewCenter);
@@ -380,6 +382,12 @@ void GraphView::buildOverlay()
         m_hopButtons.append(button);
         barLayout->addWidget(button);
     }
+
+    auto* fitButton = makePill(bar, QStringLiteral("居中"), QStringLiteral("适配画布居中（或双击空白处）"), false);
+    connect(fitButton, &QToolButton::clicked, this, [this]() {
+        fitContent();
+    });
+    barLayout->addWidget(fitButton);
 
     auto* resetButton = makePill(bar, QStringLiteral("重置"), QStringLiteral("重置视图"), false);
     connect(resetButton, &QToolButton::clicked, this, [this]() {
@@ -689,7 +697,10 @@ void GraphView::rebuild()
             if (pressed) {
                 m_dragged = item;
                 m_dragRestLengths.clear();
-                for (GraphEdgeItem* edge : m_edgeItems) {
+                for (GraphEdgeItem* edge : item->edges()) {
+                    if (!edge) {
+                        continue;
+                    }
                     GraphNodeItem* source = edge->sourceItem();
                     GraphNodeItem* target = edge->targetItem();
                     if (!source || !target) {
@@ -801,7 +812,10 @@ void GraphView::stepPhysics()
 
     QVector<GraphNodeItem*> activeFollowers;
     if (m_dragged != nullptr) {
-        for (GraphEdgeItem* edge : m_edgeItems) {
+        for (GraphEdgeItem* edge : m_dragged->edges()) {
+            if (!edge) {
+                continue;
+            }
             GraphNodeItem* source = edge->sourceItem();
             GraphNodeItem* target = edge->targetItem();
             if (!source || !target) {
@@ -885,12 +899,12 @@ void GraphView::applyHoverFocus(GraphNodeItem* hovered)
     const QString hoveredId = hovered->node().id;
     QSet<QString> keep;
     keep.insert(hoveredId);
-    for (const GraphEdge& edge : m_data.edges) {
-        if (edge.sourceId == hoveredId) {
-            keep.insert(edge.targetId);
-        } else if (edge.targetId == hoveredId) {
-            keep.insert(edge.sourceId);
+    for (GraphEdgeItem* edge : hovered->edges()) {
+        if (!edge) {
+            continue;
         }
+        keep.insert(edge->sourceId());
+        keep.insert(edge->targetId());
     }
 
     for (auto it = m_nodeItems.cbegin(); it != m_nodeItems.cend(); ++it) {
@@ -915,6 +929,16 @@ void GraphView::wheelEvent(QWheelEvent* event)
     scale(step, step);
     updateLabelLod();
     event->accept();
+}
+
+void GraphView::mouseDoubleClickEvent(QMouseEvent* event)
+{
+    if (event->button() == Qt::LeftButton && itemAt(event->pos()) == nullptr) {
+        fitContent();
+        event->accept();
+        return;
+    }
+    QGraphicsView::mouseDoubleClickEvent(event);
 }
 
 void GraphView::resizeEvent(QResizeEvent* event)

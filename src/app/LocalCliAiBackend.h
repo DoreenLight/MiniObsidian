@@ -3,12 +3,14 @@
 #include "contracts/IAiBackend.h"
 
 #include <QProcess>
+#include <QSet>
 #include <QStringList>
 
 namespace miniobsidian {
 
 // Local CLI backend invoking coding agents (e.g., claude, codex) in non-interactive mode
-// with the vault root as workingDirectory.
+// with the vault root as workingDirectory, streaming ANSI stripping, bounded history
+// continuity, and Claude CLI session-id / resume support with automatic fallback.
 class LocalCliAiBackend final : public IAiBackend {
     Q_OBJECT
 public:
@@ -25,8 +27,16 @@ public:
     void sendRequest(const AiRequest& request, const AiConfig& config) override;
     void cancel() override;
 
-    static CliLaunchSpec buildLaunchSpec(const AiConfig& config, const QString& prompt);
-    static QString buildVaultAwarePrompt(const AiRequest& request);
+    void setConversationSession(const QString& sessionId);
+    void invalidateSession(const QString& sessionId);
+
+    static CliLaunchSpec buildLaunchSpec(const AiConfig& config,
+                                         const QString& prompt,
+                                         const QString& sessionId = QString(),
+                                         bool resumeSession = false);
+    static QString buildVaultAwarePrompt(const AiRequest& request, bool includeHistory = true);
+    static QString stripAnsi(const QString& text);
+    static QString stripAnsiStreaming(const QString& chunk, QString& carry);
 
 private slots:
     void onReadyReadStdout();
@@ -35,10 +45,22 @@ private slots:
     void onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus);
 
 private:
+    void startProcess(bool allowSessionFlags);
+
     QProcess m_process;
     QString m_accumulatedText;
     QString m_stderrText;
+    QString m_ansiCarry;
     bool m_cancelled = false;
+
+    QString m_conversationSessionId;
+    QSet<QString> m_establishedSessions;
+    bool m_sessionFlagsUnsupported = false;
+    bool m_activeUsedSessionFlag = false;
+    bool m_retriedWithoutSession = false;
+    QString m_activeSessionKey;
+    AiRequest m_activeRequest;
+    AiConfig m_activeConfig;
 };
 
 } // namespace miniobsidian

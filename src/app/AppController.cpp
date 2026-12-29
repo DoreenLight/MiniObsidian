@@ -1363,6 +1363,9 @@ void AppController::onAiNewConversationRequested()
         m_aiConversations.resize(30);
     }
     m_activeAiSessionId = fresh.id;
+    if (auto* cli = qobject_cast<LocalCliAiBackend*>(m_cliBackend.get())) {
+        cli->setConversationSession(m_activeAiSessionId);
+    }
     syncAiConversationsToWindow();
     if (m_window) {
         m_window->loadAiConversationMessages({});
@@ -1375,6 +1378,9 @@ void AppController::onAiSelectConversationRequested(const QString& sessionId)
     for (const AiConversation& conv : m_aiConversations) {
         if (conv.id == sessionId) {
             m_activeAiSessionId = sessionId;
+            if (auto* cli = qobject_cast<LocalCliAiBackend*>(m_cliBackend.get())) {
+                cli->setConversationSession(m_activeAiSessionId);
+            }
             syncAiConversationsToWindow();
             if (m_window) {
                 m_window->loadAiConversationMessages(conv.messages);
@@ -1390,6 +1396,9 @@ void AppController::onAiRegenerateRequested()
         return;
     }
     AiConversation& conv = ensureActiveAiConversation();
+    if (auto* cli = qobject_cast<LocalCliAiBackend*>(m_cliBackend.get())) {
+        cli->invalidateSession(m_activeAiSessionId);
+    }
     if (!conv.messages.isEmpty() && conv.messages.last().role == QLatin1String("assistant")) {
         conv.messages.removeLast();
     }
@@ -1506,6 +1515,11 @@ void AppController::onAiSendWithContextRequested(const QString& prompt,
     saveAiConversations();
     syncAiConversationsToWindow();
 
+    if (backend == m_cliBackend.get()) {
+        if (auto* cli = qobject_cast<LocalCliAiBackend*>(m_cliBackend.get())) {
+            cli->setConversationSession(conv.id);
+        }
+    }
     backend->sendRequest(request, m_aiConfig);
 }
 

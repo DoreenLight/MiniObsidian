@@ -14,6 +14,7 @@ class QCheckBox;
 class QComboBox;
 class QDialog;
 class QFrame;
+class QJsonObject;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -163,6 +164,9 @@ private:
     void showTreeContextMenu(const QPoint& pos);
     void showTagContextMenu(const QPoint& pos);
     void createNoteInFolder(const QString& folder);
+    QJsonObject readObsidianAppConfig() const;
+    QString defaultNewNoteFolder() const;
+    bool shouldPromptBeforeDelete() const;
     void createNoteFromTemplate(const QString& templateRelPath);
     void rebuildTemplateMenu();
     void deleteNoteAt(const QString& relPath);

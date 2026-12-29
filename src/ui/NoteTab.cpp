@@ -1276,6 +1276,18 @@ void NoteTab::setVaultRoot(const QString& vaultRoot)
         return;
     }
     loadObsidianThemeFonts(vaultRoot);
+    if (m_editor) {
+        int tabSize = 4;
+        QFile appJson(QDir(vaultRoot).filePath(QStringLiteral(".obsidian/app.json")));
+        if (appJson.open(QIODevice::ReadOnly)) {
+            const QJsonDocument doc = QJsonDocument::fromJson(appJson.readAll());
+            if (doc.isObject() && doc.object().contains(QStringLiteral("tabSize"))) {
+                tabSize = qBound(2, doc.object().value(QStringLiteral("tabSize")).toInt(4), 8);
+            }
+        }
+        m_editor->setTabStopDistance(
+            m_editor->fontMetrics().horizontalAdvance(QLatin1Char(' ')) * tabSize);
+    }
     if (!m_preview) {
         return;
     }

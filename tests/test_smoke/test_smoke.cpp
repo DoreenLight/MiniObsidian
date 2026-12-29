@@ -17,8 +17,10 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QImage>
+#include <QKeySequence>
 #include <QPlainTextEdit>
 #include <QSettings>
+#include <QShortcut>
 #include <QTextBrowser>
 #include <QSignalSpy>
 #include <QSqlDatabase>
@@ -1624,6 +1626,145 @@ private slots:
         QVERIFY(!assetsDir.entryList({QStringLiteral("Pasted image *.png")}, QDir::Files).isEmpty());
 
         QCOMPARE(errorSpy.count(), 0);
+    }
+
+    void testP2CliAnsiSessionAppJsonAndNoteEmbeds()
+    {
+        // 1. Streaming ANSI stripping across split chunks, OSC titles, and bare CR overwrites
+        QString carry;
+        const QString p1 = miniobsidian::LocalCliAiBackend::stripAnsiStreaming(
+            QStringLiteral("Hello \x1b[32mGreen\x1b["), carry);
+        const QString p2 = miniobsidian::LocalCliAiBackend::stripAnsiStreaming(
+            QStringLiteral("0m\x1b]0;WinTitle\x07!\r\nspinner\rDone\n"), carry);
+        QCOMPARE(p1 + p2, QStringLiteral("Hello Green!\nDone\n"));
+        QVERIFY(carry.isEmpty());
+        QCOMPARE(miniobsidian::LocalCliAiBackend::stripAnsi(
+                     QStringLiteral("\x1b[1;31mERR\x1b[0m\r\nok")),
+                 QStringLiteral("ERR\nok"));
+
+        // 2. LocalCliAiBackend session launch spec & history continuity
+        miniobsidian::AiConfig claudeCfg;
+        claudeCfg.cliExecutable = QStringLiteral("claude.exe");
+        claudeCfg.cliArgsTemplate = QStringLiteral("-p {prompt}");
+        const auto firstSpec = miniobsidian::LocalCliAiBackend::buildLaunchSpec(
+            claudeCfg, QStringLiteral("hi"), QStringLiteral("sess-42"), false);
+        QCOMPARE(firstSpec.arguments,
+                 QStringList({QStringLiteral("--session-id"), QStringLiteral("sess-42"),
+                              QStringLiteral("-p"), QStringLiteral("hi")}));
+        const auto resumeSpec = miniobsidian::LocalCliAiBackend::buildLaunchSpec(
+            claudeCfg, QStringLiteral("next"), QStringLiteral("sess-42"), true);
+        QCOMPARE(resumeSpec.arguments,
+                 QStringList({QStringLiteral("--resume"), QStringLiteral("sess-42"),
+                              QStringLiteral("-p"), QStringLiteral("next")}));
+
+        miniobsidian::AiRequest histReq;
+        histReq.userPrompt = QStringLiteral("继续");
+        histReq.activeNote.meta.relPath = QStringLiteral("当前.md");
+        histReq.history.push_back(miniobsidian::AiMessage{QStringLiteral("user"), QStringLiteral("上一问")});
+        histReq.history.push_back(miniobsidian::AiMessage{QStringLiteral("assistant"), QStringLiteral("上一答")});
+        const QString withHistory = miniobsidian::LocalCliAiBackend::buildVaultAwarePrompt(histReq, true);
+        const QString withoutHistory = miniobsidian::LocalCliAiBackend::buildVaultAwarePrompt(histReq, false);
+        QVERIFY(withHistory.contains(QStringLiteral("[对话历史]")));
+        QVERIFY(withHistory.contains(QStringLiteral("用户: 上一问")));
+        QVERIFY(!withoutHistory.contains(QStringLiteral("[对话历史]")));
+
+        // 3. Live LocalCliAiBackend emits clean text from ANSI-colored stdout
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString scriptPath = dir.filePath(QStringLiteral("ansi_cli.ps1"));
+        {
+            QFile f(scriptPath);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write("\xEF\xBB\xBF"
+                    "param([string]$p)\n"
+                    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n"
+                    "$e = [char]27\n"
+                    "Write-Output (\"${e}[36mANSI_OK${e}[0m\")\n");
+        }
+        miniobsidian::LocalCliAiBackend cliBackend;
+        QSignalSpy finishedSpy(&cliBackend, &miniobsidian::IAiBackend::finished);
+        QSignalSpy errorSpy(&cliBackend, &miniobsidian::IAiBackend::errorOccurred);
+        miniobsidian::AiConfig runCfg;
+        runCfg.backendType = miniobsidian::AiBackendType::LocalCli;
+        runCfg.cliExecutable = scriptPath;
+        runCfg.cliArgsTemplate = QStringLiteral("-p {prompt}");
+        miniobsidian::AiRequest runReq;
+        runReq.userPrompt = QStringLiteral("ping");
+        runReq.vaultRootPath = dir.path();
+        cliBackend.sendRequest(runReq, runCfg);
+        QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 1, 10000);
+        QCOMPARE(errorSpy.count(), 0);
+        const QString finalOut = finishedSpy.first().first().toString().trimmed();
+        QCOMPARE(finalOut, QStringLiteral("ANSI_OK"));
+        QVERIFY(!finalOut.contains(QLatin1Char('\x1b')));
+
+        // 4. .obsidian/app.json compatibility + note transclusion embeds
+        const QString vault = dir.filePath(QStringLiteral("vault"));
+        QVERIFY(QDir().mkpath(vault + QStringLiteral("/.obsidian")));
+        QVERIFY(QDir().mkpath(vault + QStringLiteral("/临时存放")));
+        {
+            QFile f(vault + QStringLiteral("/.obsidian/app.json"));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("{\"promptDelete\": false, \"newFileLocation\": \"folder\", "
+                    "\"newFileFolderPath\": \"临时存放\", \"tabSize\": 2}");
+        }
+        {
+            QFile f(vault + QStringLiteral("/目标.md"));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("---\ntags: [ref]\n---\n## 第一节\n\n第一节内容\n\n## 第二节\n\n第二节亮点内容\n");
+        }
+        {
+            QFile f(vault + QStringLiteral("/宿主.md"));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("# 宿主\n\n![[目标#第二节]]\n\n![[宿主]]\n");
+        }
+
+        auto repoPtr = std::make_unique<miniobsidian::SqliteNoteRepository>();
+        auto enginePtr = std::make_unique<miniobsidian::DefaultKnowledgeEngine>();
+        miniobsidian::MainWindow window;
+        miniobsidian::AppController controller(std::move(repoPtr), std::move(enginePtr), &window);
+        emit window.openVaultRequested(vault);
+        emit window.noteSelected(QStringLiteral("宿主.md"));
+        QCoreApplication::processEvents();
+
+        auto* tab = window.findChild<miniobsidian::NoteTab*>();
+        QVERIFY(tab != nullptr);
+        auto* editor = tab->findChild<QPlainTextEdit*>(QStringLiteral("NoteEditor"));
+        QVERIFY(editor != nullptr);
+        const qreal expectedTabStop =
+            editor->fontMetrics().horizontalAdvance(QLatin1Char(' ')) * 2;
+        QVERIFY(qAbs(editor->tabStopDistance() - expectedTabStop) < 0.5);
+
+        const QString rendered = miniobsidian::renderMarkdownToHtml(
+            QStringLiteral("# 宿主\n\n![[目标#第二节]]\n\n![[宿主]]\n"),
+            QStringLiteral("宿主"),
+            miniobsidian::ThemeColors::lightTheme(),
+            vault,
+            QStringLiteral("宿主.md"));
+        QVERIFY(rendered.contains(QStringLiteral("第二节亮点内容")));
+        QVERIFY(!rendered.contains(QStringLiteral("第一节内容")));
+        // Self-embed ![[宿主]] falls back to wikilink rather than recursing infinitely.
+        QVERIFY(rendered.contains(QStringLiteral("href=\"wikilink:%E5%AE%BF%E4%B8%BB\""))
+                || rendered.contains(QStringLiteral("href=\"wikilink:宿主\"")));
+
+        // Tab shortcuts Ctrl+W close & Ctrl+Shift+T reopen
+        QShortcut* closeShortcut = nullptr;
+        QShortcut* reopenShortcut = nullptr;
+        for (QShortcut* sc : window.findChildren<QShortcut*>()) {
+            if (sc->key() == QKeySequence(Qt::CTRL | Qt::Key_W)) {
+                closeShortcut = sc;
+            } else if (sc->key() == QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T)) {
+                reopenShortcut = sc;
+            }
+        }
+        QVERIFY(closeShortcut != nullptr);
+        QVERIFY(reopenShortcut != nullptr);
+        emit closeShortcut->activated();
+        QCoreApplication::processEvents();
+        QVERIFY(window.openNoteRelPaths().isEmpty());
+        emit reopenShortcut->activated();
+        QCoreApplication::processEvents();
+        QCOMPARE(window.openNoteRelPaths(), QStringList({QStringLiteral("宿主.md")}));
     }
 };
 

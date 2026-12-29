@@ -184,7 +184,25 @@ struct RenderContext {
     QString vaultRoot;
     QString noteRelPath;
     int maxImageWidth = 680;
+    int embedDepth = 0;
 };
+
+struct VaultFileIndex {
+    QHash<QString, QString> assets;
+    QHash<QString, QString> notesByRelLower;
+    QHash<QString, QString> notesByBaseLower;
+};
+
+QString resolveVaultAssetPath(const QString& rawTarget,
+                              const QString& vaultRoot,
+                              const QString& noteRelPath);
+
+QString renderBlocksToHtml(const QStringList& lines,
+                           int startLine,
+                           const ThemeColors& colors,
+                           const InlineStyle& st,
+                           const RenderContext& ctx,
+                           bool insideContainer);
 
 bool isImageExtension(const QString& target)
 {
@@ -239,15 +257,15 @@ QString readObsidianAttachmentFolder(const QString& vaultRoot)
     return folder;
 }
 
-const QHash<QString, QString>& vaultAssetIndex(const QString& vaultRoot, bool forceRebuild)
+const VaultFileIndex& vaultFileIndex(const QString& vaultRoot, bool forceRebuild)
 {
-    static QHash<QString, QHash<QString, QString>> indices;
+    static QHash<QString, VaultFileIndex> indices;
     const QString canonical = QFileInfo(vaultRoot).canonicalFilePath();
     const QString key = canonical.isEmpty() ? vaultRoot : canonical;
     if (!forceRebuild && indices.contains(key)) {
         return indices[key];
     }
-    QHash<QString, QString> map;
+    VaultFileIndex idx;
     if (!key.isEmpty() && QDir(key).exists()) {
         QStringList dirs{QString()};
         while (!dirs.isEmpty()) {
@@ -257,6 +275,7 @@ const QHash<QString, QString>& vaultAssetIndex(const QString& vaultRoot, bool fo
                 QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot | QDir::NoSymLinks);
             for (const QFileInfo& info : entries) {
                 const QString name = info.fileName();
+                const QString rel = prefix.isEmpty() ? name : (prefix + QLatin1Char('/') + name);
                 if (info.isDir()) {
                     if (name.compare(QStringLiteral(".git"), Qt::CaseInsensitive) == 0
                         || name.compare(QStringLiteral(".miniobsidian"), Qt::CaseInsensitive) == 0
@@ -265,18 +284,264 @@ const QHash<QString, QString>& vaultAssetIndex(const QString& vaultRoot, bool fo
                         || name.compare(QStringLiteral("node_modules"), Qt::CaseInsensitive) == 0) {
                         continue;
                     }
-                    dirs.push_back(prefix.isEmpty() ? name : (prefix + QLatin1Char('/') + name));
-                } else if (!name.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive)) {
+                    dirs.push_back(rel);
+                } else if (name.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive)) {
+                    const QString absPath = info.absoluteFilePath();
+                    const QString relLower = rel.toLower();
+                    if (!idx.notesByRelLower.contains(relLower)) {
+                        idx.notesByRelLower.insert(relLower, absPath);
+                    }
+                    const QString baseLower = info.completeBaseName().toLower();
+                    if (!idx.notesByBaseLower.contains(baseLower)) {
+                        idx.notesByBaseLower.insert(baseLower, absPath);
+                    }
+                } else {
                     const QString lowerName = name.toLower();
-                    if (!map.contains(lowerName)) {
-                        map.insert(lowerName, info.absoluteFilePath());
+                    if (!idx.assets.contains(lowerName)) {
+                        idx.assets.insert(lowerName, info.absoluteFilePath());
                     }
                 }
             }
         }
     }
-    indices.insert(key, std::move(map));
+    indices.insert(key, std::move(idx));
     return indices[key];
+}
+
+const QHash<QString, QString>& vaultAssetIndex(const QString& vaultRoot, bool forceRebuild)
+{
+    return vaultFileIndex(vaultRoot, forceRebuild).assets;
+}
+
+QString resolveVaultNotePath(const QString& rawTarget,
+                             const QString& vaultRoot,
+                             const QString& noteRelPath,
+                             QString* outRelPath = nullptr)
+{
+    QString trimmed = rawTarget.trimmed().section(QLatin1Char('#'), 0, 0).trimmed();
+    if (trimmed.isEmpty() || vaultRoot.trimmed().isEmpty() || isImageExtension(trimmed)) {
+        return {};
+    }
+    trimmed.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    while (trimmed.startsWith(QStringLiteral("./"))) {
+        trimmed.remove(0, 2);
+    }
+    if (trimmed.isEmpty()) {
+        return {};
+    }
+
+    const QDir rootDir(vaultRoot);
+    const QString rootCanonical = QFileInfo(vaultRoot).canonicalFilePath();
+    const QString noteAbs = noteRelPath.trimmed().isEmpty() ? QString() : rootDir.filePath(noteRelPath);
+    const QDir noteDir = noteAbs.isEmpty() ? rootDir : QFileInfo(noteAbs).dir();
+
+    QString withExt = trimmed;
+    if (!withExt.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive)) {
+        withExt += QStringLiteral(".md");
+    }
+
+    auto finishHit = [&](const QString& canonicalPath) -> QString {
+        if (outRelPath && !rootCanonical.isEmpty()) {
+            *outRelPath = QDir(rootCanonical).relativeFilePath(canonicalPath).replace(QLatin1Char('\\'), QLatin1Char('/'));
+        }
+        return canonicalPath;
+    };
+
+    QStringList directCandidates;
+    if (!noteAbs.isEmpty()) {
+        directCandidates << noteDir.filePath(withExt);
+    }
+    directCandidates << rootDir.filePath(withExt);
+
+    for (const QString& cand : directCandidates) {
+        const QFileInfo fi(cand);
+        if (fi.isFile()) {
+            const QString canon = fi.canonicalFilePath();
+            if (!canon.isEmpty()) {
+                return finishHit(canon);
+            }
+        }
+    }
+
+    auto lookupInIdx = [&](bool forceRebuild) -> QString {
+        const VaultFileIndex& idx = vaultFileIndex(vaultRoot, forceRebuild);
+        QString hit = idx.notesByRelLower.value(withExt.toLower());
+        if (hit.isEmpty()) {
+            const QString base = QFileInfo(trimmed).completeBaseName().toLower();
+            if (!base.isEmpty()) {
+                hit = idx.notesByBaseLower.value(base);
+            }
+        }
+        return hit;
+    };
+
+    QString hit = lookupInIdx(false);
+    if (hit.isEmpty() || !QFileInfo::exists(hit)) {
+        hit = lookupInIdx(true);
+    }
+    if (!hit.isEmpty() && QFileInfo::exists(hit)) {
+        const QString canon = QFileInfo(hit).canonicalFilePath();
+        return finishHit(canon.isEmpty() ? hit : canon);
+    }
+    return {};
+}
+
+QString extractHeadingSection(const QString& markdownRaw, const QString& headingAnchor)
+{
+    QString normalized = markdownRaw;
+    if (normalized.startsWith(QChar(0xFEFF))) {
+        normalized.remove(0, 1);
+    }
+    normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+
+    const QStringList rawLines = normalized.split(QLatin1Char('\n'));
+    const ParsedFrontmatter fm = parseYamlFrontmatter(rawLines);
+    const QStringList bodyLines = rawLines.mid(fm.bodyStartLine);
+    const QString anchor = headingAnchor.trimmed().simplified();
+    if (anchor.isEmpty()) {
+        return bodyLines.join(QLatin1Char('\n'));
+    }
+
+    static const QRegularExpression headingLineRe(QStringLiteral("^(#{1,6})\\s+(.*)$"));
+    bool inCodeFence = false;
+    QChar fenceChar;
+    int fenceLen = 0;
+    int matchedLevel = 0;
+    QStringList section;
+
+    for (const QString& line : bodyLines) {
+        const QString trimmed = line.trimmed();
+        if (trimmed.startsWith(QStringLiteral("```")) || trimmed.startsWith(QStringLiteral("~~~"))) {
+            const QChar ch = trimmed.at(0);
+            int len = 0;
+            while (len < trimmed.size() && trimmed.at(len) == ch) {
+                ++len;
+            }
+            if (len >= 3) {
+                if (!inCodeFence) {
+                    inCodeFence = true;
+                    fenceChar = ch;
+                    fenceLen = len;
+                } else if (ch == fenceChar && len >= fenceLen && len == trimmed.size()) {
+                    inCodeFence = false;
+                }
+            }
+        }
+        if (!inCodeFence) {
+            const QRegularExpressionMatch hm = headingLineRe.match(trimmed);
+            if (hm.hasMatch()) {
+                const int level = hm.captured(1).size();
+                const QString title = hm.captured(2).trimmed().simplified();
+                if (matchedLevel == 0) {
+                    if (title.compare(anchor, Qt::CaseInsensitive) == 0) {
+                        matchedLevel = level;
+                        section.push_back(line);
+                        continue;
+                    }
+                } else if (level <= matchedLevel) {
+                    break;
+                }
+            }
+        }
+        if (matchedLevel > 0) {
+            section.push_back(line);
+        }
+    }
+    return section.join(QLatin1Char('\n'));
+}
+
+QString renderNoteEmbedHtml(const QString& innerExpr,
+                            const ThemeColors& colors,
+                            const InlineStyle& st,
+                            const RenderContext& ctx)
+{
+    if (ctx.embedDepth >= 1 || ctx.vaultRoot.trimmed().isEmpty()) {
+        return {};
+    }
+
+    QString targetPart = innerExpr.trimmed();
+    QString aliasPart;
+    if (const int pipe = targetPart.indexOf(QLatin1Char('|')); pipe >= 0) {
+        aliasPart = targetPart.mid(pipe + 1).trimmed();
+        targetPart = targetPart.left(pipe).trimmed();
+    }
+    QString anchor;
+    if (const int hash = targetPart.indexOf(QLatin1Char('#')); hash >= 0) {
+        anchor = targetPart.mid(hash + 1).trimmed();
+        targetPart = targetPart.left(hash).trimmed();
+    }
+    if (targetPart.isEmpty() || isImageExtension(targetPart)) {
+        return {};
+    }
+    // If target resolves to a non-markdown attachment (PDF/zip/etc.), let inline handler draw attachment chip.
+    if (!resolveVaultAssetPath(targetPart, ctx.vaultRoot, ctx.noteRelPath).isEmpty()) {
+        return {};
+    }
+
+    QString targetRelPath;
+    const QString absNote = resolveVaultNotePath(targetPart, ctx.vaultRoot, ctx.noteRelPath, &targetRelPath);
+    if (absNote.isEmpty()) {
+        return {};
+    }
+
+    // Prevent infinite or redundant whole-note self-embedding.
+    if (!ctx.noteRelPath.isEmpty()) {
+        const QString curCanon = QFileInfo(QDir(ctx.vaultRoot).filePath(ctx.noteRelPath)).canonicalFilePath();
+        if (!curCanon.isEmpty() && curCanon == absNote && anchor.isEmpty()) {
+            return {};
+        }
+    }
+
+    QFile f(absNote);
+    if (!f.open(QIODevice::ReadOnly)) {
+        return {};
+    }
+    const QString rawNote = QString::fromUtf8(f.readAll());
+    QString excerpt = extractHeadingSection(rawNote, anchor);
+    if (excerpt.trimmed().isEmpty()) {
+        excerpt = anchor.isEmpty()
+            ? QStringLiteral("（嵌入笔记暂无正文）")
+            : QStringLiteral("（未找到小节 #%1）").arg(anchor);
+    } else if (excerpt.size() > 1800) {
+        int cut = excerpt.lastIndexOf(QLatin1Char('\n'), 1800);
+        if (cut < 800) {
+            cut = 1800;
+        }
+        excerpt = excerpt.left(cut) + QStringLiteral("\n\n…");
+    }
+
+    RenderContext childCtx = ctx;
+    childCtx.embedDepth = ctx.embedDepth + 1;
+    childCtx.noteRelPath = targetRelPath.isEmpty() ? targetPart : targetRelPath;
+    const QStringList embedLines = excerpt.split(QLatin1Char('\n'));
+    const QString innerHtml = renderBlocksToHtml(embedLines, 0, colors, st, childCtx, true);
+
+    QUrl linkUrl;
+    linkUrl.setScheme(QStringLiteral("wikilink"));
+    linkUrl.setPath(targetPart);
+    if (!anchor.isEmpty()) {
+        linkUrl.setFragment(anchor);
+    }
+    const QString safeHref = sanitizeHref(linkUrl.toString());
+    const QString headerTitle = !aliasPart.isEmpty()
+        ? aliasPart
+        : (anchor.isEmpty() ? QFileInfo(absNote).completeBaseName()
+                            : QStringLiteral("%1 › %2").arg(QFileInfo(absNote).completeBaseName(), anchor));
+
+    const QString barHex = colors.accent.name();
+    const QString bgHex = (colors.blockquoteBg.isValid() ? colors.blockquoteBg : colors.surface).name();
+    return QStringLiteral(
+        "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" "
+        "style=\"margin-top:10px; margin-bottom:12px;\">"
+        "<tr>"
+        "<td width=\"3\" style=\"background-color:%1;\"></td>"
+        "<td style=\"background-color:%2; padding:8px 12px; color:%3;\">"
+        "<div style=\"font-size:12px; font-weight:700; margin-bottom:4px;\">"
+        "<a href=\"%4\" style=\"color:%5; text-decoration:none;\">📄 %6</a></div>"
+        "%7"
+        "</td></tr></table>")
+        .arg(barHex, bgHex, st.textColor, safeHref, st.linkColor, headerTitle.toHtmlEscaped(), innerHtml);
 }
 
 QString resolveVaultAssetPath(const QString& rawTarget,
@@ -949,6 +1214,7 @@ QString renderBlocksToHtml(const QStringList& lines,
 
     static const QRegularExpression headingRe(QStringLiteral("^(#{1,6})\\s+(.*)$"));
     static const QRegularExpression calloutRe(QStringLiteral("^\\[!([A-Za-z0-9_-]+)\\](?:[+-])?\\s*(.*)$"));
+    static const QRegularExpression noteEmbedRe(QStringLiteral("^!\\[\\[([^\\]]+)\\]\\]$"));
 
     const int total = lines.size();
     int i = startLine;
@@ -1284,17 +1550,32 @@ QString renderBlocksToHtml(const QStringList& lines,
             continue;
         }
 
-        // 7. Standard paragraph (merge consecutive plain lines until blank or block boundary)
+        // 7. Standalone note embed transclusion ![[Note]] or ![[Note#Heading]]
+        if (ctx.embedDepth < 1) {
+            const QRegularExpressionMatch nem = noteEmbedRe.match(trimmed);
+            if (nem.hasMatch()) {
+                const QString embedHtml = renderNoteEmbedHtml(nem.captured(1), colors, st, ctx);
+                if (!embedHtml.isEmpty()) {
+                    html.append(embedHtml);
+                    ++i;
+                    continue;
+                }
+            }
+        }
+
+        // 8. Standard paragraph (merge consecutive plain lines until blank or block boundary)
         QStringList paraParts;
         while (i < total) {
             const QString& cur = lines.at(i);
             const QString curTrim = cur.trimmed();
-            if (curTrim.isEmpty() || headingRe.match(curTrim).hasMatch()
-                || isHorizontalRule(curTrim) || curTrim.startsWith(QLatin1Char('>'))
-                || curTrim.startsWith(QStringLiteral("```")) || curTrim.startsWith(QStringLiteral("~~~"))
-                || matchListLine(cur).matched
-                || (i + 1 < total && cur.contains(QLatin1Char('|'))
-                    && parseTableSeparator(lines.at(i + 1), nullptr))) {
+            if (!paraParts.isEmpty()
+                && (curTrim.isEmpty() || headingRe.match(curTrim).hasMatch()
+                    || isHorizontalRule(curTrim) || curTrim.startsWith(QLatin1Char('>'))
+                    || curTrim.startsWith(QStringLiteral("```")) || curTrim.startsWith(QStringLiteral("~~~"))
+                    || (ctx.embedDepth < 1 && noteEmbedRe.match(curTrim).hasMatch())
+                    || matchListLine(cur).matched
+                    || (i + 1 < total && cur.contains(QLatin1Char('|'))
+                        && parseTableSeparator(lines.at(i + 1), nullptr)))) {
                 break;
             }
             paraParts.push_back(curTrim);

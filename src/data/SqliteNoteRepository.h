@@ -2,6 +2,7 @@
 
 #include "contracts/INoteRepository.h"
 
+#include <QSet>
 #include <QSqlDatabase>
 
 namespace miniobsidian {
@@ -65,10 +66,16 @@ public:
     QVector<UnlinkedMention> findUnlinkedMentions(const QString& relPath, int maxResults = 50) const override;
     QVector<QPair<int, QString>> getNoteHeadings(const QString& relPath) const override;
 
+    bool beginBulkIndex(QString* errorMsg = nullptr);
+    bool endBulkIndex(QString* errorMsg = nullptr);
+    void rollbackBulkIndex();
+
 private:
     QString m_vaultRootPath;
     Q_DISABLE_COPY(SqliteNoteRepository)
     QSqlDatabase m_db;
+    bool m_inBulkIndex = false;
+    QSet<QString> m_bulkAffectedTitles;
     bool updateIndex(const QString& oldPath, const NoteDocument* doc,
                      const ParsedNote* parsed, QString* error);
 };

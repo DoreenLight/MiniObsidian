@@ -6,6 +6,8 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QSaveFile>
 #include <QSqlError>
 #include <QSqlQuery>
@@ -20,6 +22,19 @@ bool fail(QString* error, const QString& message)
     return false;
 }
 
+bool isIgnoredDirName(const QString& name, bool allowTemplates)
+{
+    if (!name.compare(".git", Qt::CaseInsensitive)
+        || !name.compare(".miniobsidian", Qt::CaseInsensitive)
+        || !name.compare(".obsidian", Qt::CaseInsensitive)
+        || !name.compare(".trash", Qt::CaseInsensitive)
+        || !name.compare(".stfolder", Qt::CaseInsensitive)
+        || !name.compare("node_modules", Qt::CaseInsensitive)) {
+        return true;
+    }
+    return !allowTemplates && !name.compare("_templates", Qt::CaseInsensitive);
+}
+
 // Reject aliases and links before creating directories or opening files.
 QString checkedPath(const QString& root, const QString& rel, bool templ = false)
 {
@@ -28,11 +43,17 @@ QString checkedPath(const QString& root, const QString& rel, bool templ = false)
         || templ != rel.startsWith("_templates/"))
         return {};
     QString path = root;
-    for (const auto& part : rel.split('/')) {
+    const QStringList parts = rel.split('/');
+    for (int i = 0; i < parts.size(); ++i) {
+        const auto& part = parts.at(i);
+        const bool isDirSegment = (i + 1 < parts.size());
         if (part.isEmpty() || part.endsWith('.') || part.endsWith(' ')
-            || !part.compare(".git", Qt::CaseInsensitive)
-            || !part.compare(".miniobsidian", Qt::CaseInsensitive)
-            || (!templ && !part.compare("_templates", Qt::CaseInsensitive)))
+            || (isDirSegment && isIgnoredDirName(part, templ))
+            || (!isDirSegment && (!part.compare(".git", Qt::CaseInsensitive)
+                                  || !part.compare(".miniobsidian", Qt::CaseInsensitive)
+                                  || !part.compare(".obsidian", Qt::CaseInsensitive)
+                                  || !part.compare(".trash", Qt::CaseInsensitive)
+                                  || (!templ && !part.compare("_templates", Qt::CaseInsensitive)))))
             return {};
         path = QDir(path).filePath(part);
         QFileInfo info(path);
@@ -253,6 +274,10 @@ bool SqliteNoteRepository::openVault(const QString& path, QString* error)
         closeVault();
         return false;
     }
+    query(m_db, "PRAGMA journal_mode = WAL");
+    query(m_db, "PRAGMA synchronous = NORMAL");
+    query(m_db, "PRAGMA temp_store = MEMORY");
+    query(m_db, "PRAGMA cache_size = -16000");
     int version = -1;
     {
         auto q = query(m_db, "PRAGMA user_version");
@@ -303,6 +328,12 @@ void SqliteNoteRepository::closeVault()
     m_vaultRootPath.clear();
     if (!m_db.isValid())
         return;
+    if (m_db.isOpen()) {
+        if (m_inBulkIndex) {
+            rollbackBulkIndex();
+        }
+        query(m_db, "PRAGMA wal_checkpoint(TRUNCATE)");
+    }
     const auto name = m_db.connectionName();
     m_db.close();
     m_db = QSqlDatabase();
@@ -329,9 +360,7 @@ QVector<VaultFileEntry> SqliteNoteRepository::scanDiskChanges() const
         for (const auto& info : dir.entryInfoList(QDir::AllEntries | QDir::Hidden
                                                  | QDir::NoDotAndDotDot | QDir::NoSymLinks)) {
             const auto name = info.fileName();
-            if (info.isJunction() || !name.compare("_templates", Qt::CaseInsensitive)
-                || !name.compare(".git", Qt::CaseInsensitive)
-                || !name.compare(".miniobsidian", Qt::CaseInsensitive))
+            if (info.isJunction() || isIgnoredDirName(name, false))
                 continue;
             const auto path = prefix + name;
             if (info.isDir()) {
@@ -425,6 +454,11 @@ bool SqliteNoteRepository::updateIndex(const QString& oldPath, const NoteDocumen
             }
         }
         // A new/deleted sibling can change resolution even for previously resolved links.
+        if (m_inBulkIndex) {
+            for (const auto& title : affected)
+                m_bulkAffectedTitles.insert(title);
+            return true;
+        }
         affected.removeDuplicates();
         for (const auto& title : affected) {
             auto q = query(m_db, "SELECT rowid,source,target FROM links WHERE key_title=?", {title});
@@ -438,6 +472,89 @@ bool SqliteNoteRepository::updateIndex(const QString& oldPath, const NoteDocumen
         }
         return true;
     });
+}
+
+bool SqliteNoteRepository::beginBulkIndex(QString* error)
+{
+    if (!isOpen())
+        return fail(error, "Vault is not open");
+    if (m_inBulkIndex)
+        return true;
+    QSqlQuery q(m_db);
+    if (!q.exec("BEGIN IMMEDIATE"))
+        return fail(error, q.lastError().text());
+    m_inBulkIndex = true;
+    m_bulkAffectedTitles.clear();
+    return true;
+}
+
+bool SqliteNoteRepository::endBulkIndex(QString* error)
+{
+    if (!m_inBulkIndex)
+        return true;
+    auto finishRollback = [&]() {
+        QSqlQuery rb(m_db);
+        rb.exec("ROLLBACK");
+        m_inBulkIndex = false;
+        m_bulkAffectedTitles.clear();
+    };
+    QSqlQuery q(m_db);
+    if (!q.exec("SELECT rowid,source,target,key_title,target_path FROM links")) {
+        fail(error, q.lastError().text());
+        finishRollback();
+        return false;
+    }
+    struct PendingUpdate {
+        QVariant rowid;
+        QVariant resolved;
+    };
+    QVector<PendingUpdate> updates;
+    while (q.next()) {
+        const auto keyTitle = q.value(3).toString();
+        if (!q.isNull(4) && !m_bulkAffectedTitles.contains(keyTitle))
+            continue;
+        const auto resolved = resolveLinkTarget(q.value(2).toString(), q.value(1).toString());
+        const QVariant nextVal = resolved.isEmpty() ? QVariant() : QVariant(resolved);
+        if (nextVal != q.value(4))
+            updates.push_back({q.value(0), nextVal});
+    }
+    q.finish();
+    if (!updates.isEmpty()) {
+        QSqlQuery upd(m_db);
+        if (!upd.prepare("UPDATE links SET target_path=? WHERE rowid=?")) {
+            fail(error, upd.lastError().text());
+            finishRollback();
+            return false;
+        }
+        for (const auto& item : updates) {
+            upd.addBindValue(item.resolved);
+            upd.addBindValue(item.rowid);
+            if (!upd.exec()) {
+                fail(error, upd.lastError().text());
+                finishRollback();
+                return false;
+            }
+        }
+    }
+    QSqlQuery commitQ(m_db);
+    if (!commitQ.exec("COMMIT")) {
+        fail(error, commitQ.lastError().text());
+        finishRollback();
+        return false;
+    }
+    m_inBulkIndex = false;
+    m_bulkAffectedTitles.clear();
+    return true;
+}
+
+void SqliteNoteRepository::rollbackBulkIndex()
+{
+    if (!m_inBulkIndex)
+        return;
+    QSqlQuery rb(m_db);
+    rb.exec("ROLLBACK");
+    m_inBulkIndex = false;
+    m_bulkAffectedTitles.clear();
 }
 
 bool SqliteNoteRepository::upsertNoteIndex(const NoteDocument& doc, const ParsedNote& parsed,
@@ -694,23 +811,112 @@ int SqliteNoteRepository::renameTagAcrossVault(const QString& oldTag, const QStr
     return changed;
 }
 
+QString normalizeRelFolder(QString raw)
+{
+    raw = raw.trimmed();
+    raw.replace('\\', '/');
+    while (raw.startsWith("./"))
+        raw.remove(0, 2);
+    while (raw.startsWith('/'))
+        raw.remove(0, 1);
+    while (raw.endsWith('/'))
+        raw.chop(1);
+    return raw;
+}
+
+void obsidianTemplateConfig(const QString& root, QStringList* foldersOut, QString* dailyTemplateOut)
+{
+    QStringList folders;
+    QString dailyTpl;
+    if (!root.isEmpty()) {
+        const QDir obs(QDir(root).filePath(QStringLiteral(".obsidian")));
+        if (obs.exists()) {
+            QFile tplFile(obs.filePath(QStringLiteral("templates.json")));
+            if (tplFile.open(QIODevice::ReadOnly)) {
+                const QJsonDocument doc = QJsonDocument::fromJson(tplFile.readAll());
+                if (doc.isObject()) {
+                    const QString f = normalizeRelFolder(doc.object().value(QStringLiteral("folder")).toString());
+                    if (!f.isEmpty())
+                        folders << f;
+                }
+            }
+            QFile dailyFile(obs.filePath(QStringLiteral("daily-notes.json")));
+            if (dailyFile.open(QIODevice::ReadOnly)) {
+                const QJsonDocument doc = QJsonDocument::fromJson(dailyFile.readAll());
+                if (doc.isObject()) {
+                    QString tpl = normalizeRelFolder(doc.object().value(QStringLiteral("template")).toString());
+                    if (!tpl.isEmpty()) {
+                        if (!tpl.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive))
+                            tpl += QStringLiteral(".md");
+                        dailyTpl = tpl;
+                        const int slash = tpl.lastIndexOf('/');
+                        if (slash > 0)
+                            folders << tpl.left(slash);
+                    }
+                }
+            }
+        }
+    }
+    folders.removeDuplicates();
+    if (foldersOut)
+        *foldersOut = folders;
+    if (dailyTemplateOut)
+        *dailyTemplateOut = dailyTpl;
+}
+
 QStringList SqliteNoteRepository::listTemplates() const
 {
     QStringList result;
     if (!isOpen())
         return result;
     const QFileInfo templates(QDir(m_vaultRootPath).filePath("_templates"));
-    if (!templates.isDir() || templates.isSymLink() || templates.isJunction())
-        return result;
-    QDir dir(templates.absoluteFilePath());
-    for (const auto& name : dir.entryList({"*.md"}, QDir::Files | QDir::NoSymLinks, QDir::Name))
-        result << "_templates/" + name;
+    if (templates.isDir() && !templates.isSymLink() && !templates.isJunction()) {
+        QDir dir(templates.absoluteFilePath());
+        for (const auto& name : dir.entryList({"*.md"}, QDir::Files | QDir::NoSymLinks, QDir::Name))
+            result << "_templates/" + name;
+    }
+
+    QStringList obsFolders;
+    obsidianTemplateConfig(m_vaultRootPath, &obsFolders, nullptr);
+    for (const QString& relDir : obsFolders) {
+        if (isIgnoredDirName(relDir.section('/', 0, 0), true))
+            continue;
+        const QFileInfo fi(QDir(m_vaultRootPath).filePath(relDir));
+        if (!fi.isDir() || fi.isSymLink() || fi.isJunction())
+            continue;
+        QDir dir(fi.absoluteFilePath());
+        for (const auto& name : dir.entryList({"*.md"}, QDir::Files | QDir::NoSymLinks, QDir::Name)) {
+            const QString candidate = relDir + QLatin1Char('/') + name;
+            if (!result.contains(candidate))
+                result << candidate;
+        }
+    }
     return result;
 }
 
 std::optional<QString> SqliteNoteRepository::readTemplate(const QString& path) const
 {
-    QFile file(checkedPath(m_vaultRootPath, path, true));
+    QString diskPath = checkedPath(m_vaultRootPath, path, true);
+    if (diskPath.isEmpty() && isOpen()) {
+        QString norm = normalizeRelFolder(path);
+        if (!norm.isEmpty() && !norm.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive))
+            norm += QStringLiteral(".md");
+        QStringList obsFolders;
+        QString dailyTpl;
+        obsidianTemplateConfig(m_vaultRootPath, &obsFolders, &dailyTpl);
+        bool allowed = (!dailyTpl.isEmpty() && norm.compare(dailyTpl, Qt::CaseInsensitive) == 0);
+        if (!allowed) {
+            for (const QString& folderPrefix : obsFolders) {
+                if (norm.startsWith(folderPrefix + QLatin1Char('/'), Qt::CaseInsensitive)) {
+                    allowed = true;
+                    break;
+                }
+            }
+        }
+        if (allowed)
+            diskPath = checkedPath(m_vaultRootPath, norm, false);
+    }
+    QFile file(diskPath);
     if (file.fileName().isEmpty() || !file.open(QIODevice::ReadOnly))
         return std::nullopt;
     return QString::fromUtf8(file.readAll());

@@ -569,6 +569,56 @@ private slots:
         repo.closeVault();
         QVERIFY(!repo.saveNote("closed.md", "", {}));
     }
+
+    void ignoreObsidianAndTrashAndBulkIndex()
+    {
+        write(".obsidian/plugins/sample/README.md", "plugin readme");
+        write(".trash/old-note.md", "deleted note");
+        write("node_modules/pkg/doc.md", "node doc");
+        QVERIFY(!repo.createNote(".obsidian/test.md", "bad", {}));
+        QVERIFY(!repo.createNote(".trash/test.md", "bad", {}));
+
+        QVERIFY(repo.beginBulkIndex());
+        for (int i = 0; i < 12; ++i) {
+            const QString rel = QStringLiteral("批量/N%1.md").arg(i);
+            const QString next = QStringLiteral("N%1").arg((i + 1) % 12);
+            const QString body = QStringLiteral("# N%1\n链接 [[%2]]\n").arg(i).arg(next);
+            write(rel, body.toUtf8());
+            NoteDocument doc;
+            doc.meta.relPath = rel;
+            doc.meta.title = QStringLiteral("N%1").arg(i);
+            doc.meta.mtimeMs = repo.getDiskMtimeMs(rel);
+            doc.content = body;
+            ParsedNote parsed;
+            parsed.title = doc.meta.title;
+            parsed.outgoingLinks = {NoteLink{rel, next, QString(), QString(), false}};
+            QVERIFY(repo.upsertNoteIndex(doc, parsed));
+        }
+        QVERIFY(repo.endBulkIndex());
+
+        QVERIFY(repo.scanDiskChanges().isEmpty());
+        QCOMPARE(repo.listAllNotes().size(), 12);
+        QCOMPARE(repo.getBacklinks(QStringLiteral("批量/N0.md")).size(), 1);
+        QCOMPARE(repo.searchNotes(QStringLiteral("链接")).size(), 12);
+    }
+
+    void obsidianTemplatesAndDailyTemplate()
+    {
+        write("资料库/模版/通用模版.md", "# {{title}}\n正文");
+        write("资料库/模版/04. 日记模版.md", "# {{date}}\n今日计划");
+        write("普通笔记.md", "普通内容");
+        write(".obsidian/templates.json", "{\"folder\":\"资料库/模版\"}");
+        write(".obsidian/daily-notes.json", "{\"folder\":\"日记\",\"template\":\"资料库/模版/04. 日记模版\"}");
+
+        const QStringList templates = repo.listTemplates();
+        QVERIFY(templates.contains(QStringLiteral("资料库/模版/通用模版.md")));
+        QVERIFY(templates.contains(QStringLiteral("资料库/模版/04. 日记模版.md")));
+        QCOMPARE(repo.readTemplate(QStringLiteral("资料库/模版/通用模版.md")).value_or(""),
+                 QStringLiteral("# {{title}}\n正文"));
+        QCOMPARE(repo.readTemplate(QStringLiteral("资料库/模版/04. 日记模版")).value_or(""),
+                 QStringLiteral("# {{date}}\n今日计划"));
+        QVERIFY(!repo.readTemplate(QStringLiteral("普通笔记.md")).has_value());
+    }
 };
 
 QTEST_GUILESS_MAIN(TestData)

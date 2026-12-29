@@ -224,10 +224,11 @@ void MarkdownHighlighter::highlightBlock(const QString& text)
         setFormat(match.capturedStart(3), match.capturedLength(3), delFmt);
     }
 
-    static const QRegularExpression wikilink(QStringLiteral("(\\[\\[)([^\\]\\n]+)(\\]\\])"));
+    static const QRegularExpression wikilink(QStringLiteral("(!?\\[\\[)([^\\]\\n]+)(\\]\\])"));
     iterator = wikilink.globalMatch(text);
     while (iterator.hasNext()) {
         const QRegularExpressionMatch match = iterator.next();
+        const bool isEmbed = match.captured(1).startsWith(QLatin1Char('!'));
         QString inner = match.captured(2);
         if (const int pipe = inner.indexOf(QLatin1Char('|')); pipe >= 0) {
             inner = inner.left(pipe);
@@ -236,7 +237,15 @@ void MarkdownHighlighter::highlightBlock(const QString& text)
             inner = inner.left(hash);
         }
         inner = inner.trimmed();
-        const bool known = inner.isEmpty() || m_titles.contains(inner.toCaseFolded());
+        bool known = inner.isEmpty() || m_titles.contains(inner.toCaseFolded());
+        if (!known && isEmbed) {
+            const QString lower = inner.toLower();
+            known = lower.endsWith(QLatin1String(".png")) || lower.endsWith(QLatin1String(".jpg"))
+                || lower.endsWith(QLatin1String(".jpeg")) || lower.endsWith(QLatin1String(".gif"))
+                || lower.endsWith(QLatin1String(".webp")) || lower.endsWith(QLatin1String(".svg"))
+                || lower.endsWith(QLatin1String(".bmp")) || lower.endsWith(QLatin1String(".pdf"))
+                || lower.endsWith(QLatin1String(".mp3")) || lower.endsWith(QLatin1String(".mp4"));
+        }
         setFormat(match.capturedStart(1), match.capturedLength(1), delFmt);
         setFormat(match.capturedStart(2), match.capturedLength(2), known ? m_link : m_dangling);
         setFormat(match.capturedStart(3), match.capturedLength(3), delFmt);

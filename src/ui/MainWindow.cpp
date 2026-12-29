@@ -13,6 +13,7 @@
 #include <QBrush>
 #include <QCheckBox>
 #include <QClipboard>
+#include <QCloseEvent>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDate>
@@ -20,6 +21,7 @@
 #include <QDialog>
 #include <QDir>
 #include <QEvent>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -27,6 +29,8 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -40,11 +44,13 @@
 #include <QScreen>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QSettings>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSize>
 #include <QSplitter>
 #include <QStackedWidget>
+#include <QStandardPaths>
 #include <QStatusBar>
 #include <QTabBar>
 #include <QTabWidget>
@@ -58,6 +64,8 @@
 #include <QVBoxLayout>
 #include <QWidget>
 #include <QtMath>
+#include <algorithm>
+#include <functional>
 #include <algorithm>
 
 namespace miniobsidian {
@@ -475,30 +483,84 @@ QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 )";
 
+QColor blendColor(const QColor& a, const QColor& b, qreal t)
+{
+    const qreal k = qBound<qreal>(0.0, t, 1.0);
+    return QColor::fromRgbF(a.redF() * (1.0 - k) + b.redF() * k,
+                            a.greenF() * (1.0 - k) + b.greenF() * k,
+                            a.blueF() * (1.0 - k) + b.blueF() * k);
+}
+
 QString highlightQuery(const QString& text, const QString& query, const ThemeColors& colors)
 {
-    QString escaped = text.toHtmlEscaped();
     const QString trimmed = query.trimmed();
-    if (trimmed.isEmpty()) {
-        return escaped;
+    if (trimmed.isEmpty() || text.isEmpty()) {
+        return text.toHtmlEscaped();
     }
 
-    const QString marker = colors.dark ? QStringLiteral("#3c3358") : QStringLiteral("#ecdfae");
-    const QStringList terms = trimmed.split(QLatin1Char(' '), Qt::SkipEmptyParts);
-    for (const QString& term : terms) {
-        if (term.isEmpty()) {
+    QStringList needles;
+    static const QRegularExpression tokenRe(QStringLiteral(R"((?:[^"\s]+|"[^"]*")+)"));
+    auto it = tokenRe.globalMatch(trimmed);
+    while (it.hasNext()) {
+        QString tok = it.next().captured().trimmed();
+        if (tok.startsWith(QLatin1Char('-'))
+            || tok.startsWith(QStringLiteral("tag:"), Qt::CaseInsensitive)
+            || tok.startsWith(QStringLiteral("path:"), Qt::CaseInsensitive)
+            || tok.startsWith(QStringLiteral("title:"), Qt::CaseInsensitive)
+            || tok.startsWith(QLatin1Char('#'))) {
             continue;
         }
-        const QString needle = term.toHtmlEscaped();
-        int index = 0;
-        while ((index = escaped.indexOf(needle, index, Qt::CaseInsensitive)) >= 0) {
-            const QString wrapped =
-                QStringLiteral("<span style=\"background-color:%1;\">%2</span>").arg(marker, needle);
-            escaped.replace(index, needle.size(), wrapped);
-            index += wrapped.size();
+        if (tok.size() >= 2 && tok.front() == QLatin1Char('"') && tok.back() == QLatin1Char('"')) {
+            tok = tok.mid(1, tok.size() - 2).trimmed();
+        }
+        if (!tok.isEmpty() && !needles.contains(tok, Qt::CaseInsensitive)) {
+            needles.push_back(tok);
         }
     }
-    return escaped;
+    if (needles.isEmpty()) {
+        return text.toHtmlEscaped();
+    }
+
+    QVector<QPair<int, int>> spans;
+    for (const QString& needle : needles) {
+        int pos = 0;
+        while ((pos = text.indexOf(needle, pos, Qt::CaseInsensitive)) >= 0) {
+            spans.push_back({pos, pos + static_cast<int>(needle.size())});
+            pos += static_cast<int>(needle.size());
+        }
+    }
+    if (spans.isEmpty()) {
+        return text.toHtmlEscaped();
+    }
+
+    std::sort(spans.begin(), spans.end(), [](const QPair<int, int>& a, const QPair<int, int>& b) {
+        return a.first != b.first ? (a.first < b.first) : (a.second < b.second);
+    });
+    QVector<QPair<int, int>> merged;
+    for (const auto& s : spans) {
+        if (merged.isEmpty() || s.first > merged.last().second) {
+            merged.push_back(s);
+        } else {
+            merged.last().second = qMax(merged.last().second, s.second);
+        }
+    }
+
+    const QString marker = blendColor(colors.surface, colors.accent, colors.dark ? 0.34 : 0.25).name();
+    QString out;
+    out.reserve(text.size() * 2);
+    int cursor = 0;
+    for (const auto& s : merged) {
+        if (s.first > cursor) {
+            out += text.mid(cursor, s.first - cursor).toHtmlEscaped();
+        }
+        out += QStringLiteral("<span style=\"background-color:%1;\">%2</span>")
+                   .arg(marker, text.mid(s.first, s.second - s.first).toHtmlEscaped());
+        cursor = s.second;
+    }
+    if (cursor < text.size()) {
+        out += text.mid(cursor).toHtmlEscaped();
+    }
+    return out;
 }
 
 QWidget* makeMatchLine(const QString& lineText,
@@ -601,22 +663,54 @@ int countCharacters(const QString& text)
 
 QString stripActionBlocksForDisplay(const QString& markdown, bool* hasActionBlock = nullptr)
 {
-    static const QRegularExpression closedActionRe(
-        QStringLiteral("```miniobsidian-action[ \\t]*\\r?\\n[\\s\\S]*?\\r?\\n```"));
-    bool found = closedActionRe.match(markdown).hasMatch();
-    QString out = markdown;
-    out.replace(closedActionRe,
-                QStringLiteral("\n> [!note] 已生成笔记修改建议，请查看下方预览卡片确认\n"));
+    QString normalized = markdown;
+    normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
 
-    const int unclosed = out.indexOf(QStringLiteral("```miniobsidian-action"));
-    if (unclosed >= 0) {
-        found = true;
-        out = out.left(unclosed) + QStringLiteral("\n*正在生成笔记修改建议…*\n");
+    static const QRegularExpression openRe(
+        QStringLiteral("^[ \\t]{0,3}```[ \\t]*(?:vault-action|miniobsidian-action)(?:[ \\t].*)?$"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression fenceRe(QStringLiteral("^[ \\t]*```([ \\t]*[A-Za-z0-9_+-]*)[ \\t]*$"));
+
+    const QStringList lines = normalized.split(QLatin1Char('\n'));
+    QStringList outLines;
+    outLines.reserve(lines.size());
+    bool found = false;
+    bool inAction = false;
+    bool innerFence = false;
+
+    for (const QString& line : lines) {
+        if (!inAction) {
+            if (openRe.match(line).hasMatch()) {
+                found = true;
+                inAction = true;
+                innerFence = false;
+                continue;
+            }
+            outLines.push_back(line);
+        } else {
+            const QRegularExpressionMatch fm = fenceRe.match(line);
+            if (fm.hasMatch()) {
+                const QString lang = fm.captured(1).trimmed();
+                if (!lang.isEmpty() && !innerFence) {
+                    innerFence = true;
+                } else if (innerFence) {
+                    innerFence = false;
+                } else {
+                    inAction = false;
+                    outLines.push_back(QStringLiteral(
+                        "> [!note] 已生成笔记修改建议，请查看下方预览卡片确认"));
+                }
+            }
+        }
+    }
+    if (inAction) {
+        outLines.push_back(QStringLiteral("\n*正在生成笔记修改建议…*\n"));
     }
     if (hasActionBlock) {
         *hasActionBlock = found;
     }
-    return out;
+    return outLines.join(QLatin1Char('\n'));
 }
 
 QString buildUnifiedPreviewDiff(const QString& oldText,
@@ -851,7 +945,7 @@ QWidget* MainWindow::createFileTreePage()
     newNoteButton->setToolTip(QStringLiteral("新建笔记"));
     newNoteButton->setFixedSize(22, 22);
     connect(newNoteButton, &QToolButton::clicked, this, [this]() {
-        createNoteInFolder(QString());
+        createNoteInFolder(defaultNewNoteFolder());
     });
 
     auto* templateButton = new QToolButton(page);
@@ -1196,6 +1290,8 @@ QWidget* MainWindow::createAiPage()
     m_aiNewChatButton->setFixedHeight(22);
     m_aiNewChatButton->setCursor(Qt::PointingHandCursor);
     connect(m_aiNewChatButton, &QToolButton::clicked, this, [this]() {
+        m_aiExtraRelPaths.clear();
+        rebuildAiContextPills();
         emit aiNewConversationRequested();
     });
 
@@ -1216,6 +1312,8 @@ QWidget* MainWindow::createAiPage()
                 act->setCheckable(true);
                 act->setChecked(s.first == m_aiActiveSessionId);
                 connect(act, &QAction::triggered, this, [this, id = s.first]() {
+                    m_aiExtraRelPaths.clear();
+                    rebuildAiContextPills();
                     emit aiSelectConversationRequested(id);
                 });
             }
@@ -1401,6 +1499,11 @@ QWidget* MainWindow::createAiPage()
 
     rebuildAiContextPills();
     refreshAiIcons();
+
+    m_aiRenderTimer = new QTimer(this);
+    m_aiRenderTimer->setSingleShot(true);
+    m_aiRenderTimer->setInterval(60);
+    connect(m_aiRenderTimer, &QTimer::timeout, this, &MainWindow::flushAiStreamRender);
     return page;
 }
 
@@ -1451,34 +1554,108 @@ void MainWindow::setupShortcuts()
 
     bind(QKeySequence(Qt::CTRL | Qt::Key_N), &MainWindow::createNoteInFolderShortcut);
     bind(QKeySequence(Qt::CTRL | Qt::Key_O), &MainWindow::openQuickSwitcher);
+    bind(QKeySequence(Qt::CTRL | Qt::Key_P), &MainWindow::openCommandPalette);
+    bind(QKeySequence(Qt::CTRL | Qt::Key_W), &MainWindow::closeCurrentTab);
+    bind(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T), &MainWindow::reopenClosedTab);
+    bind(QKeySequence(Qt::CTRL | Qt::Key_Tab), &MainWindow::nextTab);
+    bind(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Tab), &MainWindow::prevTab);
+    bind(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F), &MainWindow::focusGlobalSearch);
+    bind(QKeySequence(Qt::CTRL | Qt::Key_M), &MainWindow::moveCurrentNote);
     bind(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_B), &MainWindow::toggleTheme);
     bind(QKeySequence(Qt::CTRL | Qt::Key_S), &MainWindow::saveCurrentNote);
     bind(QKeySequence(Qt::CTRL | Qt::Key_BracketLeft), &MainWindow::goBack);
     bind(QKeySequence(Qt::CTRL | Qt::Key_BracketRight), &MainWindow::goForward);
 }
 
+void MainWindow::closeEvent(QCloseEvent* event)
+{
+    emit aboutToClose();
+    saveWindowLayout();
+    QMainWindow::closeEvent(event);
+}
+
+QStringList MainWindow::openNoteRelPaths() const
+{
+    QStringList paths;
+    if (!m_centerTabs) {
+        return paths;
+    }
+    for (int i = 0; i < m_centerTabs->count(); ++i) {
+        if (auto* tab = qobject_cast<NoteTab*>(m_centerTabs->widget(i))) {
+            if (!tab->relPath().isEmpty()) {
+                paths.push_back(tab->relPath());
+            }
+        }
+    }
+    return paths;
+}
+
+void MainWindow::toggleSplitModeForCurrentNote()
+{
+    if (NoteTab* tab = currentNoteTab()) {
+        tab->toggleSplitMode();
+    }
+}
+
+void MainWindow::restoreWindowLayout()
+{
+    if (QStandardPaths::isTestModeEnabled()
+        || qEnvironmentVariableIsSet("MINIOBSIDIAN_DISABLE_SESSION_STORE")
+        || QCoreApplication::applicationName().startsWith(QLatin1String("test_"))) {
+        return;
+    }
+    QSettings settings(QStringLiteral("MiniObsidianTeam"), QStringLiteral("MiniObsidian"));
+    settings.beginGroup(QStringLiteral("Workspace"));
+    const QByteArray geom = settings.value(QStringLiteral("windowGeometry")).toByteArray();
+    if (!geom.isEmpty()) {
+        restoreGeometry(geom);
+    }
+    const QByteArray split = settings.value(QStringLiteral("splitterState")).toByteArray();
+    if (!split.isEmpty() && m_mainSplitter) {
+        m_mainSplitter->restoreState(split);
+    }
+    settings.endGroup();
+}
+
+void MainWindow::saveWindowLayout() const
+{
+    if (QStandardPaths::isTestModeEnabled()
+        || qEnvironmentVariableIsSet("MINIOBSIDIAN_DISABLE_SESSION_STORE")
+        || QCoreApplication::applicationName().startsWith(QLatin1String("test_"))) {
+        return;
+    }
+    QSettings settings(QStringLiteral("MiniObsidianTeam"), QStringLiteral("MiniObsidian"));
+    settings.beginGroup(QStringLiteral("Workspace"));
+    settings.setValue(QStringLiteral("windowGeometry"), saveGeometry());
+    if (m_mainSplitter) {
+        settings.setValue(QStringLiteral("splitterState"), m_mainSplitter->saveState());
+    }
+    settings.endGroup();
+    settings.sync();
+}
+
 void MainWindow::applyTheme()
 {
     const ThemeColors& colors = m_colors;
-    const QColor hover = colors.dark ? QColor(0x32, 0x2d, 0x28) : QColor(0xd9, 0xd0, 0xbd);
-    const QColor selected = colors.dark ? QColor(0x41, 0x3a, 0x33) : QColor(0xcf, 0xc5, 0xb0);
-    const QColor badgeBg = colors.dark ? QColor(0x35, 0x2e, 0x47) : QColor(0xe6, 0xdf, 0xf2);
-    const QColor badgeText = colors.dark ? QColor(0xb8, 0xa3, 0xe0) : QColor(0x69, 0x56, 0xac);
-    const QColor bannerBg = colors.dark ? QColor(0x33, 0x2c, 0x22) : QColor(0xf4, 0xeb, 0xd4);
-    const QColor bannerBorder = colors.dark ? QColor(0x4a, 0x40, 0x32) : QColor(0xda, 0xcc, 0xaf);
-    const QColor bannerText = colors.dark ? QColor(0xcf, 0xc4, 0xad) : QColor(0x70, 0x58, 0x34);
-    const QColor bannerAction = colors.dark ? QColor(0xd1, 0xc0, 0x99) : QColor(0x7f, 0x62, 0x35);
-    const QColor menuBg = colors.dark ? QColor(0x2d, 0x29, 0x25) : QColor(0xf8, 0xf2, 0xe3);
-    const QColor aiUserBg = colors.dark ? QColor(0x36, 0x2f, 0x48) : QColor(0xe5, 0xdd, 0xf0);
-    const QColor aiUserText = colors.dark ? QColor(0xe2, 0xdc, 0xf0) : QColor(0x36, 0x27, 0x5e);
-    const QColor aiAssistantBg = colors.dark ? QColor(0x2d, 0x29, 0x25) : QColor(0xf5, 0xee, 0xdc);
-    const QColor aiAssistantBorder = colors.dark ? QColor(0x40, 0x3a, 0x34) : QColor(0xd8, 0xcf, 0xbc);
-    const QColor aiCardBg = colors.dark ? QColor(0x2c, 0x28, 0x24) : QColor(0xf3, 0xeb, 0xd7);
-    const QColor aiChipBg = colors.dark ? QColor(0x2f, 0x2a, 0x26) : QColor(0xf4, 0xec, 0xd8);
-    const QColor aiChipBorder = colors.dark ? QColor(0x44, 0x3e, 0x37) : QColor(0xd3, 0xc9, 0xb5);
-    const QColor aiChipHover = colors.dark ? QColor(0x3a, 0x34, 0x2e) : QColor(0xe8, 0xdf, 0xcb);
-    const QColor aiBadgeBg = colors.dark ? QColor(0x35, 0x2e, 0x47) : QColor(0xe6, 0xdf, 0xf2);
-    const QColor aiBadgeText = colors.dark ? QColor(0xb8, 0xa3, 0xe0) : QColor(0x69, 0x56, 0xac);
+    const QColor hover = blendColor(colors.panelBg, colors.text, colors.dark ? 0.08 : 0.07);
+    const QColor selected = blendColor(colors.panelBg, colors.text, colors.dark ? 0.14 : 0.13);
+    const QColor badgeBg = blendColor(colors.surface, colors.accent, colors.dark ? 0.22 : 0.14);
+    const QColor badgeText = colors.dark ? colors.accentSoft : colors.accent.darker(115);
+    const QColor bannerBg = blendColor(colors.surface, QColor(0xd9, 0x9b, 0x3c), colors.dark ? 0.16 : 0.14);
+    const QColor bannerBorder = blendColor(colors.border, QColor(0xd9, 0x9b, 0x3c), colors.dark ? 0.26 : 0.24);
+    const QColor bannerText = blendColor(colors.text, QColor(0xc8, 0x8a, 0x2b), 0.35);
+    const QColor bannerAction = blendColor(colors.text, QColor(0xd9, 0x9b, 0x3c), 0.55);
+    const QColor menuBg = blendColor(colors.panelBg, colors.editorBg, 0.55);
+    const QColor aiUserBg = blendColor(colors.surface, colors.accent, colors.dark ? 0.26 : 0.18);
+    const QColor aiUserText = colors.titleColor();
+    const QColor aiAssistantBg = colors.surface;
+    const QColor aiAssistantBorder = colors.border;
+    const QColor aiCardBg = blendColor(colors.surface, colors.panelBg, 0.35);
+    const QColor aiChipBg = blendColor(colors.surface, colors.panelBg, 0.25);
+    const QColor aiChipBorder = colors.border;
+    const QColor aiChipHover = hover;
+    const QColor aiBadgeBg = badgeBg;
+    const QColor aiBadgeText = badgeText;
 
     QString style = QString::fromUtf8(kStyleTemplate);
     const QVector<QPair<QString, QColor>> tokens = {
@@ -1883,12 +2060,61 @@ void MainWindow::deleteNoteAt(const QString& relPath)
         return;
     }
 
+    if (!shouldPromptBeforeDelete()) {
+        emit deleteNoteRequested(relPath);
+        return;
+    }
+
     const auto answer = QMessageBox::question(
         this, QStringLiteral("删除"),
         QStringLiteral("确定删除「%1」？").arg(noteTitleFromPath(relPath)));
     if (answer == QMessageBox::Yes) {
         emit deleteNoteRequested(relPath);
     }
+}
+
+QJsonObject MainWindow::readObsidianAppConfig() const
+{
+    if (m_vaultRoot.trimmed().isEmpty()) {
+        return {};
+    }
+    QFile f(QDir(m_vaultRoot).filePath(QStringLiteral(".obsidian/app.json")));
+    if (!f.open(QIODevice::ReadOnly)) {
+        return {};
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+    return doc.isObject() ? doc.object() : QJsonObject{};
+}
+
+QString MainWindow::defaultNewNoteFolder() const
+{
+    const QJsonObject cfg = readObsidianAppConfig();
+    if (cfg.isEmpty()) {
+        return {};
+    }
+    const QString loc = cfg.value(QStringLiteral("newFileLocation")).toString().trimmed().toLower();
+    if (loc == QLatin1String("folder")) {
+        QString folder = cfg.value(QStringLiteral("newFileFolderPath")).toString().trimmed();
+        folder.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        while (folder.startsWith(QLatin1Char('/'))) {
+            folder.remove(0, 1);
+        }
+        while (folder.endsWith(QLatin1Char('/'))) {
+            folder.chop(1);
+        }
+        return folder;
+    }
+    if (loc == QLatin1String("current") && !m_activeRelPath.isEmpty()) {
+        const QString dir = QFileInfo(m_activeRelPath).path();
+        return (dir == QLatin1String(".")) ? QString() : dir;
+    }
+    return {};
+}
+
+bool MainWindow::shouldPromptBeforeDelete() const
+{
+    const QJsonObject cfg = readObsidianAppConfig();
+    return cfg.value(QStringLiteral("promptDelete")).toBool(true);
 }
 
 void MainWindow::renameNoteAt(const QString& relPath)
@@ -1912,13 +2138,59 @@ void MainWindow::renameNoteAt(const QString& relPath)
 
 void MainWindow::openDailyNote()
 {
-    const QString date = QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd"));
-    const QString path = date + QStringLiteral(".md");
+    QString folder;
+    QString fmt = QStringLiteral("yyyy-MM-dd");
+    QString tpl = QStringLiteral("_templates/日记.md");
+
+    if (!m_vaultRoot.isEmpty()) {
+        QFile f(QDir(m_vaultRoot).filePath(QStringLiteral(".obsidian/daily-notes.json")));
+        if (f.open(QIODevice::ReadOnly)) {
+            const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+            if (doc.isObject()) {
+                const QJsonObject obj = doc.object();
+                QString cfgFolder = obj.value(QStringLiteral("folder")).toString().trimmed();
+                cfgFolder.replace(QLatin1Char('\\'), QLatin1Char('/'));
+                while (cfgFolder.startsWith(QLatin1Char('/'))) {
+                    cfgFolder.remove(0, 1);
+                }
+                while (cfgFolder.endsWith(QLatin1Char('/'))) {
+                    cfgFolder.chop(1);
+                }
+                folder = cfgFolder;
+
+                const QString cfgFmt = obj.value(QStringLiteral("format")).toString().trimmed();
+                if (!cfgFmt.isEmpty()) {
+                    fmt = cfgFmt;
+                    fmt.replace(QStringLiteral("YYYY"), QStringLiteral("yyyy"));
+                    fmt.replace(QStringLiteral("DD"), QStringLiteral("dd"));
+                }
+
+                QString cfgTpl = obj.value(QStringLiteral("template")).toString().trimmed();
+                cfgTpl.replace(QLatin1Char('\\'), QLatin1Char('/'));
+                while (cfgTpl.startsWith(QLatin1Char('/'))) {
+                    cfgTpl.remove(0, 1);
+                }
+                if (!cfgTpl.isEmpty()) {
+                    if (!cfgTpl.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive)) {
+                        cfgTpl += QStringLiteral(".md");
+                    }
+                    tpl = cfgTpl;
+                }
+            }
+        }
+    }
+
+    const QString dateStr = QDate::currentDate().toString(fmt);
+    const QString fileName = (dateStr.isEmpty()
+                                  ? QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd"))
+                                  : dateStr)
+        + QStringLiteral(".md");
+    const QString path = folder.isEmpty() ? fileName : (folder + QLatin1Char('/') + fileName);
     if (m_knownNotes.contains(path)) {
         emit noteSelected(path);
         return;
     }
-    emit createNoteRequested(path, QStringLiteral("_templates/日记.md"));
+    emit createNoteRequested(path, tpl);
 }
 
 void MainWindow::closeTab(int index)
@@ -1927,7 +2199,16 @@ void MainWindow::closeTab(int index)
         return;
     }
     QWidget* page = m_centerTabs->widget(index);
-    const bool wasNote = qobject_cast<NoteTab*>(page) != nullptr;
+    auto* closedNoteTab = qobject_cast<NoteTab*>(page);
+    const bool wasNote = (closedNoteTab != nullptr);
+    if (closedNoteTab && !closedNoteTab->relPath().isEmpty()
+        && m_knownNotes.contains(closedNoteTab->relPath())) {
+        m_closedTabs.removeAll(closedNoteTab->relPath());
+        m_closedTabs.push_back(closedNoteTab->relPath());
+        if (m_closedTabs.size() > 20) {
+            m_closedTabs.removeFirst();
+        }
+    }
     if (page == m_graphPage) {
         m_graphPage = nullptr;
         m_graphView = nullptr;
@@ -2014,7 +2295,7 @@ void MainWindow::refreshOutline()
     const QVector<OutlineEntry> entries = tab->outline();
     for (const OutlineEntry& entry : entries) {
         auto* item = new QListWidgetItem(m_outlineList);
-        item->setText(QString(entry.level - 1, QLatin1Char(' ')) + entry.text);
+        item->setText(QString((entry.level - 1) * 2, QLatin1Char(' ')) + entry.text);
         item->setData(Qt::UserRole, entry.line);
         item->setToolTip(entry.text);
         item->setForeground(QBrush(entry.level == 1 ? m_colors.text : m_colors.muted));
@@ -2136,11 +2417,297 @@ void MainWindow::openQuickSwitcher()
         if (!fileName.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive)) {
             fileName += QStringLiteral(".md");
         }
+        if (!fileName.contains(QLatin1Char('/')) && !fileName.contains(QLatin1Char('\\'))) {
+            const QString folder = defaultNewNoteFolder();
+            if (!folder.isEmpty()) {
+                fileName = folder + QLatin1Char('/') + fileName;
+            }
+        }
         emit createNoteRequested(fileName, QString());
         return;
     }
     if (!chosen.isEmpty() && chosen != m_activeRelPath) {
         emit noteSelected(chosen);
+    }
+}
+
+void MainWindow::openCommandPalette()
+{
+    struct CmdEntry {
+        QString label;
+        QString shortcut;
+        std::function<void()> action;
+    };
+
+    const QVector<CmdEntry> commands = {
+        {QStringLiteral("新建笔记"), QStringLiteral("Ctrl+N"), [this]() { createNoteInFolderShortcut(); }},
+        {QStringLiteral("打开 / 创建今日日记"), QString(), [this]() { openDailyNote(); }},
+        {QStringLiteral("快速切换笔记"), QStringLiteral("Ctrl+O"), [this]() { openQuickSwitcher(); }},
+        {QStringLiteral("全局搜索"), QStringLiteral("Ctrl+Shift+F"), [this]() { focusGlobalSearch(); }},
+        {QStringLiteral("切换阅读 / 实时编辑模式"), QStringLiteral("Ctrl+E"), [this]() {
+             if (NoteTab* tab = currentNoteTab()) {
+                 tab->togglePreviewEditMode();
+             }
+         }},
+        {QStringLiteral("切换分栏对照视图"), QString(), [this]() { toggleSplitModeForCurrentNote(); }},
+        {QStringLiteral("页内查找"), QStringLiteral("Ctrl+F"), [this]() {
+             if (NoteTab* tab = currentNoteTab()) {
+                 tab->showPageFind();
+             }
+         }},
+        {QStringLiteral("页内查找与替换"), QStringLiteral("Ctrl+H"), [this]() {
+             if (NoteTab* tab = currentNoteTab()) {
+                 tab->showPageReplace();
+             }
+         }},
+        {QStringLiteral("重命名当前笔记"), QString(), [this]() {
+             if (!m_activeRelPath.isEmpty()) {
+                 renameNoteAt(m_activeRelPath);
+             }
+         }},
+        {QStringLiteral("移动当前笔记到文件夹…"), QStringLiteral("Ctrl+M"), [this]() { moveCurrentNote(); }},
+        {QStringLiteral("打开全局知识图谱"), QString(), [this]() { showGraphTab(); }},
+        {QStringLiteral("打开当前笔记局部图谱"), QString(), [this]() {
+             if (!m_activeRelPath.isEmpty()) {
+                 showGraphTab();
+                 if (m_graphView) {
+                     m_graphView->setActiveNote(m_activeRelPath);
+                     m_graphView->setLocalMode(true);
+                 }
+             }
+         }},
+        {QStringLiteral("关闭当前标签页"), QStringLiteral("Ctrl+W"), [this]() { closeCurrentTab(); }},
+        {QStringLiteral("恢复刚关闭的标签页"), QStringLiteral("Ctrl+Shift+T"), [this]() { reopenClosedTab(); }},
+        {QStringLiteral("下一个标签页"), QStringLiteral("Ctrl+Tab"), [this]() { nextTab(); }},
+        {QStringLiteral("上一个标签页"), QStringLiteral("Ctrl+Shift+Tab"), [this]() { prevTab(); }},
+        {QStringLiteral("切换明 / 暗色主题"), QStringLiteral("Ctrl+Shift+B"), [this]() { toggleTheme(); }},
+        {QStringLiteral("选择或导入主题…"), QString(), [this]() { openThemeMenu(); }},
+        {QStringLiteral("打开 Claudian 面板"), QString(), [this]() {
+             if (m_rightPanel) {
+                 m_rightPanel->setVisible(true);
+             }
+             showRightPage(2);
+         }},
+        {QStringLiteral("Claudian：开启新对话"), QString(), [this]() {
+             if (m_rightPanel) {
+                 m_rightPanel->setVisible(true);
+             }
+             showRightPage(2);
+             m_aiExtraRelPaths.clear();
+             rebuildAiContextPills();
+             emit aiNewConversationRequested();
+         }},
+        {QStringLiteral("打开知识库目录…"), QString(), [this]() { chooseVaultDirectory(); }},
+    };
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("命令面板"));
+    dialog.resize(540, 400);
+
+    auto* layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(14, 14, 14, 14);
+    layout->setSpacing(8);
+
+    auto* input = new QLineEdit(&dialog);
+    input->setObjectName(QStringLiteral("QuickSwitcherInput"));
+    input->setPlaceholderText(QStringLiteral("输入命令…"));
+    auto* list = new QListWidget(&dialog);
+    layout->addWidget(input);
+    layout->addWidget(list, 1);
+
+    auto populate = [&commands, input, list]() {
+        const QString query = input->text().trimmed();
+        list->clear();
+        QVector<QPair<int, int>> ranked;
+        for (int i = 0; i < commands.size(); ++i) {
+            const auto& cmd = commands.at(i);
+            const QString hay = cmd.label + QLatin1Char(' ') + cmd.shortcut;
+            const int sc = query.isEmpty() ? (1000 - i) : fuzzyScore(query, hay);
+            if (sc > 0) {
+                ranked.push_back({sc, i});
+            }
+        }
+        std::sort(ranked.begin(), ranked.end(), [](const QPair<int, int>& a, const QPair<int, int>& b) {
+            return a.first != b.first ? (a.first > b.first) : (a.second < b.second);
+        });
+        for (const auto& entry : ranked) {
+            const auto& cmd = commands.at(entry.second);
+            const QString text = cmd.shortcut.isEmpty()
+                ? cmd.label
+                : QStringLiteral("%1    [%2]").arg(cmd.label, cmd.shortcut);
+            auto* item = new QListWidgetItem(text, list);
+            item->setData(Qt::UserRole, entry.second);
+        }
+        if (list->count() > 0) {
+            list->setCurrentRow(0);
+        }
+    };
+
+    connect(input, &QLineEdit::textChanged, &dialog, [populate](const QString&) { populate(); });
+    connect(input, &QLineEdit::returnPressed, &dialog, &QDialog::accept);
+    connect(list, &QListWidget::itemActivated, &dialog, &QDialog::accept);
+    connect(list, &QListWidget::itemClicked, &dialog, &QDialog::accept);
+
+    populate();
+    input->setFocus();
+    if (dialog.exec() == QDialog::Accepted) {
+        if (QListWidgetItem* item = list->currentItem()) {
+            const int idx = item->data(Qt::UserRole).toInt();
+            if (idx >= 0 && idx < commands.size() && commands.at(idx).action) {
+                commands.at(idx).action();
+            }
+        }
+    }
+}
+
+void MainWindow::moveCurrentNote()
+{
+    NoteTab* tab = currentNoteTab();
+    if (!tab || tab->relPath().isEmpty()) {
+        return;
+    }
+
+    const QString oldRelPath = tab->relPath();
+    const QString fileName = QFileInfo(oldRelPath).fileName();
+
+    QStringList folders;
+    for (auto it = m_folderCounts.cbegin(); it != m_folderCounts.cend(); ++it) {
+        if (!it.key().isEmpty()) {
+            folders.push_back(it.key());
+        }
+    }
+    folders.removeDuplicates();
+    std::sort(folders.begin(), folders.end(), [](const QString& a, const QString& b) {
+        return QString::localeAwareCompare(a, b) < 0;
+    });
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("移动笔记"));
+    dialog.resize(480, 360);
+
+    auto* layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(14, 14, 14, 14);
+    layout->setSpacing(8);
+
+    auto* input = new QLineEdit(&dialog);
+    input->setObjectName(QStringLiteral("QuickSwitcherInput"));
+    input->setPlaceholderText(QStringLiteral("筛选目标目录或输入新路径（如 课程/算法）"));
+    auto* list = new QListWidget(&dialog);
+    layout->addWidget(input);
+    layout->addWidget(list, 1);
+
+    auto populate = [&folders, input, list]() {
+        const QString query = input->text().trimmed();
+        list->clear();
+        auto addFolderItem = [list](const QString& label, const QString& folderVal, bool isCreate) {
+            auto* item = new QListWidgetItem(label, list);
+            item->setData(Qt::UserRole, folderVal);
+            item->setData(Qt::UserRole + 1, isCreate);
+        };
+        if (query.isEmpty() || QStringLiteral("根目录").contains(query, Qt::CaseInsensitive)) {
+            addFolderItem(QStringLiteral("（根目录）"), QString(), false);
+        }
+        bool exactMatch = query.isEmpty();
+        for (const QString& f : folders) {
+            if (f.compare(query, Qt::CaseInsensitive) == 0) {
+                exactMatch = true;
+            }
+            if (query.isEmpty() || fuzzyScore(query, f) > 0) {
+                addFolderItem(f, f, false);
+            }
+        }
+        if (!exactMatch) {
+            QString clean = query;
+            clean.replace(QLatin1Char('\\'), QLatin1Char('/'));
+            while (clean.startsWith(QLatin1Char('/'))) {
+                clean.remove(0, 1);
+            }
+            while (clean.endsWith(QLatin1Char('/'))) {
+                clean.chop(1);
+            }
+            if (!clean.isEmpty()) {
+                addFolderItem(QStringLiteral("移动到新目录「%1」").arg(clean), clean, true);
+            }
+        }
+        if (list->count() > 0) {
+            list->setCurrentRow(0);
+        }
+    };
+
+    connect(input, &QLineEdit::textChanged, &dialog, [populate](const QString&) { populate(); });
+    connect(input, &QLineEdit::returnPressed, &dialog, &QDialog::accept);
+    connect(list, &QListWidget::itemActivated, &dialog, &QDialog::accept);
+    connect(list, &QListWidget::itemClicked, &dialog, &QDialog::accept);
+
+    populate();
+    input->setFocus();
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    QListWidgetItem* chosen = list->currentItem();
+    if (!chosen) {
+        return;
+    }
+    const QString targetFolder = chosen->data(Qt::UserRole).toString().trimmed();
+    const QString targetSpec = targetFolder.isEmpty()
+        ? (QStringLiteral("./") + fileName)
+        : (targetFolder + QLatin1Char('/') + fileName);
+    const QString expectedRel = targetFolder.isEmpty()
+        ? fileName
+        : (targetFolder + QLatin1Char('/') + fileName);
+    if (expectedRel != oldRelPath) {
+        emit renameNoteRequested(oldRelPath, targetSpec);
+    }
+}
+
+void MainWindow::closeCurrentTab()
+{
+    if (!m_centerTabs || m_centerTabs->count() == 0) {
+        return;
+    }
+    const int idx = m_centerTabs->currentIndex();
+    if (idx >= 0) {
+        closeTab(idx);
+    }
+}
+
+void MainWindow::reopenClosedTab()
+{
+    while (!m_closedTabs.isEmpty()) {
+        const QString relPath = m_closedTabs.takeLast();
+        if (m_knownNotes.contains(relPath)) {
+            emit noteSelected(relPath);
+            return;
+        }
+    }
+}
+
+void MainWindow::nextTab()
+{
+    if (!m_centerTabs || m_centerTabs->count() <= 1) {
+        return;
+    }
+    const int next = (m_centerTabs->currentIndex() + 1) % m_centerTabs->count();
+    m_centerTabs->setCurrentIndex(next);
+}
+
+void MainWindow::prevTab()
+{
+    if (!m_centerTabs || m_centerTabs->count() <= 1) {
+        return;
+    }
+    const int count = m_centerTabs->count();
+    const int prev = (m_centerTabs->currentIndex() - 1 + count) % count;
+    m_centerTabs->setCurrentIndex(prev);
+}
+
+void MainWindow::focusGlobalSearch()
+{
+    showLeftPanel(1);
+    if (m_searchEdit) {
+        m_searchEdit->setFocus();
+        m_searchEdit->selectAll();
     }
 }
 
@@ -2175,7 +2742,7 @@ void MainWindow::navigateHistory(int delta)
 
 void MainWindow::createNoteInFolderShortcut()
 {
-    createNoteInFolder(QString());
+    createNoteInFolder(defaultNewNoteFolder());
 }
 
 void MainWindow::saveCurrentNote()
@@ -2198,6 +2765,7 @@ void MainWindow::goForward()
 void MainWindow::setVaultPath(const QString& vaultRootPath)
 {
     m_vaultRoot = vaultRootPath;
+    m_fileTreeInitialized = false;
     if (vaultRootPath.isEmpty()) {
         m_vaultLabel->setText(QStringLiteral("未打开知识库"));
         m_vaultLabel->setToolTip(QString());
@@ -2210,7 +2778,18 @@ void MainWindow::setVaultPath(const QString& vaultRootPath)
     m_vaultLabel->setToolTip(vaultRootPath);
     setWindowTitle(QStringLiteral("%1 — MiniObsidian").arg(name));
     loadObsidianThemeFonts(vaultRootPath);
-    ThemeManager::instance().scanObsidianVaultThemes(vaultRootPath);
+    auto& tm = ThemeManager::instance();
+    tm.scanObsidianVaultThemes(vaultRootPath);
+    const QString wantedTheme = tm.savedThemeId();
+    if (!wantedTheme.isEmpty() && wantedTheme != m_colors.id) {
+        for (const ThemeColors& t : tm.themes()) {
+            if (t.id == wantedTheme) {
+                m_colors = t;
+                applyTheme();
+                break;
+            }
+        }
+    }
     for (int i = 0; i < m_centerTabs->count(); ++i) {
         if (auto* tab = qobject_cast<NoteTab*>(m_centerTabs->widget(i))) {
             tab->setVaultRoot(vaultRootPath);
@@ -2238,6 +2817,37 @@ void MainWindow::setNoteTree(const QVector<NoteMeta>& notes,
         }
     }
 
+    QSet<QString> expandedFolders;
+    QSet<QString> previousFolders;
+    QString selectedRelPath;
+    int savedScroll = 0;
+    if (m_fileTreeInitialized) {
+        if (QScrollBar* sb = m_fileTree->verticalScrollBar()) {
+            savedScroll = sb->value();
+        }
+        if (QTreeWidgetItem* cur = m_fileTree->currentItem()) {
+            selectedRelPath = cur->data(0, Qt::UserRole).toString();
+        }
+        std::function<void(QTreeWidgetItem*)> collectState = [&](QTreeWidgetItem* node) {
+            if (!node) {
+                return;
+            }
+            const QString folderKey = node->data(0, Qt::UserRole + 1).toString();
+            if (!folderKey.isEmpty()) {
+                previousFolders.insert(folderKey);
+                if (node->isExpanded()) {
+                    expandedFolders.insert(folderKey);
+                }
+            }
+            for (int c = 0; c < node->childCount(); ++c) {
+                collectState(node->child(c));
+            }
+        };
+        for (int i = 0; i < m_fileTree->topLevelItemCount(); ++i) {
+            collectState(m_fileTree->topLevelItem(i));
+        }
+    }
+
     m_fileTree->clear();
 
     QVector<NoteMeta> sorted = notes;
@@ -2247,6 +2857,7 @@ void MainWindow::setNoteTree(const QVector<NoteMeta>& notes,
 
     const QBrush countBrush(m_colors.muted);
     QHash<QString, QTreeWidgetItem*> folders;
+    QTreeWidgetItem* itemToSelect = nullptr;
     for (const NoteMeta& note : sorted) {
         QTreeWidgetItem* parent = nullptr;
         if (!note.folderPath.isEmpty()) {
@@ -2260,8 +2871,8 @@ void MainWindow::setNoteTree(const QVector<NoteMeta>& notes,
                     auto* folderItem =
                         parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(m_fileTree);
                     folderItem->setText(0, part);
-                    folderItem->setExpanded(true);
                     folderItem->setData(0, Qt::UserRole, QString());
+                    folderItem->setData(0, Qt::UserRole + 1, accumulated);
 
                     const int count = folderCounts.value(accumulated, 0);
                     if (count > 0) {
@@ -2281,9 +2892,33 @@ void MainWindow::setNoteTree(const QVector<NoteMeta>& notes,
         item->setText(0, note.title.isEmpty() ? noteTitleFromPath(note.relPath) : note.title);
         item->setData(0, Qt::UserRole, note.relPath);
         item->setToolTip(0, note.relPath);
+        if (!selectedRelPath.isEmpty() && note.relPath == selectedRelPath) {
+            itemToSelect = item;
+        }
     }
 
-    m_fileTree->expandAll();
+    if (!m_fileTreeInitialized) {
+        if (folders.size() <= 15) {
+            m_fileTree->expandAll();
+        } else {
+            for (int i = 0; i < m_fileTree->topLevelItemCount(); ++i) {
+                m_fileTree->topLevelItem(i)->setExpanded(true);
+            }
+        }
+        m_fileTreeInitialized = true;
+    } else {
+        for (auto it = folders.cbegin(); it != folders.cend(); ++it) {
+            const bool shouldExpand = expandedFolders.contains(it.key())
+                || !previousFolders.contains(it.key());
+            it.value()->setExpanded(shouldExpand);
+        }
+        if (itemToSelect) {
+            m_fileTree->setCurrentItem(itemToSelect);
+        }
+        if (QScrollBar* sb = m_fileTree->verticalScrollBar()) {
+            sb->setValue(savedScroll);
+        }
+    }
 
     for (int i = 0; i < m_centerTabs->count(); ++i) {
         if (auto* tab = qobject_cast<NoteTab*>(m_centerTabs->widget(i))) {
@@ -2345,6 +2980,12 @@ void MainWindow::createNoteFromTemplate(const QString& templateRelPath)
     QString fileName = title.trimmed();
     if (!fileName.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive)) {
         fileName += QStringLiteral(".md");
+    }
+    if (!fileName.contains(QLatin1Char('/')) && !fileName.contains(QLatin1Char('\\'))) {
+        const QString folder = defaultNewNoteFolder();
+        if (!folder.isEmpty()) {
+            fileName = folder + QLatin1Char('/') + fileName;
+        }
     }
     emit createNoteRequested(fileName, trimmed);
 }
@@ -2788,6 +3429,17 @@ void MainWindow::openAiSettings()
             m_aiCliPathEdit->setText(QStringLiteral("claude"));
             m_aiArgsEdit->setText(QStringLiteral("-p {prompt}"));
         });
+        auto* claudeStdinPreset = new QToolButton(presetRow);
+        claudeStdinPreset->setObjectName(QStringLiteral("AiChip"));
+        claudeStdinPreset->setText(QStringLiteral("Claude (Stdin)"));
+        claudeStdinPreset->setToolTip(QStringLiteral("通过标准输入传递长提示词，避免 Windows cmd.exe 参数长度与换行限制"));
+        claudeStdinPreset->setFixedHeight(20);
+        claudeStdinPreset->setCursor(Qt::PointingHandCursor);
+        connect(claudeStdinPreset, &QToolButton::clicked, this, [this]() {
+            m_aiSettingsModeCombo->setCurrentIndex(1);
+            m_aiCliPathEdit->setText(QStringLiteral("claude"));
+            m_aiArgsEdit->setText(QStringLiteral("-p {stdin}"));
+        });
         auto* codexPreset = new QToolButton(presetRow);
         codexPreset->setObjectName(QStringLiteral("AiChip"));
         codexPreset->setText(QStringLiteral("Codex CLI"));
@@ -2799,6 +3451,7 @@ void MainWindow::openAiSettings()
             m_aiArgsEdit->setText(QStringLiteral("exec --skip-git-repo-check -"));
         });
         presetLayout->addWidget(claudePreset);
+        presetLayout->addWidget(claudeStdinPreset);
         presetLayout->addWidget(codexPreset);
         presetLayout->addStretch();
 
@@ -3331,6 +3984,35 @@ void MainWindow::appendAiThinkingChunk(const QString& delta)
     scrollAiToBottom();
 }
 
+void MainWindow::flushAiStreamRender()
+{
+    if (m_aiRenderTimer) {
+        m_aiRenderTimer->stop();
+    }
+    if (m_aiStreamBubble) {
+        renderAiAssistantBubbleContent(m_aiStreamBubble);
+        scrollAiToBottom();
+    }
+}
+
+void MainWindow::prepareAiResend(const QString& prompt)
+{
+    if (prompt.trimmed().isEmpty()) {
+        return;
+    }
+    if (m_aiRenderTimer) {
+        m_aiRenderTimer->stop();
+    }
+    appendUserBubble(prompt);
+    m_aiStreamBubble = nullptr;
+    m_aiStreamText.clear();
+    m_aiStreamThinking.clear();
+    if (m_aiStatusLabel) {
+        m_aiStatusLabel->setText(QStringLiteral("正在重新生成…"));
+    }
+    setAiBusy(true);
+}
+
 void MainWindow::appendAiChunk(const QString& delta)
 {
     if (!m_aiChatLayout || delta.isEmpty()) {
@@ -3340,10 +4022,14 @@ void MainWindow::appendAiChunk(const QString& delta)
     if (!bubble) {
         return;
     }
+    const bool firstChunk = m_aiStreamText.isEmpty();
     m_aiStreamText += delta;
     bubble->setProperty("rawMarkdown", m_aiStreamText);
-    renderAiAssistantBubbleContent(bubble);
-    scrollAiToBottom();
+    if (firstChunk || !m_aiRenderTimer) {
+        flushAiStreamRender();
+    } else if (!m_aiRenderTimer->isActive()) {
+        m_aiRenderTimer->start();
+    }
 }
 
 void MainWindow::setAiStatus(const QString& status)
@@ -3352,12 +4038,16 @@ void MainWindow::setAiStatus(const QString& status)
         m_aiStatusLabel->setText(status);
     }
     if (!status.startsWith(QStringLiteral("正在"))) {
+        flushAiStreamRender();
         setAiBusy(false);
     }
 }
 
 void MainWindow::clearAiMessages()
 {
+    if (m_aiRenderTimer) {
+        m_aiRenderTimer->stop();
+    }
     m_aiStreamBubble = nullptr;
     m_aiStreamText.clear();
     m_aiStreamThinking.clear();
@@ -3646,7 +4336,9 @@ void MainWindow::jumpToLine(const QString& relPath, int lineNumber, const QStrin
         return;
     }
     emit noteLineSelected(relPath, lineNumber, term);
-    openNoteAtLine(relPath, lineNumber, term);
+    if (receivers(SIGNAL(noteLineSelected(QString,int,QString))) == 0) {
+        openNoteAtLine(relPath, lineNumber, term);
+    }
 }
 
 void MainWindow::setLivePreviewMarkdown(const QString& relPath, const QString& previewMarkdown)

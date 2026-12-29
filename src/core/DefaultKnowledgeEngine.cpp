@@ -228,7 +228,32 @@ struct WikiMatch {
     QString alias;    // Explicit |alias when given
     QString display;  // Alias when given, otherwise target (+ anchor)
     bool selfLink = false; // [[#anchor]] refers to the current note
+    bool isEmbed = false;  // ![[...]] embed syntax
 };
+
+bool isAttachmentTarget(const QString& rawTarget)
+{
+    QString clean = rawTarget.trimmed();
+    if (const int hash = clean.indexOf(QChar(u'#')); hash >= 0) {
+        clean = clean.left(hash).trimmed();
+    }
+    const int dot = clean.lastIndexOf(QChar(u'.'));
+    if (dot < 0 || dot + 1 >= clean.size()) {
+        return false;
+    }
+    const QString ext = clean.mid(dot).toLower();
+    static const QSet<QString> kAttachmentExts{
+        QStringLiteral(".png"), QStringLiteral(".jpg"), QStringLiteral(".jpeg"),
+        QStringLiteral(".gif"), QStringLiteral(".webp"), QStringLiteral(".svg"),
+        QStringLiteral(".bmp"), QStringLiteral(".ico"), QStringLiteral(".avif"),
+        QStringLiteral(".pdf"), QStringLiteral(".mp3"), QStringLiteral(".mp4"),
+        QStringLiteral(".wav"), QStringLiteral(".webm"), QStringLiteral(".m4a"),
+        QStringLiteral(".ogg"), QStringLiteral(".docx"), QStringLiteral(".xlsx"),
+        QStringLiteral(".pptx"), QStringLiteral(".zip"), QStringLiteral(".csv"),
+        QStringLiteral(".xmind"), QStringLiteral(".canvas"), QStringLiteral(".base")
+    };
+    return kAttachmentExts.contains(ext);
+}
 
 // selfTarget enables [[#anchor]] resolution for parseNote(); empty leaves such links untouched.
 QVector<WikiMatch> findWikiLinks(const QString& text, const QVector<Span>& spans,
@@ -248,6 +273,8 @@ QVector<WikiMatch> findWikiLinks(const QString& text, const QVector<Span>& spans
             if (inner.isEmpty()) {
                 continue;
             }
+            const int absStart = static_cast<int>(span.start + m.capturedStart(0));
+            const bool isEmbed = (absStart > 0 && text.at(absStart - 1) == QChar(u'!'));
             QString alias;
             const int pipe = inner.indexOf(QChar(u'|'));
             if (pipe != -1) {
@@ -273,9 +300,9 @@ QVector<WikiMatch> findWikiLinks(const QString& text, const QVector<Span>& spans
                     display = anchor.isEmpty() ? inner : inner + QChar(u'#') + anchor;
                 }
             }
-            matches.push_back({static_cast<int>(span.start + m.capturedStart(0)),
+            matches.push_back({absStart,
                                static_cast<int>(m.capturedLength(0)),
-                               target, anchor, alias, display, isSelf});
+                               target, anchor, alias, display, isSelf, isEmbed});
         }
     }
     return matches;
@@ -980,7 +1007,11 @@ ParsedNote DefaultKnowledgeEngine::parseNote(const QString& relPath, const QStri
 
     // [v2.0] Every [[target#anchor|alias]] / [[#anchor]] occurrence is kept with exact
     // 0-based lineNumber and <=120-char contextSnippet; no naive target-based dedup.
+    // Attachment embeds (![[img.png]], ![[doc.pdf]]) are excluded from note links/graph.
     for (const WikiMatch& match : findWikiLinks(body, spans, parsed.title)) {
+        if (match.isEmbed && isAttachmentTarget(match.target)) {
+            continue;
+        }
         const int bodyLine = std::max(0, lineIndexOfPos(lineStarts, match.start));
         const int start = lineStarts.at(bodyLine);
         const int end = bodyLine + 1 < lineStarts.size()
@@ -1017,6 +1048,9 @@ QString DefaultKnowledgeEngine::toPreviewMarkdown(
     out.reserve(body.size() + matches.size() * 24);
     int cursor = 0;
     for (const WikiMatch& match : matches) {
+        if (match.isEmbed) {
+            continue;
+        }
         out += QStringView(body).mid(cursor, match.start - cursor);
 
         // Existing target -> [alias](wikilink://target)
@@ -1707,13 +1741,18 @@ GraphData DefaultKnowledgeEngine::computeGraphLayoutEx(const QVector<NoteMeta>& 
         }
     }
 
-    // Deterministic force-directed refinement: Barnes-Hut (theta = 0.7) for N > 60,
-    // exact pairwise repulsion otherwise.
+    // Deterministic force-directed refinement with simulated-annealing cooling:
+    // Barnes-Hut (theta = 0.7) for N > 60, exact pairwise repulsion otherwise.
     const bool useBh = count > 60;
-    const int iterations = useBh ? 30 : 180;
+    const int iterations = useBh ? 40 : 180;
+    const double maxStep = 24.0;
     BarnesHutTree tree(useBh ? count * 4 : 0);
+    QVector<double> fxVec(count, 0.0);
+    QVector<double> fyVec(count, 0.0);
     QVector<double> vx(count, 0.0);
     QVector<double> vy(count, 0.0);
+    double* pfx = fxVec.data();
+    double* pfy = fyVec.data();
     double* pvx = vx.data();
     double* pvy = vy.data();
     const int edgeCount = edgeA.size();
@@ -1721,16 +1760,16 @@ GraphData DefaultKnowledgeEngine::computeGraphLayoutEx(const QVector<NoteMeta>& 
     const int* peB = edgeB.constData();
 
     for (int iter = 0; iter < iterations; ++iter) {
-        std::fill(pvx, pvx + count, 0.0);
-        std::fill(pvy, pvy + count, 0.0);
+        std::fill(pfx, pfx + count, 0.0);
+        std::fill(pfy, pfy + count, 0.0);
         if (useBh) {
             tree.build(px, py, count, idealLen);
             for (int i = 0; i < count; ++i) {
                 double fx = 0.0;
                 double fy = 0.0;
                 tree.forceOn(i, repulsion, fx, fy);
-                pvx[i] += fx;
-                pvy[i] += fy;
+                pfx[i] += fx;
+                pfy[i] += fy;
             }
         } else {
             for (int i = 0; i < count; ++i) {
@@ -1746,10 +1785,10 @@ GraphData DefaultKnowledgeEngine::computeGraphLayoutEx(const QVector<NoteMeta>& 
                     const double f = repulsion / d2;
                     const double fx = f * dx / std::sqrt(d2);
                     const double fy = f * dy / std::sqrt(d2);
-                    pvx[i] += fx;
-                    pvy[i] += fy;
-                    pvx[j] -= fx;
-                    pvy[j] -= fy;
+                    pfx[i] += fx;
+                    pfy[i] += fy;
+                    pfx[j] -= fx;
+                    pfy[j] -= fy;
                 }
             }
         }
@@ -1762,11 +1801,14 @@ GraphData DefaultKnowledgeEngine::computeGraphLayoutEx(const QVector<NoteMeta>& 
             const double f = (d - idealLen) * spring;
             const double fx = f * dx / d;
             const double fy = f * dy / d;
-            pvx[a] += fx;
-            pvy[a] += fy;
-            pvx[b] -= fx;
-            pvy[b] -= fy;
+            pfx[a] += fx;
+            pfy[a] += fy;
+            pfx[b] -= fx;
+            pfy[b] -= fy;
         }
+        const double progress = double(iter) / double(iterations);
+        const double temp = maxStep * (1.0 - 0.85 * progress);
+        double maxDisp = 0.0;
         for (int i = 0; i < count; ++i) {
             if (i == pinned) {
                 px[i] = 0.0;
@@ -1775,10 +1817,20 @@ GraphData DefaultKnowledgeEngine::computeGraphLayoutEx(const QVector<NoteMeta>& 
                 pvy[i] = 0.0;
                 continue;
             }
-            pvx[i] = qBound(-18.0, (pvx[i] - px[i] * gravity) * damping, 18.0);
-            pvy[i] = qBound(-18.0, (pvy[i] - py[i] * gravity) * damping, 18.0);
+            pvx[i] = pvx[i] * 0.65 + (pfx[i] - px[i] * gravity) * damping;
+            pvy[i] = pvy[i] * 0.65 + (pfy[i] - py[i] * gravity) * damping;
+            const double speed = std::hypot(pvx[i], pvy[i]);
+            if (speed > temp) {
+                const double s = temp / speed;
+                pvx[i] *= s;
+                pvy[i] *= s;
+            }
             px[i] += pvx[i];
             py[i] += pvy[i];
+            maxDisp = std::max(maxDisp, std::min(speed, temp));
+        }
+        if (iter >= 10 && maxDisp < 0.25) {
+            break;
         }
     }
 

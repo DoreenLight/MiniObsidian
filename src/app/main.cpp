@@ -5,6 +5,7 @@
 
 #include <QApplication>
 #include <QIcon>
+#include <QTimer>
 #include <memory>
 
 int main(int argc, char* argv[])
@@ -25,7 +26,14 @@ int main(int argc, char* argv[])
     miniobsidian::MainWindow window;
     window.setWindowIcon(appIcon);
     miniobsidian::AppController controller(std::move(repo), std::move(engine), &window);
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &controller, [&controller, &window]() {
+        controller.flushPendingSaves();
+        controller.saveWorkspaceState();
+        window.saveWindowLayout();
+    });
 
+    window.restoreWindowLayout();
     window.show();
+    QTimer::singleShot(0, &controller, &miniobsidian::AppController::restoreLastWorkspace);
     return app.exec();
 }

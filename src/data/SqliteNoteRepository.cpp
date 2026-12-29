@@ -308,7 +308,7 @@ bool SqliteNoteRepository::openVault(const QString& path, QString* error)
         if (q.next())
             version = q.value(0).toInt();
     }
-    if (version < 0 || version > 2) {
+    if (version < 0 || version > 3) {
         closeVault();
         return fail(error, "Unsupported index version");
     }
@@ -321,6 +321,9 @@ bool SqliteNoteRepository::openVault(const QString& path, QString* error)
         "CREATE INDEX IF NOT EXISTS idx_aliases_name ON note_aliases(alias)",
         "CREATE TABLE IF NOT EXISTS note_headings(path TEXT,line_no INTEGER,heading TEXT)",
         "CREATE INDEX IF NOT EXISTS idx_headings_path ON note_headings(path,line_no)",
+        "CREATE TABLE IF NOT EXISTS note_properties(path TEXT,key TEXT,value TEXT)",
+        "CREATE INDEX IF NOT EXISTS idx_props_kv ON note_properties(key,value)",
+        "CREATE INDEX IF NOT EXISTS idx_props_path ON note_properties(path)",
         "CREATE INDEX IF NOT EXISTS sources ON links(source)",
         "CREATE INDEX IF NOT EXISTS targets ON links(target_path)",
         "CREATE INDEX IF NOT EXISTS link_titles ON links(key_title)",
@@ -330,15 +333,16 @@ bool SqliteNoteRepository::openVault(const QString& path, QString* error)
     };
     if (!transaction(m_db, error, [&](auto exec) {
             // Only the index is disposable. The next disk scan reports every Markdown file.
-            if (version < 2) {
-                for (const auto* table : {"notes_fts", "links", "tags", "note_aliases", "note_headings", "notes"})
+            if (version < 3) {
+                for (const auto* table :
+                     {"notes_fts", "links", "tags", "note_aliases", "note_headings", "note_properties", "notes"})
                     if (!exec(QStringLiteral("DROP TABLE IF EXISTS ") + table))
                         return false;
             }
             for (const auto& sql : schema)
                 if (!exec(sql))
                     return false;
-            return version == 2 || exec("PRAGMA user_version = 2");
+            return version == 3 || exec("PRAGMA user_version = 3");
         })) {
         closeVault();
         return false;
@@ -442,6 +446,7 @@ bool SqliteNoteRepository::updateIndex(const QString& oldPath, const NoteDocumen
             if (!exec("DELETE FROM notes_fts WHERE rowid=(SELECT rowid FROM notes WHERE path=?)", {p})
                 || !exec("DELETE FROM note_aliases WHERE path=?", {p})
                 || !exec("DELETE FROM note_headings WHERE path=?", {p})
+                || !exec("DELETE FROM note_properties WHERE path=?", {p})
                 || !exec("DELETE FROM tags WHERE path=?", {p})
                 || !exec("DELETE FROM links WHERE source=?", {p})
                 || !exec("DELETE FROM notes WHERE path=?", {p}))
@@ -468,6 +473,12 @@ bool SqliteNoteRepository::updateIndex(const QString& oldPath, const NoteDocumen
             for (const auto& tag : parsed->tags)
                 if (!tag.isEmpty() && !exec("INSERT OR IGNORE INTO tags VALUES(?,?)", {path, tag}))
                     return false;
+            for (auto it = parsed->frontmatter.cbegin(); it != parsed->frontmatter.cend(); ++it) {
+                const auto propKey = it.key().trimmed();
+                if (!propKey.isEmpty()
+                    && !exec("INSERT INTO note_properties VALUES(?,?,?)", {path, propKey, it.value()}))
+                    return false;
+            }
             for (const auto& link : parsed->outgoingLinks) {
                 const auto target = link.targetTitle;
                 const auto resolved = resolveLinkTarget(target, path);
@@ -963,6 +974,28 @@ QVector<QPair<int, QString>> SqliteNoteRepository::getNoteHeadings(const QString
         auto q = query(m_db, "SELECT line_no,heading FROM note_headings WHERE path=? ORDER BY line_no", {path});
         while (q.next())
             result.append(qMakePair(q.value(0).toInt(), q.value(1).toString()));
+    }
+    return result;
+}
+
+QMap<QString, QString> SqliteNoteRepository::getNoteProperties(const QString& relPath) const
+{
+    QMap<QString, QString> result;
+    if (isOpen()) {
+        auto q = query(m_db, "SELECT key,value FROM note_properties WHERE path=?", {relPath});
+        while (q.next())
+            result.insert(q.value(0).toString(), q.value(1).toString());
+    }
+    return result;
+}
+
+QHash<QString, QMap<QString, QString>> SqliteNoteRepository::listAllNoteProperties() const
+{
+    QHash<QString, QMap<QString, QString>> result;
+    if (isOpen()) {
+        auto q = query(m_db, "SELECT path,key,value FROM note_properties");
+        while (q.next())
+            result[q.value(0).toString()].insert(q.value(1).toString(), q.value(2).toString());
     }
     return result;
 }

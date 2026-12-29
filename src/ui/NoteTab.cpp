@@ -12,6 +12,7 @@
 #endif
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QClipboard>
 #include <QCursor>
 #include <QDateTime>
@@ -595,6 +596,9 @@ NoteTab::NoteTab(const NoteDocument& doc, const QString& previewMarkdown, QWidge
     buildFindBar();
     layout->addWidget(m_findBar);
 
+    buildPropertiesPanel();
+    layout->addWidget(m_propsContainer);
+
     m_splitter = new QSplitter(Qt::Horizontal, this);
     m_splitter->setHandleWidth(1);
     m_splitter->setChildrenCollapsible(false);
@@ -643,6 +647,7 @@ NoteTab::NoteTab(const NoteDocument& doc, const QString& previewMarkdown, QWidge
             m_editor->setPlainText(text);
             m_loading = false;
             m_lastText = m_editor->toPlainText();
+            refreshPropertiesPanel();
             emit saveRequested(m_relPath, m_lastText);
             emitOutline();
             emitStatus();
@@ -699,6 +704,7 @@ NoteTab::NoteTab(const NoteDocument& doc, const QString& previewMarkdown, QWidge
     }
 #endif
     setTheme(m_colors);
+    refreshPropertiesPanel();
     refreshPreview();
     applyMode();
     updateBreadcrumb();
@@ -759,6 +765,7 @@ NoteTab::NoteTab(const NoteDocument& doc, const QString& previewMarkdown, QWidge
             return;
         }
         m_lastText = current;
+        refreshPropertiesPanel();
         emit saveRequested(m_relPath, current);
         emitOutline();
         emitStatus();
@@ -1373,6 +1380,7 @@ void NoteTab::updateContent(const NoteDocument& doc, const QString& previewMarkd
         refreshPreview();
     }
     if (textChanged) {
+        refreshPropertiesPanel();
         emitOutline();
         emitStatus();
     }
@@ -1405,6 +1413,8 @@ void NoteTab::setVaultRoot(const QString& vaultRoot)
         return;
     }
     loadObsidianThemeFonts(vaultRoot);
+    loadPropertyTypes(vaultRoot);
+    refreshPropertiesPanel();
     if (m_editor) {
         int tabSize = 4;
         QFile appJson(QDir(vaultRoot).filePath(QStringLiteral(".obsidian/app.json")));
@@ -2348,6 +2358,17 @@ void NoteTab::setTheme(const ThemeColors& colors)
         m_modeButton->setIcon(makeIcon(m_mode == Mode::Edit ? UiIcon::Book : UiIcon::Pencil,
                                        iconColor));
     }
+    if (m_propsContainer) {
+        m_propsContainer->setStyleSheet(
+            QStringLiteral("QWidget#PropsContainer { border-bottom: 1px solid %1; background: %2; }"
+                           "QToolButton#PropsHeaderBtn { border: none; color: %3; font-size: 11px; "
+                           "font-weight: 600; padding: 3px 10px; text-align: left; }"
+                           "QLabel#PropKeyLabel { color: %3; font-size: 11px; }"
+                           "QLineEdit#PropValueEdit { background: %4; color: %5; border: 1px solid %1; "
+                           "border-radius: 4px; padding: 2px 6px; font-size: 11px; }")
+                .arg(colors.border.name(), colors.panelBg.name(), colors.muted.name(),
+                     colors.surface.name(), colors.text.name()));
+    }
     if (m_hoverCard) {
         m_hoverCard->setStyleSheet(
             QStringLiteral("QFrame#HoverCard { background-color: %1; border: 1px solid %2; "
@@ -2445,6 +2466,393 @@ void NoteTab::resizeEvent(QResizeEvent* event)
     QWidget::resizeEvent(event);
     updatePreviewMargins();
     updateEditorMargins();
+}
+
+namespace {
+
+void splitYamlFrontmatter(const QString& raw,
+                          QVector<QPair<QString, QString>>* entriesOut,
+                          QString* bodyOut)
+{
+    entriesOut->clear();
+    QString text = raw;
+    text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    if (!text.startsWith(QStringLiteral("---\n"))) {
+        if (bodyOut) {
+            *bodyOut = text;
+        }
+        return;
+    }
+
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    int closeIdx = -1;
+    for (int i = 1; i < lines.size(); ++i) {
+        const QString trimmed = lines.at(i).trimmed();
+        if (trimmed == QStringLiteral("---") || trimmed == QStringLiteral("...")) {
+            closeIdx = i;
+            break;
+        }
+    }
+    if (closeIdx < 0) {
+        if (bodyOut) {
+            *bodyOut = text;
+        }
+        return;
+    }
+
+    auto unquoteItem = [](QString v) {
+        v = v.trimmed();
+        if (v.size() >= 2 && ((v.startsWith(u'"') && v.endsWith(u'"'))
+                              || (v.startsWith(u'\'') && v.endsWith(u'\'')))) {
+            return v.mid(1, v.size() - 2);
+        }
+        return v;
+    };
+
+    QString activeKey;
+    QStringList activeList;
+    auto flushActive = [&]() {
+        if (!activeKey.isEmpty()) {
+            entriesOut->append(qMakePair(activeKey, activeList.join(QStringLiteral(", "))));
+            activeKey.clear();
+            activeList.clear();
+        }
+    };
+
+    for (int i = 1; i < closeIdx; ++i) {
+        const QString& line = lines.at(i);
+        const QString trimmed = line.trimmed();
+        if (trimmed.isEmpty() || trimmed.startsWith(u'#')) {
+            continue;
+        }
+        if ((line.startsWith(u' ') || line.startsWith(u'\t') || trimmed.startsWith(QStringLiteral("- ")))
+            && trimmed.startsWith(QStringLiteral("- ")) && !activeKey.isEmpty()) {
+            activeList << unquoteItem(trimmed.mid(2));
+            continue;
+        }
+        flushActive();
+        const int colon = line.indexOf(u':');
+        if (colon <= 0) {
+            continue;
+        }
+        const QString key = line.left(colon).trimmed();
+        QString val = line.mid(colon + 1).trimmed();
+        if (val.isEmpty()) {
+            activeKey = key;
+            continue;
+        }
+        if (val.startsWith(u'[') && val.endsWith(u']')) {
+            const QString inner = val.mid(1, val.size() - 2).trimmed();
+            QStringList items;
+            for (const QString& part : inner.split(u',', Qt::SkipEmptyParts)) {
+                items << unquoteItem(part);
+            }
+            val = items.join(QStringLiteral(", "));
+        } else {
+            val = unquoteItem(val);
+        }
+        entriesOut->append(qMakePair(key, val));
+    }
+    flushActive();
+
+    if (bodyOut) {
+        *bodyOut = lines.mid(closeIdx + 1).join(QLatin1Char('\n'));
+    }
+}
+
+QString formatYamlScalar(const QString& val)
+{
+    const QString t = val.trimmed();
+    if (t.isEmpty()) {
+        return {};
+    }
+    if (t.contains(QStringLiteral(": ")) || t.contains(QStringLiteral("[["))
+        || t.contains(u'#') || t.startsWith(u'"') || t.startsWith(u'\'')) {
+        QString escaped = t;
+        escaped.replace(QStringLiteral("\""), QStringLiteral("\\\""));
+        return QLatin1Char('"') + escaped + QLatin1Char('"');
+    }
+    return t;
+}
+
+QString buildYamlFrontmatterBlock(const QVector<QPair<QString, QString>>& entries,
+                                  const QHash<QString, QString>& propTypes)
+{
+    if (entries.isEmpty()) {
+        return {};
+    }
+    QStringList lines;
+    lines << QStringLiteral("---");
+    for (const auto& entry : entries) {
+        const QString& key = entry.first;
+        const QString& val = entry.second;
+        const QString type = propTypes.value(key);
+        const bool isMulti = (type == QStringLiteral("multitext") || type == QStringLiteral("tags")
+                              || type == QStringLiteral("aliases"));
+        if (type == QStringLiteral("checkbox")) {
+            const bool on = (val.compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0
+                             || val == QStringLiteral("1")
+                             || val.compare(QStringLiteral("yes"), Qt::CaseInsensitive) == 0);
+            lines << QStringLiteral("%1: %2").arg(key, on ? QStringLiteral("true") : QStringLiteral("false"));
+        } else if (isMulti) {
+            const QStringList parts = val.split(u',', Qt::SkipEmptyParts);
+            if (parts.isEmpty()) {
+                lines << key + QStringLiteral(":");
+            } else {
+                QStringList formatted;
+                for (const QString& p : parts) {
+                    formatted << formatYamlScalar(p);
+                }
+                lines << QStringLiteral("%1: [%2]").arg(key, formatted.join(QStringLiteral(", ")));
+            }
+        } else {
+            const QString scalar = formatYamlScalar(val);
+            lines << (scalar.isEmpty() ? (key + QStringLiteral(":")) : QStringLiteral("%1: %2").arg(key, scalar));
+        }
+    }
+    lines << QStringLiteral("---");
+    return lines.join(QLatin1Char('\n')) + QLatin1Char('\n');
+}
+
+} // namespace
+
+void NoteTab::buildPropertiesPanel()
+{
+    m_propsContainer = new QWidget(this);
+    m_propsContainer->setObjectName(QStringLiteral("PropsContainer"));
+    auto* vbox = new QVBoxLayout(m_propsContainer);
+    vbox->setContentsMargins(0, 0, 0, 0);
+    vbox->setSpacing(0);
+
+    m_propsHeaderBtn = new QToolButton(m_propsContainer);
+    m_propsHeaderBtn->setObjectName(QStringLiteral("PropsHeaderBtn"));
+    m_propsHeaderBtn->setAutoRaise(true);
+    m_propsHeaderBtn->setCursor(Qt::PointingHandCursor);
+    m_propsHeaderBtn->setText(QStringLiteral("▸ 属性 (0)"));
+    connect(m_propsHeaderBtn, &QToolButton::clicked, this, [this]() {
+        m_propsExpanded = !m_propsExpanded;
+        if (m_propsBody) {
+            m_propsBody->setVisible(m_propsExpanded);
+        }
+        m_propsHeaderBtn->setText(QStringLiteral("%1 属性 (%2)")
+                                      .arg(m_propsExpanded ? QStringLiteral("▾") : QStringLiteral("▸"))
+                                      .arg(m_currentProperties.size()));
+    });
+    vbox->addWidget(m_propsHeaderBtn);
+
+    m_propsBody = new QWidget(m_propsContainer);
+    m_propsBody->setObjectName(QStringLiteral("PropsBody"));
+    auto* bodyLayout = new QVBoxLayout(m_propsBody);
+    bodyLayout->setContentsMargins(16, 4, 16, 8);
+    bodyLayout->setSpacing(4);
+
+    m_propsRowsLayout = new QVBoxLayout();
+    m_propsRowsLayout->setContentsMargins(0, 0, 0, 0);
+    m_propsRowsLayout->setSpacing(4);
+    bodyLayout->addLayout(m_propsRowsLayout);
+
+    auto* addBtn = new QToolButton(m_propsBody);
+    addBtn->setText(QStringLiteral("+ 添加属性"));
+    addBtn->setAutoRaise(true);
+    addBtn->setCursor(Qt::PointingHandCursor);
+    connect(addBtn, &QToolButton::clicked, this, [this]() {
+        bool ok = false;
+        const QString key = QInputDialog::getText(
+            this, QStringLiteral("添加 YAML 属性"), QStringLiteral("属性名:"),
+            QLineEdit::Normal, QString(), &ok).trimmed();
+        if (!ok || key.isEmpty()) {
+            return;
+        }
+        const QString val = QInputDialog::getText(
+            this, QStringLiteral("添加 YAML 属性"),
+            QStringLiteral("属性 \"%1\" 的值:").arg(key),
+            QLineEdit::Normal, QString(), &ok);
+        if (!ok) {
+            return;
+        }
+        setPropertyValue(key, val);
+    });
+    bodyLayout->addWidget(addBtn, 0, Qt::AlignLeft);
+
+    m_propsBody->hide();
+    vbox->addWidget(m_propsBody);
+}
+
+void NoteTab::loadPropertyTypes(const QString& vaultRoot)
+{
+    m_propertyTypes.clear();
+    if (vaultRoot.trimmed().isEmpty()) {
+        return;
+    }
+    QFile f(QDir(vaultRoot).filePath(QStringLiteral(".obsidian/types.json")));
+    if (!f.open(QIODevice::ReadOnly)) {
+        return;
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+    if (!doc.isObject()) {
+        return;
+    }
+    const QJsonObject typesObj = doc.object().value(QStringLiteral("types")).toObject();
+    for (auto it = typesObj.constBegin(); it != typesObj.constEnd(); ++it) {
+        m_propertyTypes.insert(it.key(), it.value().toString());
+    }
+}
+
+void NoteTab::refreshPropertiesPanel()
+{
+    if (!m_editor || !m_propsHeaderBtn || !m_propsRowsLayout || !m_propsBody) {
+        return;
+    }
+    QVector<QPair<QString, QString>> parsed;
+    QString body;
+    splitYamlFrontmatter(m_editor->toPlainText(), &parsed, &body);
+
+    const bool unchanged = (parsed == m_currentProperties && m_propsRowsLayout->count() > 0);
+    m_currentProperties = parsed;
+    m_propsHeaderBtn->setText(QStringLiteral("%1 属性 (%2)")
+                                  .arg(m_propsExpanded ? QStringLiteral("▾") : QStringLiteral("▸"))
+                                  .arg(m_currentProperties.size()));
+    m_propsBody->setVisible(m_propsExpanded);
+    if (unchanged) {
+        return;
+    }
+
+    while (QLayoutItem* item = m_propsRowsLayout->takeAt(0)) {
+        if (QWidget* w = item->widget()) {
+            w->deleteLater();
+        }
+        delete item;
+    }
+
+    for (int i = 0; i < m_currentProperties.size(); ++i) {
+        const QString key = m_currentProperties.at(i).first;
+        const QString val = m_currentProperties.at(i).second;
+        const QString propType = m_propertyTypes.value(key, QStringLiteral("text"));
+
+        auto* rowWidget = new QWidget(m_propsBody);
+        auto* rowLayout = new QHBoxLayout(rowWidget);
+        rowLayout->setContentsMargins(0, 0, 0, 0);
+        rowLayout->setSpacing(6);
+
+        auto* keyLbl = new QLabel(key, rowWidget);
+        keyLbl->setObjectName(QStringLiteral("PropKeyLabel"));
+        keyLbl->setFixedWidth(110);
+        keyLbl->setToolTip(QStringLiteral("%1 (%2)").arg(key, propType));
+        rowLayout->addWidget(keyLbl);
+
+        if (propType == QStringLiteral("checkbox")) {
+            auto* cb = new QCheckBox(rowWidget);
+            cb->setChecked(val.compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0
+                           || val == QStringLiteral("1"));
+            connect(cb, &QCheckBox::toggled, this, [this, i](bool checked) {
+                if (i < m_currentProperties.size()) {
+                    m_currentProperties[i].second =
+                        checked ? QStringLiteral("true") : QStringLiteral("false");
+                    rewriteFrontmatterProperties(m_currentProperties);
+                }
+            });
+            rowLayout->addWidget(cb, 1);
+        } else {
+            auto* edit = new QLineEdit(val, rowWidget);
+            edit->setObjectName(QStringLiteral("PropValueEdit"));
+            if (propType == QStringLiteral("date")) {
+                edit->setPlaceholderText(QStringLiteral("YYYY-MM-DD"));
+            } else if (propType == QStringLiteral("number")) {
+                edit->setPlaceholderText(QStringLiteral("数值"));
+            } else if (propType == QStringLiteral("multitext") || propType == QStringLiteral("tags")
+                       || propType == QStringLiteral("aliases")) {
+                edit->setPlaceholderText(QStringLiteral("逗号分隔多个值"));
+            }
+            connect(edit, &QLineEdit::editingFinished, this, [this, i, edit]() {
+                if (i < m_currentProperties.size() && edit->text() != m_currentProperties[i].second) {
+                    m_currentProperties[i].second = edit->text();
+                    rewriteFrontmatterProperties(m_currentProperties);
+                }
+            });
+            rowLayout->addWidget(edit, 1);
+        }
+
+        auto* removeBtn = new QToolButton(rowWidget);
+        removeBtn->setText(QStringLiteral("×"));
+        removeBtn->setAutoRaise(true);
+        removeBtn->setToolTip(QStringLiteral("删除属性"));
+        connect(removeBtn, &QToolButton::clicked, this, [this, i]() {
+            if (i < m_currentProperties.size()) {
+                m_currentProperties.removeAt(i);
+                rewriteFrontmatterProperties(m_currentProperties);
+                refreshPropertiesPanel();
+            }
+        });
+        rowLayout->addWidget(removeBtn);
+
+        m_propsRowsLayout->addWidget(rowWidget);
+    }
+}
+
+void NoteTab::rewriteFrontmatterProperties(const QVector<QPair<QString, QString>>& entries)
+{
+    if (!m_editor) {
+        return;
+    }
+    QVector<QPair<QString, QString>> oldEntries;
+    QString body;
+    splitYamlFrontmatter(m_editor->toPlainText(), &oldEntries, &body);
+
+    const QString yamlBlock = buildYamlFrontmatterBlock(entries, m_propertyTypes);
+    const QString updated = yamlBlock + body;
+    if (updated == m_editor->toPlainText()) {
+        return;
+    }
+
+    m_loading = true;
+    m_editor->setPlainText(updated);
+    m_loading = false;
+    m_lastText = m_editor->toPlainText();
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+    if (m_webEditor) {
+        const QString webMode = (m_mode == Mode::Preview)
+            ? QStringLiteral("reading")
+            : ((m_mode == Mode::Source) ? QStringLiteral("source") : QStringLiteral("live"));
+        m_webEditor->setDocument(m_relPath, m_title, m_lastText, webMode);
+    }
+#endif
+    if (m_propsHeaderBtn) {
+        m_propsHeaderBtn->setText(QStringLiteral("%1 属性 (%2)")
+                                      .arg(m_propsExpanded ? QStringLiteral("▾") : QStringLiteral("▸"))
+                                      .arg(entries.size()));
+    }
+    emit saveRequested(m_relPath, m_lastText);
+    emitOutline();
+    emitStatus();
+    if (m_mode != Mode::Edit && m_mode != Mode::Source && m_liveTimer) {
+        m_liveTimer->start();
+    }
+}
+
+void NoteTab::setPropertyValue(const QString& key, const QString& value)
+{
+    const QString cleanKey = key.trimmed();
+    if (cleanKey.isEmpty() || !m_editor) {
+        return;
+    }
+    QVector<QPair<QString, QString>> entries;
+    QString body;
+    splitYamlFrontmatter(m_editor->toPlainText(), &entries, &body);
+    bool replaced = false;
+    for (auto& entry : entries) {
+        if (entry.first == cleanKey) {
+            entry.second = value;
+            replaced = true;
+            break;
+        }
+    }
+    if (!replaced) {
+        entries.append(qMakePair(cleanKey, value));
+    }
+    m_currentProperties = entries;
+    rewriteFrontmatterProperties(entries);
+    refreshPropertiesPanel();
 }
 
 bool NoteTab::eventFilter(QObject* watched, QEvent* event)

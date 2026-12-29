@@ -123,6 +123,17 @@ void paintGeometry(QPainter& painter, UiIcon icon)
         painter.drawLine(QPointF(16, 3.5), QPointF(16, 7));
         painter.drawEllipse(QPointF(12, 15), 2.2, 2.2);
         break;
+    case UiIcon::Bookmark: {
+        QPainterPath path;
+        path.moveTo(6.5, 4.5);
+        path.lineTo(17.5, 4.5);
+        path.lineTo(17.5, 20.0);
+        path.lineTo(12.0, 15.8);
+        path.lineTo(6.5, 20.0);
+        path.closeSubpath();
+        painter.drawPath(path);
+        break;
+    }
     case UiIcon::Sun:
         painter.drawEllipse(QPointF(12, 12), 4.4, 4.4);
         painter.drawLine(QPointF(12, 2.5), QPointF(12, 5));

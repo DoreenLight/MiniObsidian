@@ -2,6 +2,7 @@
 #include "app/AppController.h"
 #include "app/HttpApiAiBackend.h"
 #include "app/LocalCliAiBackend.h"
+#include "data/BaseQueryEngine.h"
 #include "data/SqliteNoteRepository.h"
 #include "ui/MainWindow.h"
 #include "ui/MarkdownRenderer.h"
@@ -22,6 +23,7 @@
 #include <QSettings>
 #include <QSizeF>
 #include <QStandardPaths>
+#include <QStatusBar>
 #include <QUuid>
 
 namespace miniobsidian {
@@ -232,10 +234,16 @@ void AppController::connectWindowSignals()
             this, &AppController::onRenameFolderRequested);
     connect(m_window, &MainWindow::deleteFolderRequested,
             this, &AppController::onDeleteFolderRequested);
+    connect(m_window, &MainWindow::baseTableRequested,
+            this, &AppController::onBaseTableRequested);
     connect(m_window, &MainWindow::wikilinkClicked,
             this, &AppController::onWikilinkClicked);
     connect(m_window, &MainWindow::searchRequested,
             this, &AppController::onSearchRequested);
+    connect(m_window, &MainWindow::searchAdvancedRequested,
+            this, &AppController::onSearchAdvancedRequested);
+    connect(m_window, &MainWindow::vaultReplaceRequested,
+            this, &AppController::onVaultReplaceRequested);
     connect(m_window, &MainWindow::refactorRequested,
             this, &AppController::onRefactorRequested);
     connect(m_window, &MainWindow::reloadExternalRequested,
@@ -1186,7 +1194,7 @@ void AppController::onLivePreviewRequested(const QString& relPath, const QString
         return;
     }
 
-    const QString lfContent = normalizeLineEndingsToLf(rawContent);
+    const QString lfContent = expandBaseEmbeds(normalizeLineEndingsToLf(rawContent), relPath);
     const QString previewMd = m_engine->toPreviewMarkdown(
         lfContent,
         [this, relPath](const QString& target) {
@@ -1271,8 +1279,18 @@ void AppController::onNoteHeadingsRequested(const QString& targetTitle)
 
 void AppController::onSearchRequested(const QString& query, const QString& tagFilter)
 {
+    onSearchAdvancedRequested(query, tagFilter, false, false);
+}
+
+void AppController::onSearchAdvancedRequested(const QString& query,
+                                              const QString& tagFilter,
+                                              bool caseSensitive,
+                                              bool useRegex)
+{
     m_pendingSearchQuery = query;
     m_pendingSearchTag = tagFilter;
+    m_pendingSearchCase = caseSensitive;
+    m_pendingSearchRegex = useRegex;
 
     if (!m_repo || !m_repo->isOpen() || !m_window) {
         return;
@@ -1316,12 +1334,83 @@ void AppController::executePendingSearch()
         return;
     }
 
-    const SearchQuerySpec spec = m_engine
+    SearchQuerySpec spec = m_engine
         ? m_engine->parseSearchQuery(q, tag)
         : SearchQuerySpec{q, {q}, {}, tag.isEmpty() ? QStringList{} : QStringList{tag}};
+    if (m_pendingSearchCase) {
+        spec.caseSensitive = true;
+    }
+    if (m_pendingSearchRegex) {
+        spec.useRegex = true;
+    }
     const QVector<SearchHit> hits = m_repo->searchNotesAdvanced(spec);
     m_window->setSearchHits(hits);
     emit searchHitsReady(hits);
+}
+
+void AppController::onVaultReplaceRequested(const QString& findQuery,
+                                            const QString& replacement,
+                                            const QStringList& targetRelPaths,
+                                            bool caseSensitive,
+                                            bool useRegex)
+{
+    if (!m_repo || !m_repo->isOpen() || !m_engine || findQuery.isEmpty() || targetRelPaths.isEmpty()) {
+        return;
+    }
+    flushPendingSaves();
+
+    QRegularExpression regex;
+    if (useRegex) {
+        regex = QRegularExpression(
+            findQuery,
+            caseSensitive ? QRegularExpression::NoPatternOption
+                          : QRegularExpression::CaseInsensitiveOption);
+        if (!regex.isValid()) {
+            emit errorOccurred(QStringLiteral("无效的正则表达式: ") + findQuery);
+            return;
+        }
+    }
+
+    int changedNotes = 0;
+    const Qt::CaseSensitivity sensitivity =
+        caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
+    suppressWatcherTemporarily(1200);
+    for (const QString& relPath : targetRelPaths) {
+        const std::optional<NoteDocument> doc = m_repo->readNote(relPath);
+        if (!doc.has_value()) {
+            continue;
+        }
+        QString updated = doc->content;
+        if (useRegex) {
+            updated.replace(regex, replacement);
+        } else {
+            updated.replace(findQuery, replacement, sensitivity);
+        }
+        if (updated == doc->content) {
+            continue;
+        }
+        const ParsedNote parsed = m_engine->parseNote(relPath, updated);
+        QString err;
+        if (!m_repo->saveNote(relPath, updated, parsed, &err)) {
+            emit errorOccurred(err);
+            continue;
+        }
+        ++changedNotes;
+        m_loadedMtimeMs.insert(relPath, m_repo->getDiskMtimeMs(relPath));
+        m_dirtyNotes.remove(relPath);
+        if (relPath == m_activeRelPath) {
+            openAndRenderNote(relPath);
+        }
+    }
+
+    if (changedNotes > 0) {
+        refreshVaultViews(false, false);
+        executePendingSearch();
+        if (m_window) {
+            m_window->statusBar()->showMessage(
+                QStringLiteral("全库替换完成：已更新 %1 篇笔记").arg(changedNotes), 4000);
+        }
+    }
 }
 
 void AppController::onRefactorRequested(const QString& relPath,
@@ -1895,6 +1984,79 @@ void AppController::onRenameTagRequested(const QString& oldTag, const QString& n
     }
 }
 
+void AppController::onBaseTableRequested(const QString& baseRelPath, const QString& viewName)
+{
+    if (!m_repo || !m_repo->isOpen() || !m_window || baseRelPath.trimmed().isEmpty()) {
+        return;
+    }
+    const BaseTableResult result =
+        BaseQueryEngine::evaluateFile(*m_repo, baseRelPath, viewName, m_activeRelPath);
+    m_window->openBaseTableTab(result);
+}
+
+QString AppController::expandBaseEmbeds(const QString& markdown,
+                                        const QString& contextRelPath) const
+{
+    if (!m_repo || !m_repo->isOpen()
+        || !markdown.contains(QStringLiteral(".base"), Qt::CaseInsensitive)) {
+        return markdown;
+    }
+    static const QRegularExpression embedRe(
+        QStringLiteral(R"(!\[\[([^\]|#\r\n]+\.base)(?:#([^\]|\r\n]+))?(?:\|[^\]\r\n]+)?\]\])"),
+        QRegularExpression::CaseInsensitiveOption);
+
+    auto matches = embedRe.globalMatch(markdown);
+    if (!matches.hasNext()) {
+        return markdown;
+    }
+
+    const QStringList attachments = m_repo->listAttachments();
+    auto resolveBasePath = [&](const QString& target) -> QString {
+        QString clean = target.trimmed();
+        clean.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        while (clean.startsWith(QLatin1Char('/'))) {
+            clean.remove(0, 1);
+        }
+        for (const QString& att : attachments) {
+            if (att.compare(clean, Qt::CaseInsensitive) == 0) {
+                return att;
+            }
+        }
+        const QString baseName = QFileInfo(clean).fileName();
+        for (const QString& att : attachments) {
+            if (QFileInfo(att).fileName().compare(baseName, Qt::CaseInsensitive) == 0) {
+                return att;
+            }
+        }
+        return {};
+    };
+
+    QString out;
+    out.reserve(markdown.size() + 256);
+    int cursor = 0;
+    while (matches.hasNext()) {
+        const QRegularExpressionMatch m = matches.next();
+        const QString target = m.captured(1);
+        const QString viewName = m.captured(2);
+        const QString baseRelPath = resolveBasePath(target);
+        out += QStringView(markdown).mid(cursor, m.capturedStart() - cursor);
+        if (!baseRelPath.isEmpty()) {
+            const BaseTableResult table =
+                BaseQueryEngine::evaluateFile(*m_repo, baseRelPath, viewName, contextRelPath);
+            const QString tableMd = BaseQueryEngine::toMarkdownTable(table, 100);
+            if (!tableMd.isEmpty()) {
+                out += QStringLiteral("\n\n") + tableMd + QStringLiteral("\n\n");
+                cursor = m.capturedEnd();
+                continue;
+            }
+        }
+        out += m.captured(0);
+        cursor = m.capturedEnd();
+    }
+    out += QStringView(markdown).mid(cursor);
+    return out;
+}
+
 void AppController::openAndRenderNote(const QString& relPath)
 {
     if (!m_repo || !m_repo->isOpen() || !m_engine || relPath.isEmpty()) {
@@ -1915,8 +2077,9 @@ void AppController::openAndRenderNote(const QString& relPath)
     m_loadedMtimeMs.insert(relPath, displayDoc.meta.mtimeMs);
     m_dirtyNotes.remove(relPath);
 
+    const QString expanded = expandBaseEmbeds(displayDoc.content, relPath);
     const QString previewMd = m_engine->toPreviewMarkdown(
-        displayDoc.content,
+        expanded,
         [this, &relPath](const QString& target) {
             return m_repo->resolveLinkTarget(target, relPath);
         });

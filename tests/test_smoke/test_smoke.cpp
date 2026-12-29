@@ -21,6 +21,7 @@
 #include <QPlainTextEdit>
 #include <QSettings>
 #include <QShortcut>
+#include <QTableWidget>
 #include <QTextBrowser>
 #include <QSignalSpy>
 #include <QSqlDatabase>
@@ -1987,6 +1988,105 @@ private slots:
         QCOMPARE(primary->count(), 1);
         QCOMPARE(secondary->count(), 1);
         QCOMPARE(window.openNoteRelPaths().size(), 2);
+    }
+
+    void testPhase3BPropertiesBookmarksAndBase()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString vault = dir.path();
+        QVERIFY(QDir().mkpath(vault + QStringLiteral("/.obsidian")));
+        QVERIFY(QDir().mkpath(vault + QStringLiteral("/项目")));
+        {
+            QFile tf(vault + QStringLiteral("/.obsidian/types.json"));
+            QVERIFY(tf.open(QIODevice::WriteOnly));
+            tf.write("{\"types\":{\"状态\":\"text\",\"已归档\":\"checkbox\",\"标签\":\"multitext\"}}");
+        }
+        {
+            QFile n1(vault + QStringLiteral("/项目/设计文档.md"));
+            QVERIFY(n1.open(QIODevice::WriteOnly));
+            n1.write("---\n状态: 进行中\n已归档: false\n---\n# 设计文档\n待办 TODO-123\n");
+        }
+        {
+            QFile n2(vault + QStringLiteral("/每日汇报.md"));
+            QVERIFY(n2.open(QIODevice::WriteOnly));
+            n2.write("# 今日汇报\n![[清单.base#全部]]\n跟进 TODO-999\n");
+        }
+        {
+            QFile bf(vault + QStringLiteral("/清单.base"));
+            QVERIFY(bf.open(QIODevice::WriteOnly));
+            bf.write("filters:\n  and:\n    - 'file.folder.startsWith(\"项目\")'\nviews:\n"
+                     "  - type: table\n    name: 全部\n    order:\n      - file.name\n      - 状态\n");
+        }
+
+        auto repoPtr = std::make_unique<miniobsidian::SqliteNoteRepository>();
+        auto* rawRepo = repoPtr.get();
+        auto enginePtr = std::make_unique<miniobsidian::DefaultKnowledgeEngine>();
+        miniobsidian::MainWindow window;
+        miniobsidian::AppController controller(std::move(repoPtr), std::move(enginePtr), &window);
+        QSignalSpy liveSpy(&controller, &miniobsidian::AppController::livePreviewReady);
+
+        emit window.openVaultRequested(vault);
+        QCoreApplication::processEvents();
+
+        // 1. Visual YAML Properties edit updates frontmatter and SQLite v3 note_properties
+        emit window.noteSelected(QStringLiteral("项目/设计文档.md"));
+        QCoreApplication::processEvents();
+        auto* tab = window.findChild<miniobsidian::NoteTab*>();
+        QVERIFY(tab != nullptr);
+        tab->setPropertyValue(QStringLiteral("状态"), QStringLiteral("已完成"));
+        controller.flushPendingSaves();
+        QCOMPARE(rawRepo->getNoteProperties(QStringLiteral("项目/设计文档.md")).value(QStringLiteral("状态")),
+                 QStringLiteral("已完成"));
+        const auto updatedDoc = rawRepo->readNote(QStringLiteral("项目/设计文档.md"));
+        QVERIFY(updatedDoc.has_value());
+        QVERIFY(updatedDoc->content.contains(QStringLiteral("# 设计文档")));
+
+        // 2. Bookmarks persist cleanly in .obsidian/bookmarks.json
+        window.toggleBookmarkForNote(QStringLiteral("项目/设计文档.md"));
+        QVERIFY(window.isNoteBookmarked(QStringLiteral("项目/设计文档.md")));
+        QFile bmFile(vault + QStringLiteral("/.obsidian/bookmarks.json"));
+        QVERIFY(bmFile.open(QIODevice::ReadOnly));
+        QVERIFY(QString::fromUtf8(bmFile.readAll()).contains(QStringLiteral("项目/设计文档.md")));
+
+        // 3. Inline .base embed renders table markdown + standalone .base tab displays rows
+        emit window.noteSelected(QStringLiteral("每日汇报.md"));
+        QCoreApplication::processEvents();
+        emit controller.onLivePreviewRequested(QStringLiteral("每日汇报.md"),
+                                              QStringLiteral("# 今日汇报\n![[清单.base#全部]]\n"));
+        QVERIFY(liveSpy.count() >= 1);
+        const QString renderedMd = liveSpy.last().at(1).toString();
+        QVERIFY(renderedMd.contains(QStringLiteral("设计文档")));
+        QVERIFY(renderedMd.contains(QStringLiteral("已完成")));
+
+        emit window.baseTableRequested(QStringLiteral("清单.base"), QStringLiteral("全部"));
+        QCoreApplication::processEvents();
+        auto* baseTable = window.findChild<QTableWidget*>(QStringLiteral("BaseTableWidget"));
+        QVERIFY(baseTable != nullptr);
+        QCOMPARE(baseTable->rowCount(), 1);
+        QCOMPARE(baseTable->item(0, 0)->text(), QStringLiteral("设计文档"));
+
+        // 4. Vault-wide find & replace updates multiple files and re-indexes them
+        emit window.vaultReplaceRequested(QStringLiteral("TODO"),
+                                          QStringLiteral("DONE"),
+                                          {QStringLiteral("项目/设计文档.md"),
+                                           QStringLiteral("每日汇报.md")},
+                                          false,
+                                          false);
+        QCoreApplication::processEvents();
+        const auto r1 = rawRepo->readNote(QStringLiteral("项目/设计文档.md"));
+        const auto r2 = rawRepo->readNote(QStringLiteral("每日汇报.md"));
+        QVERIFY(r1.has_value() && r1->content.contains(QStringLiteral("DONE-123")));
+        QVERIFY(r2.has_value() && r2->content.contains(QStringLiteral("DONE-999")));
+
+        // 5. Random note + Periodic weekly note creation
+        window.openRandomNote();
+        QCoreApplication::processEvents();
+        QVERIFY(!controller.activeRelPath().isEmpty());
+
+        window.openPeriodicNote(QStringLiteral("weekly"));
+        QCoreApplication::processEvents();
+        QVERIFY(controller.activeRelPath().contains(QStringLiteral("-W")));
     }
 };
 

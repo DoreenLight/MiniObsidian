@@ -101,8 +101,18 @@ private slots:
     void onCreateFolderRequested(const QString& relFolder);
     void onRenameFolderRequested(const QString& oldFolder, const QString& newFolder);
     void onDeleteFolderRequested(const QString& relFolder);
+    void onBaseTableRequested(const QString& baseRelPath, const QString& viewName);
     void onWikilinkClicked(const QString& targetTitle);
     void onSearchRequested(const QString& query, const QString& tagFilter);
+    void onSearchAdvancedRequested(const QString& query,
+                                   const QString& tagFilter,
+                                   bool caseSensitive,
+                                   bool useRegex);
+    void onVaultReplaceRequested(const QString& findQuery,
+                                 const QString& replacement,
+                                 const QStringList& targetRelPaths,
+                                 bool caseSensitive,
+                                 bool useRegex);
     void onRefactorRequested(const QString& relPath,
                              int selStart,
                              int selLength,
@@ -145,6 +155,7 @@ private:
     void saveAiConversations() const;
     bool saveNoteImmediate(const QString& relPath, const QString& content);
     void openAndRenderNote(const QString& relPath);
+    QString expandBaseEmbeds(const QString& markdown, const QString& contextRelPath) const;
     void refreshVaultViews(bool structureChanged = true, bool immediateGraph = false);
     void refreshActiveBacklinks(const QString& relPath);
     void scheduleAsyncGraphRecompute(int delayMs);
@@ -173,6 +184,8 @@ private:
     int m_searchDebounceMs = 0;
     QString m_pendingSearchQuery;
     QString m_pendingSearchTag;
+    bool m_pendingSearchCase = false;
+    bool m_pendingSearchRegex = false;
 
     QThreadPool m_graphPool;
     std::shared_ptr<std::atomic<quint64>> m_graphGeneration;

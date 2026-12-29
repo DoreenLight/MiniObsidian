@@ -124,6 +124,15 @@ public:
     }
 
     virtual QStringList listAttachments() const { return {}; }
+
+    // --- [v3.0 Phase 3B] YAML frontmatter properties index ---
+    virtual QMap<QString, QString> getNoteProperties(const QString& relPath) const
+    {
+        Q_UNUSED(relPath);
+        return {};
+    }
+
+    virtual QHash<QString, QMap<QString, QString>> listAllNoteProperties() const { return {}; }
 };
 
 } // namespace miniobsidian

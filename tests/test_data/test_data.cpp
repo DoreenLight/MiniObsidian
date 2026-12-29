@@ -1,3 +1,4 @@
+#include "data/BaseQueryEngine.h"
 #include "data/SqliteNoteRepository.h"
 
 #include <QElapsedTimer>
@@ -418,7 +419,7 @@ private slots:
             QVERIFY(db.open());
             QSqlQuery q(db);
             QVERIFY(q.exec("PRAGMA user_version") && q.next());
-            QCOMPARE(q.value(0).toInt(), 2);
+            QCOMPARE(q.value(0).toInt(), 3);
         }
         QSqlDatabase::removeDatabase("migration");
         QVERIFY(repo.openVault(vault->path()));
@@ -669,6 +670,112 @@ private slots:
         QVERIFY2(repo.deleteFolder(QStringLiteral("新目录"), &err), qPrintable(err));
         QVERIFY(!QFileInfo::exists(vault->filePath(QStringLiteral("新目录"))));
         QVERIFY(!repo.readNote(QStringLiteral("新目录/子目录/目标.md")).has_value());
+    }
+
+    void schemaV3PropertiesAndRegexSearch()
+    {
+        ParsedNote alpha;
+        alpha.title = QStringLiteral("Alpha");
+        alpha.tags = {QStringLiteral("项目")};
+        alpha.frontmatter.insert(QStringLiteral("状态"), QStringLiteral("进行中"));
+        alpha.frontmatter.insert(QStringLiteral("优先级"), QStringLiteral("P1"));
+        QVERIFY(repo.createNote(QStringLiteral("项目/Alpha.md"),
+                                QStringLiteral("---\n状态: 进行中\n---\nTaskId-402 details\n"),
+                                alpha));
+
+        ParsedNote beta;
+        beta.title = QStringLiteral("Beta");
+        beta.frontmatter.insert(QStringLiteral("状态"), QStringLiteral("已完成"));
+        QVERIFY(repo.createNote(QStringLiteral("项目/Beta.md"),
+                                QStringLiteral("---\n状态: 已完成\n---\ntaskid-108 summary\n"),
+                                beta));
+
+        const auto props = repo.getNoteProperties(QStringLiteral("项目/Alpha.md"));
+        QCOMPARE(props.value(QStringLiteral("状态")), QStringLiteral("进行中"));
+        QCOMPARE(repo.listAllNoteProperties().size(), 2);
+
+        SearchQuerySpec propSpec;
+        propSpec.rawQuery = QStringLiteral("[状态:进行中]");
+        const auto propHits = repo.searchNotesAdvanced(propSpec);
+        QCOMPARE(propHits.size(), 1);
+        QCOMPARE(propHits.first().relPath, QStringLiteral("项目/Alpha.md"));
+
+        SearchQuerySpec regexInsensitive;
+        regexInsensitive.rawQuery = QStringLiteral("/TaskId-\\d+/");
+        regexInsensitive.caseSensitive = false;
+        QCOMPARE(repo.searchNotesAdvanced(regexInsensitive).size(), 2);
+
+        SearchQuerySpec regexSensitive;
+        regexSensitive.rawQuery = QStringLiteral("/TaskId-\\d+/");
+        regexSensitive.caseSensitive = true;
+        const auto csHits = repo.searchNotesAdvanced(regexSensitive);
+        QCOMPARE(csHits.size(), 1);
+        QCOMPARE(csHits.first().relPath, QStringLiteral("项目/Alpha.md"));
+    }
+
+    void baseQueryEngineEvaluation()
+    {
+        ParsedNote p1;
+        p1.title = QStringLiteral("读书A");
+        p1.tags = {QStringLiteral("读书"), QStringLiteral("目录")};
+        p1.frontmatter.insert(QStringLiteral("状态"), QStringLiteral("已整理"));
+        p1.frontmatter.insert(QStringLiteral("排序"), QStringLiteral("2"));
+        p1.frontmatter.insert(QStringLiteral("链接"), QStringLiteral("[[2026-12-29]]"));
+        QVERIFY(repo.createNote(QStringLiteral("05. 读书/读书A.md"),
+                                QStringLiteral("# 读书A\n"), p1));
+
+        ParsedNote p2;
+        p2.title = QStringLiteral("读书B");
+        p2.tags = {QStringLiteral("读书")};
+        p2.frontmatter.insert(QStringLiteral("状态"), QStringLiteral("未整理"));
+        p2.frontmatter.insert(QStringLiteral("排序"), QStringLiteral("1"));
+        QVERIFY(repo.createNote(QStringLiteral("05. 读书/读书B.md"),
+                                QStringLiteral("# 读书B\n"), p2));
+
+        ParsedNote daily;
+        daily.title = QStringLiteral("2026-12-29");
+        QVERIFY(repo.createNote(QStringLiteral("日记/2026-12-29.md"),
+                                QStringLiteral("# 2026-12-29\n"), daily));
+
+        const QString yaml = QStringLiteral(
+            "filters:\n"
+            "  and:\n"
+            "    - 'file.folder.startsWith(\"05. 读书\")'\n"
+            "views:\n"
+            "  - type: table\n"
+            "    name: 关联今天\n"
+            "    filters:\n"
+            "      and:\n"
+            "        - 链接.contains(\"[[\"+this.file.name+\"]]\")\n"
+            "        - file.hasTag(\"目录\")\n"
+            "    order:\n"
+            "      - file.name\n"
+            "      - 状态\n"
+            "      - 排序\n"
+            "  - type: table\n"
+            "    name: 全部排序\n"
+            "    order:\n"
+            "      - file.name\n"
+            "      - 排序\n"
+            "    sort:\n"
+            "      - property: 排序\n"
+            "        direction: ASC\n");
+        write("清单.base", yaml.toUtf8());
+
+        const BaseTableResult todayRes = BaseQueryEngine::evaluateFile(
+            repo, QStringLiteral("清单.base"), QStringLiteral("关联今天"), QStringLiteral("日记/2026-12-29.md"));
+        QCOMPARE(todayRes.availableViews, QStringList({QStringLiteral("关联今天"), QStringLiteral("全部排序")}));
+        QCOMPARE(todayRes.rows.size(), 1);
+        QCOMPARE(todayRes.rows.first().first(), QStringLiteral("读书A"));
+
+        const BaseTableResult sortedRes = BaseQueryEngine::evaluateFile(
+            repo, QStringLiteral("清单.base"), QStringLiteral("全部排序"));
+        QCOMPARE(sortedRes.rows.size(), 2);
+        QCOMPARE(sortedRes.rows.at(0).first(), QStringLiteral("读书B"));
+        QCOMPARE(sortedRes.rows.at(1).first(), QStringLiteral("读书A"));
+        const QString md = BaseQueryEngine::toMarkdownTable(sortedRes);
+        QVERIFY(md.contains(QStringLiteral("| 笔记 | 排序 |")));
+        QVERIFY(md.contains(QStringLiteral("[[05. 读书/读书B|读书B]]")));
     }
 };
 

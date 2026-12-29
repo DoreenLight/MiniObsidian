@@ -21,6 +21,7 @@ enum class UiIcon {
     Trash,
     Close,
     Daily,
+    Bookmark,
     Sun,
     Moon,
     More,

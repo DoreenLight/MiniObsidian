@@ -1681,11 +1681,31 @@ SearchQuerySpec DefaultKnowledgeEngine::parseSearchQuery(const QString& rawQuery
         }
         QString token;
         const QChar ch = text.at(i);
-        if (ch == QChar(u'"') || ch == QChar(u'\'')) {
-            const int close = text.indexOf(ch, i + 1);
+        if (ch == QChar(u'"') || ch == QChar(u'\'') || ch == QChar(u'[')) {
+            const QChar closing = (ch == QChar(u'[')) ? QChar(u']') : ch;
+            const int close = text.indexOf(closing, i + 1);
             const int end = close == -1 ? n : close;
-            token = text.mid(i + 1, end - i - 1).trimmed();
-            i = close == -1 ? n : close + 1;
+            if (ch == QChar(u'[')) {
+                const QString inner = text.mid(i + 1, end - i - 1).trimmed();
+                i = close == -1 ? n : close + 1;
+                if (!negated && !inner.isEmpty()) {
+                    const int colon = inner.indexOf(QChar(u':'));
+                    const QString key = (colon > 0 ? inner.left(colon) : inner).trimmed();
+                    QString val = (colon > 0 ? inner.mid(colon + 1) : QString()).trimmed();
+                    if (val.size() >= 2 && ((val.startsWith('"') && val.endsWith('"'))
+                                            || (val.startsWith('\'') && val.endsWith('\'')))) {
+                        val = val.mid(1, val.size() - 2);
+                    }
+                    if (!key.isEmpty()) {
+                        spec.propertyFilters.push_back(qMakePair(key, val));
+                        continue;
+                    }
+                }
+                token = inner;
+            } else {
+                token = text.mid(i + 1, end - i - 1).trimmed();
+                i = close == -1 ? n : close + 1;
+            }
         } else {
             const int start = i;
             while (i < n && !text.at(i).isSpace()) {
@@ -1694,6 +1714,12 @@ SearchQuerySpec DefaultKnowledgeEngine::parseSearchQuery(const QString& rawQuery
             token = text.mid(start, i - start);
         }
         if (token.isEmpty() || token == QStringLiteral("-")) {
+            continue;
+        }
+
+        if (!negated && token.size() >= 3 && token.startsWith(QChar(u'/')) && token.endsWith(QChar(u'/'))) {
+            spec.useRegex = true;
+            appendUnique(spec.includeTerms, token.mid(1, token.size() - 2));
             continue;
         }
 

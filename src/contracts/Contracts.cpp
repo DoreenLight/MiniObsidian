@@ -9,6 +9,7 @@ void registerContractMetaTypes()
 {
     static const bool registered = []() {
         qRegisterMetaType<miniobsidian::AiFileAction>("miniobsidian::AiFileAction");
+        qRegisterMetaType<miniobsidian::BaseTableResult>("miniobsidian::BaseTableResult");
         qRegisterMetaType<miniobsidian::GraphData>("miniobsidian::GraphData");
         qRegisterMetaType<miniobsidian::GraphFilterOptions>("miniobsidian::GraphFilterOptions");
         qRegisterMetaType<miniobsidian::HoverPreviewData>("miniobsidian::HoverPreviewData");

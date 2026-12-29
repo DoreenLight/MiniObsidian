@@ -73,6 +73,9 @@ public:
     bool deleteFolder(const QString& relFolder, QString* errorMsg = nullptr) override;
     QStringList listAttachments() const override;
 
+    QMap<QString, QString> getNoteProperties(const QString& relPath) const override;
+    QHash<QString, QMap<QString, QString>> listAllNoteProperties() const override;
+
     bool beginBulkIndex(QString* errorMsg = nullptr);
     bool endBulkIndex(QString* errorMsg = nullptr);
     void rollbackBulkIndex();

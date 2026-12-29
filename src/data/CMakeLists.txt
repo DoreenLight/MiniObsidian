@@ -1,4 +1,6 @@
 add_library(miniobsidian_data STATIC
+    BaseQueryEngine.h
+    BaseQueryEngine.cpp
     SqliteNoteRepository.h
     SqliteNoteRepository.cpp
     NoteSearch.cpp

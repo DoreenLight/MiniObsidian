@@ -12,6 +12,7 @@
 #include <QWidget>
 #include <functional>
 
+class QCheckBox;
 class QFrame;
 class QImage;
 class QLabel;
@@ -22,6 +23,7 @@ class QTextBrowser;
 class QTimer;
 class QToolButton;
 class QUrl;
+class QVBoxLayout;
 
 namespace miniobsidian {
 
@@ -118,6 +120,7 @@ public:
     void togglePreviewEditMode();
     void toggleSplitMode();
     bool handlePasteImage(const QImage& image);
+    void setPropertyValue(const QString& key, const QString& value);
 
 signals:
     void saveRequested(const QString& relPath, const QString& content);
@@ -156,6 +159,10 @@ private:
     void buildBanner();
     void buildTopBar();
     void buildFindBar();
+    void buildPropertiesPanel();
+    void refreshPropertiesPanel();
+    void loadPropertyTypes(const QString& vaultRoot);
+    void rewriteFrontmatterProperties(const QVector<QPair<QString, QString>>& entries);
     void buildHoverCard();
     void buildCompletionPopup();
     void applyMode();
@@ -256,6 +263,15 @@ private:
     bool m_hoverDangling = false;
 
     QTimer* m_liveTimer = nullptr;
+
+    // Collapsible YAML properties panel
+    QWidget* m_propsContainer = nullptr;
+    QToolButton* m_propsHeaderBtn = nullptr;
+    QWidget* m_propsBody = nullptr;
+    QVBoxLayout* m_propsRowsLayout = nullptr;
+    bool m_propsExpanded = false;
+    QHash<QString, QString> m_propertyTypes;
+    QVector<QPair<QString, QString>> m_currentProperties;
 };
 
 } // namespace miniobsidian

@@ -93,12 +93,23 @@ struct SearchHit {
 
 struct SearchQuerySpec {
     QString rawQuery = {};
-    QStringList includeTerms = {}; // AND terms (words or quoted phrases)
+    QStringList includeTerms = {}; // AND terms (words, quoted phrases, or regex patterns)
     QStringList excludeTerms = {}; // -excluded terms
     QStringList tagFilters = {};   // tag:#xxx + UI tag chip
     QString pathPrefix = {};       // path:folder/prefix
     QString titleFilter = {};      // title:keyword
     bool caseSensitive = false;
+    QVector<QPair<QString, QString>> propertyFilters = {}; // [key:value] or [key]
+    bool useRegex = false;
+};
+
+struct BaseTableResult {
+    QString basePath = {};
+    QString viewName = {};
+    QStringList availableViews = {};
+    QStringList columns = {};
+    QVector<QStringList> rows = {};
+    QStringList rowPaths = {};
 };
 
 struct UnlinkedMention {
@@ -198,6 +209,7 @@ void registerContractMetaTypes();
 } // namespace miniobsidian
 
 Q_DECLARE_METATYPE(miniobsidian::AiFileAction)
+Q_DECLARE_METATYPE(miniobsidian::BaseTableResult)
 Q_DECLARE_METATYPE(miniobsidian::GraphData)
 Q_DECLARE_METATYPE(miniobsidian::GraphFilterOptions)
 Q_DECLARE_METATYPE(miniobsidian::HoverPreviewData)

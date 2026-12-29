@@ -13,15 +13,29 @@ QString escaped(QString text)
     return text.replace("!", "!!").replace("%", "!%").replace("_", "!_");
 }
 
-// Core normally supplies structured terms. Support raw-only callers of the v2 API too.
+// Core normally supplies structured terms. Support raw-only callers of the v2/v3 API too.
 SearchQuerySpec normalized(SearchQuerySpec spec)
 {
     if (spec.includeTerms.isEmpty() && spec.excludeTerms.isEmpty() && spec.pathPrefix.isEmpty()
-        && spec.titleFilter.isEmpty() && spec.tagFilters.isEmpty()) {
-        static const QRegularExpression token(R"rx((?:[^"\s]+|"[^"]*")+)rx");
+        && spec.titleFilter.isEmpty() && spec.tagFilters.isEmpty() && spec.propertyFilters.isEmpty()) {
+        static const QRegularExpression token(R"rx((?:[^"\[\s]+|"[^"]*"|\[[^\]]*\])+)rx");
         auto tokens = token.globalMatch(spec.rawQuery);
         while (tokens.hasNext()) {
             const auto part = tokens.next().captured();
+            if (part.startsWith('[') && part.endsWith(']') && part.size() >= 3) {
+                const auto inner = part.mid(1, part.size() - 2).trimmed();
+                const int colon = inner.indexOf(':');
+                const auto key = (colon > 0 ? inner.left(colon) : inner).trimmed();
+                const auto val = (colon > 0 ? inner.mid(colon + 1) : QString()).trimmed().remove('"');
+                if (!key.isEmpty())
+                    spec.propertyFilters.append(qMakePair(key, val));
+                continue;
+            }
+            if (!part.startsWith('-') && part.startsWith('/') && part.endsWith('/') && part.size() >= 3) {
+                spec.includeTerms << part.mid(1, part.size() - 2);
+                spec.useRegex = true;
+                continue;
+            }
             const auto value = part.section(':', 1).remove('"');
             if (part.startsWith("tag:"))
                 spec.tagFilters << value;
@@ -78,6 +92,41 @@ void collectMatches(SearchHit& hit, const QString& body, const QStringList& term
     }
 }
 
+void collectRegexMatches(SearchHit& hit, const QString& body, const QVector<QRegularExpression>& regexes)
+{
+    if (regexes.isEmpty())
+        return;
+    hit.snippet = hit.title;
+    int number = 0;
+    for (auto line : QStringView(body).tokenize(u'\n')) {
+        if (line.endsWith('\r'))
+            line.chop(1);
+        const QString lineStr = line.toString();
+        qsizetype first = -1, length = 0;
+        for (const auto& re : regexes) {
+            auto it = re.globalMatch(lineStr);
+            while (it.hasNext()) {
+                const auto m = it.next();
+                if (m.capturedLength() <= 0)
+                    continue;
+                ++hit.totalMatches;
+                if (first < 0 || m.capturedStart() < first) {
+                    first = m.capturedStart();
+                    length = m.capturedLength();
+                }
+            }
+        }
+        if (first >= 0 && hit.matches.size() < 20) {
+            if (hit.matches.isEmpty()) {
+                const auto start = qMax<qsizetype>(0, first - 36);
+                hit.snippet = lineStr.mid(start, first - start + length + 54).simplified();
+            }
+            hit.matches.append(SearchMatchLine{number, int(first), int(length), lineStr});
+        }
+        ++number;
+    }
+}
+
 bool execute(QSqlQuery& q, const QString& sql, const QVariantList& args)
 {
     if (q.prepare(sql)) {
@@ -104,6 +153,19 @@ QVector<SearchHit> SqliteNoteRepository::searchNotesAdvanced(const SearchQuerySp
     if (!isOpen())
         return {};
     const auto spec = normalized(input);
+    QVector<QRegularExpression> regexes;
+    if (spec.useRegex) {
+        const auto opts = spec.caseSensitive
+            ? QRegularExpression::NoPatternOption
+            : QRegularExpression::CaseInsensitiveOption;
+        for (const auto& term : spec.includeTerms) {
+            QRegularExpression re(term, opts);
+            if (!re.isValid())
+                return {};
+            regexes.append(std::move(re));
+        }
+    }
+
     QStringList where, phrases;
     QVariantList args;
     auto contains = [&](const QString& term, bool exclude) {
@@ -114,22 +176,36 @@ QVector<SearchHit> SqliteNoteRepository::searchNotesAdvanced(const SearchQuerySp
         where << (exclude ? "NOT " + test : test);
         args << pattern << pattern;
     };
-    for (const auto& term : spec.includeTerms) {
-        const bool useFts = term.toUcs4().size() >= 3;
-        if (useFts)
-            phrases << "\"" + QString(term).replace("\"", "\"\"") + "\"";
-        if (!useFts || spec.caseSensitive)
-            contains(term, false);
-    }
-    if (!phrases.isEmpty()) {
-        where << "notes_fts MATCH ?";
-        args << phrases.join(" AND ");
+    if (!spec.useRegex) {
+        for (const auto& term : spec.includeTerms) {
+            const bool useFts = term.toUcs4().size() >= 3;
+            if (useFts)
+                phrases << "\"" + QString(term).replace("\"", "\"\"") + "\"";
+            if (!useFts || spec.caseSensitive)
+                contains(term, false);
+        }
+        if (!phrases.isEmpty()) {
+            where << "notes_fts MATCH ?";
+            args << phrases.join(" AND ");
+        }
     }
     for (const auto& term : spec.excludeTerms)
         contains(term, true);
     for (const auto& tag : spec.tagFilters) {
         where << "EXISTS (SELECT 1 FROM tags WHERE path=n.path AND tag=?)";
         args << tag;
+    }
+    for (const auto& prop : spec.propertyFilters) {
+        if (prop.second.isEmpty()) {
+            where << "EXISTS (SELECT 1 FROM note_properties WHERE path=n.path AND key=?)";
+            args << prop.first;
+        } else if (spec.caseSensitive) {
+            where << "EXISTS (SELECT 1 FROM note_properties WHERE path=n.path AND key=? AND instr(value,?)>0)";
+            args << prop.first << prop.second;
+        } else {
+            where << "EXISTS (SELECT 1 FROM note_properties WHERE path=n.path AND key=? AND value LIKE ? ESCAPE '!')";
+            args << prop.first << ("%" + escaped(prop.second) + "%");
+        }
     }
     if (!spec.pathPrefix.isEmpty()) {
         where << (spec.caseSensitive ? "instr(n.path,?)=1" : "n.path LIKE ? ESCAPE '!'");
@@ -139,11 +215,11 @@ QVector<SearchHit> SqliteNoteRepository::searchNotesAdvanced(const SearchQuerySp
         where << (spec.caseSensitive ? "instr(n.title,?)" : "n.title LIKE ? ESCAPE '!'");
         args << (spec.caseSensitive ? spec.titleFilter : "%" + escaped(spec.titleFilter) + "%");
     }
-    if (where.isEmpty())
+    if (where.isEmpty() && regexes.isEmpty())
         return {};
 
     QString score = phrases.isEmpty() ? "0.0" : "-bm25(notes_fts,10.0,1.0)";
-    const auto primary = spec.includeTerms.value(0, spec.titleFilter);
+    const auto primary = spec.useRegex ? spec.titleFilter : spec.includeTerms.value(0, spec.titleFilter);
     if (!primary.isEmpty()) {
         score += spec.caseSensitive
             ? " + CASE WHEN n.title=? THEN 100 WHEN instr(n.title,?)=1 THEN 30 WHEN instr(n.title,?) THEN 20 ELSE 0 END"
@@ -155,18 +231,36 @@ QVector<SearchHit> SqliteNoteRepository::searchNotesAdvanced(const SearchQuerySp
     }
     QSqlQuery q(m_db);
     q.setForwardOnly(true);
+    const QString whereClause = where.isEmpty() ? QStringLiteral("1=1") : where.join(" AND ");
     const auto sql = "SELECT n.path,n.title,n.summary,body,"
                      "(SELECT group_concat(tag,char(31)) FROM tags WHERE path=n.path),"
         + score + " AS score FROM notes_fts JOIN notes n ON n.id=notes_fts.rowid WHERE "
-        + where.join(" AND ") + " ORDER BY score DESC,n.path";
+        + whereClause + " ORDER BY score DESC,n.path";
     if (!execute(q, sql, args))
         return {};
     QVector<SearchHit> hits;
     while (q.next()) {
-        SearchHit hit{q.value(0).toString(), q.value(1).toString(), q.value(2).toString(),
+        const QString title = q.value(1).toString();
+        const QString body = q.value(3).toString();
+        if (spec.useRegex && !regexes.isEmpty()) {
+            bool matchedAll = true;
+            for (const auto& re : regexes) {
+                if (!re.match(title).hasMatch() && !re.match(body).hasMatch()) {
+                    matchedAll = false;
+                    break;
+                }
+            }
+            if (!matchedAll)
+                continue;
+        }
+        SearchHit hit{q.value(0).toString(), title, q.value(2).toString(),
                       q.value(4).toString().split(QChar(31), Qt::SkipEmptyParts), q.value(5).toDouble()};
-        collectMatches(hit, q.value(3).toString(), spec.includeTerms,
-                       spec.caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive);
+        if (spec.useRegex) {
+            collectRegexMatches(hit, body, regexes);
+        } else {
+            collectMatches(hit, body, spec.includeTerms,
+                           spec.caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive);
+        }
         hits.append(std::move(hit));
     }
     return hits;

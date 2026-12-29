@@ -4,6 +4,7 @@
 #include "ui/NoteTab.h"
 #include "ui/Theme.h"
 
+#include <QJsonArray>
 #include <QMainWindow>
 #include <QSet>
 #include <QString>
@@ -92,8 +93,13 @@ public slots:
     void setNoteHeadings(const QString& targetTitle, const QStringList& headings);
     void setGraphLoading(bool loading);
     void setAttachments(const QStringList& attachmentRelPaths);
+    void openBaseTableTab(const miniobsidian::BaseTableResult& result);
     void togglePinCurrentTab();
     void splitCurrentTabRight();
+    void toggleBookmarkForNote(const QString& relPath);
+    bool isNoteBookmarked(const QString& relPath) const;
+    void openPeriodicNote(const QString& period);
+    void openRandomNote();
 
 signals:
     void openVaultRequested(const QString& vaultRootPath);
@@ -138,6 +144,16 @@ signals:
     void createFolderRequested(const QString& relFolder);
     void renameFolderRequested(const QString& oldFolder, const QString& newFolder);
     void deleteFolderRequested(const QString& relFolder);
+    void baseTableRequested(const QString& baseRelPath, const QString& viewName);
+    void searchAdvancedRequested(const QString& query,
+                                 const QString& tagFilter,
+                                 bool caseSensitive,
+                                 bool useRegex);
+    void vaultReplaceRequested(const QString& findQuery,
+                               const QString& replacement,
+                               const QStringList& targetRelPaths,
+                               bool caseSensitive,
+                               bool useRegex);
     void aboutToClose();
 
 protected:
@@ -158,6 +174,7 @@ private:
     QWidget* createFileTreePage();
     QWidget* createSearchPage();
     QWidget* createTagsPage();
+    QWidget* createBookmarksPage();
     QWidget* createAiPage();
     QWidget* createCenterTabs();
     QWidget* createWelcomeTab();
@@ -180,6 +197,11 @@ private:
     void createFolderIn(const QString& parentFolder);
     void renameFolderAt(const QString& oldFolder);
     void deleteFolderAt(const QString& relFolder);
+    void loadBookmarksFromVault();
+    void saveBookmarksToVault() const;
+    void rebuildBookmarkTree();
+    void emitCurrentSearch();
+    void openVaultReplaceDialog();
     void revealActiveNoteInTree();
     void applyFileTreeFilter();
     void openAttachmentTab(const QString& relPath);
@@ -263,11 +285,18 @@ private:
     QSet<QString> m_createdFolders;
     QSet<QString> m_pinnedTabs;
     QLineEdit* m_searchEdit = nullptr;
+    QToolButton* m_searchCaseBtn = nullptr;
+    QToolButton* m_searchRegexBtn = nullptr;
+    QComboBox* m_searchSortCombo = nullptr;
+    QWidget* m_searchReplaceRow = nullptr;
+    QLineEdit* m_searchReplaceEdit = nullptr;
     QWidget* m_tagChipRow = nullptr;
     QLabel* m_tagChipLabel = nullptr;
     QTreeWidget* m_searchTree = nullptr;
     QMenu* m_templateMenu = nullptr;
     QListWidget* m_tagList = nullptr;
+    QTreeWidget* m_bookmarkTree = nullptr;
+    QJsonArray m_bookmarkItems;
     QListWidget* m_outgoingList = nullptr;
     QTreeWidget* m_backlinkTree = nullptr;
     QToolButton* m_unlinkedToggle = nullptr;

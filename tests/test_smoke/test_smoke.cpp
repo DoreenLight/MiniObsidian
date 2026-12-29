@@ -519,6 +519,23 @@ private slots:
         emit window.searchRequested(QString(), tagStats.first().tagName);
         QVERIFY(!rawRepo->getNotesByTag(tagStats.first().tagName).isEmpty());
 
+        // 6. M2 ancestor folder note counts & renameNoteRequested with alwaysUpdateLinks
+        const QHash<QString, int> counts = rawRepo->folderNoteCounts();
+        QVERIFY(counts.value(QStringLiteral("课程"))
+                >= counts.value(QStringLiteral("课程/算法")) + counts.value(QStringLiteral("课程/数据库")));
+
+        emit window.noteSelected(QStringLiteral("知识图谱说明.md"));
+        emit window.renameNoteRequested(QStringLiteral("知识图谱说明.md"),
+                                        QStringLiteral("知识图谱总览"));
+        QCOMPARE(controller.activeRelPath(), QStringLiteral("知识图谱总览.md"));
+        QVERIFY(QFileInfo::exists(vaultPath + QStringLiteral("/知识图谱总览.md")));
+        QVERIFY(!QFileInfo::exists(vaultPath + QStringLiteral("/知识图谱说明.md")));
+
+        const auto rewrittenWelcome = rawRepo->readNote(QStringLiteral("欢迎使用.md"));
+        QVERIFY(rewrittenWelcome.has_value());
+        QVERIFY(rewrittenWelcome->content.contains(QStringLiteral("[[知识图谱总览]]")));
+        QVERIFY(!rawRepo->getBacklinks(QStringLiteral("知识图谱总览.md")).isEmpty());
+
         QCOMPARE(errorSpy.count(), 0);
     }
 

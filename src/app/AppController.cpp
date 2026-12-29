@@ -76,6 +76,8 @@ void AppController::connectWindowSignals()
             this, &AppController::onNoteSaveRequested);
     connect(m_window, &MainWindow::createNoteRequested,
             this, &AppController::onCreateNoteRequested);
+    connect(m_window, &MainWindow::renameNoteRequested,
+            this, &AppController::onRenameNoteRequested);
     connect(m_window, &MainWindow::deleteNoteRequested,
             this, &AppController::onDeleteNoteRequested);
     connect(m_window, &MainWindow::wikilinkClicked,
@@ -501,6 +503,63 @@ void AppController::onCreateNoteRequested(const QString& relPath, const QString&
 
     refreshVaultViews();
     openAndRenderNote(normPath);
+}
+
+void AppController::onRenameNoteRequested(const QString& oldRelPath, const QString& newTitle)
+{
+    if (!m_repo || !m_repo->isOpen() || !m_engine || oldRelPath.isEmpty()) {
+        return;
+    }
+
+    flushPendingSaves();
+
+    QString err;
+    const std::optional<NoteDocument> doc = m_repo->readNote(oldRelPath, &err);
+    if (!doc.has_value()) {
+        emit errorOccurred(err.isEmpty() ? QStringLiteral("读取待重命名笔记失败: ") + oldRelPath : err);
+        return;
+    }
+
+    const QString newRelPath = sanitizeRelativeNotePath(newTitle, doc->meta.folderPath);
+    if (newRelPath.isEmpty()) {
+        emit errorOccurred(QStringLiteral("无效的新笔记标题: ") + newTitle);
+        return;
+    }
+    if (newRelPath == oldRelPath) {
+        return;
+    }
+
+    const ParsedNote parsed = m_engine->parseNote(newRelPath, doc->content);
+    if (!m_repo->renameNote(oldRelPath, newRelPath, parsed, &err)) {
+        emit errorOccurred(err.isEmpty() ? QStringLiteral("重命名笔记失败: ") + newRelPath : err);
+        return;
+    }
+
+    m_pendingSaves.remove(oldRelPath);
+    m_dirtyNotes.remove(oldRelPath);
+    m_loadedMtimeMs.remove(oldRelPath);
+    const qint64 newMtime = m_repo->getDiskMtimeMs(newRelPath);
+    if (newMtime > 0) {
+        m_loadedMtimeMs.insert(newRelPath, newMtime);
+    }
+
+    // Refresh tracked clean mtimes in case alwaysUpdateLinks updated referring notes on disk.
+    const QStringList trackedKeys = m_loadedMtimeMs.keys();
+    for (const QString& key : trackedKeys) {
+        if (!m_dirtyNotes.contains(key)) {
+            const qint64 mtime = m_repo->getDiskMtimeMs(key);
+            if (mtime > 0) {
+                m_loadedMtimeMs.insert(key, mtime);
+            }
+        }
+    }
+
+    refreshVaultViews();
+    if (m_activeRelPath == oldRelPath) {
+        openAndRenderNote(newRelPath);
+    } else if (!m_activeRelPath.isEmpty()) {
+        openAndRenderNote(m_activeRelPath);
+    }
 }
 
 void AppController::onDeleteNoteRequested(const QString& relPath)

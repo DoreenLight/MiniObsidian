@@ -116,6 +116,43 @@ void paintGeometry(QPainter& painter, UiIcon icon)
         painter.drawLine(QPointF(7, 7), QPointF(17, 17));
         painter.drawLine(QPointF(17, 7), QPointF(7, 17));
         break;
+    case UiIcon::Daily:
+        painter.drawRoundedRect(QRectF(3.5, 5.5, 17, 15), 2, 2);
+        painter.drawLine(QPointF(3.5, 9.5), QPointF(20.5, 9.5));
+        painter.drawLine(QPointF(8, 3.5), QPointF(8, 7));
+        painter.drawLine(QPointF(16, 3.5), QPointF(16, 7));
+        painter.drawEllipse(QPointF(12, 15), 2.2, 2.2);
+        break;
+    case UiIcon::Sun:
+        painter.drawEllipse(QPointF(12, 12), 4.4, 4.4);
+        painter.drawLine(QPointF(12, 2.5), QPointF(12, 5));
+        painter.drawLine(QPointF(12, 19), QPointF(12, 21.5));
+        painter.drawLine(QPointF(2.5, 12), QPointF(5, 12));
+        painter.drawLine(QPointF(19, 12), QPointF(21.5, 12));
+        painter.drawLine(QPointF(5.2, 5.2), QPointF(7, 7));
+        painter.drawLine(QPointF(17, 17), QPointF(18.8, 18.8));
+        painter.drawLine(QPointF(18.8, 5.2), QPointF(17, 7));
+        painter.drawLine(QPointF(7, 17), QPointF(5.2, 18.8));
+        break;
+    case UiIcon::Moon: {
+        QPainterPath path;
+        path.moveTo(15.8, 4.2);
+        path.arcTo(QRectF(4.5, 4.5, 15, 15), 40, 250);
+        path.arcTo(QRectF(9.5, 1.2, 14, 14), 290, -160);
+        painter.drawPath(path);
+        break;
+    }
+    case UiIcon::More:
+        painter.drawEllipse(QPointF(6.5, 12), 1.4, 1.4);
+        painter.drawEllipse(QPointF(12, 12), 1.4, 1.4);
+        painter.drawEllipse(QPointF(17.5, 12), 1.4, 1.4);
+        break;
+    case UiIcon::Collapse:
+        painter.drawLine(QPointF(7, 10), QPointF(12, 5.5));
+        painter.drawLine(QPointF(12, 5.5), QPointF(17, 10));
+        painter.drawLine(QPointF(7, 17), QPointF(12, 12.5));
+        painter.drawLine(QPointF(12, 12.5), QPointF(17, 17));
+        break;
     }
 }
 
@@ -144,8 +181,13 @@ QPixmap renderIcon(UiIcon icon, const QColor& color)
 
 QIcon makeIcon(UiIcon icon, const QColor& color)
 {
-    const QColor hover(0xe6, 0xe6, 0xea);
-    const QColor accent(0xb7, 0xa6, 0xf5);
+    // Hover / accent variants follow the base tone so the same call works on
+    // both the dark and the light theme.
+    const qreal luminance =
+        0.299 * color.redF() + 0.587 * color.greenF() + 0.114 * color.blueF();
+    const bool lightBase = luminance > 0.55;
+    const QColor hover = lightBase ? QColor(0x1f, 0x1f, 0x24) : QColor(0xe6, 0xe6, 0xea);
+    const QColor accent = lightBase ? QColor(0x6d, 0x28, 0xd9) : QColor(0xb7, 0xa6, 0xf5);
 
     QIcon result;
     result.addPixmap(renderIcon(icon, color), QIcon::Normal, QIcon::Off);

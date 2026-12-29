@@ -1,0 +1,6 @@
+<RCC>
+    <qresource prefix="/icons">
+        <file alias="MiniObsidian.png">resources/MiniObsidian.png</file>
+        <file alias="MiniObsidian.ico">resources/MiniObsidian.ico</file>
+    </qresource>
+</RCC>

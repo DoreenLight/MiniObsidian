@@ -14,7 +14,7 @@ if(MINGW OR CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     add_compile_options(-finput-charset=UTF-8 -fexec-charset=UTF-8 -Wall -Wextra)
 endif()
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Sql Network Test)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Sql Network Qml Test)
 
 enable_testing()
 

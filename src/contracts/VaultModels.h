@@ -139,6 +139,11 @@ struct RefactorResult {
     QString insertedWikilink;
 };
 
+struct TemplateRenderResult {
+    QString content;
+    QString targetRelPath = {}; // Non-empty when template invokes tp.file.move(...)
+};
+
 struct VaultFileEntry {
     QString relPath;
     qint64 mtimeMs = 0;

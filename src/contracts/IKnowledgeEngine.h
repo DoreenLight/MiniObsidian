@@ -93,6 +93,15 @@ public:
         const QString full = toPreviewMarkdown(rawMarkdown, resolveTarget);
         return full.size() > maxChars ? full.left(maxChars) : full;
     }
+
+    // Extended template rendering supporting Templater JS blocks and tp.file.move() target redirection
+    virtual TemplateRenderResult renderTemplateEx(
+        const QString& templateContent,
+        const QString& title,
+        const QDateTime& now = QDateTime::currentDateTime()) const
+    {
+        return TemplateRenderResult{renderTemplate(templateContent, title, now), {}};
+    }
 };
 
 } // namespace miniobsidian

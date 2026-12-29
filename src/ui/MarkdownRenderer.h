@@ -22,4 +22,8 @@ QString renderMarkdownToHtml(const QString& markdown,
 // Safe to call repeatedly; each theme file is loaded at most once.
 void loadObsidianThemeFonts(const QString& vaultRoot);
 
+// Clears cached vault file/asset indices, attachment folder settings, and
+// image natural-size lookups when files are added, moved, or changed on disk.
+void invalidateVaultRenderCache(const QString& vaultRoot = {});
+
 } // namespace miniobsidian

@@ -855,6 +855,16 @@ void obsidianTemplateConfig(const QString& root, QStringList* foldersOut, QStrin
                     }
                 }
             }
+            QFile templaterFile(obs.filePath(QStringLiteral("plugins/templater-obsidian/data.json")));
+            if (templaterFile.open(QIODevice::ReadOnly)) {
+                const QJsonDocument doc = QJsonDocument::fromJson(templaterFile.readAll());
+                if (doc.isObject()) {
+                    const QString tpFolder = normalizeRelFolder(
+                        doc.object().value(QStringLiteral("templates_folder")).toString());
+                    if (!tpFolder.isEmpty())
+                        folders << tpFolder;
+                }
+            }
         }
     }
     folders.removeDuplicates();

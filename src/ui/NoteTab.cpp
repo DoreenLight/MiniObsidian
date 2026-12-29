@@ -117,7 +117,7 @@ QString extractFrontmatterHeader(const QString& raw)
     if (lines.isEmpty() || lines.first().trimmed() != QLatin1String("---")) {
         return {};
     }
-    for (int i = 1; i < lines.size() && i < 64; ++i) {
+    for (int i = 1; i < lines.size() && i < 512; ++i) {
         const QString t = lines.at(i).trimmed();
         if (t == QLatin1String("---") || t == QLatin1String("...")) {
             return lines.mid(0, i + 1).join(QLatin1Char('\n')) + QStringLiteral("\n");
@@ -709,9 +709,10 @@ NoteTab::NoteTab(const NoteDocument& doc, const QString& previewMarkdown, QWidge
         emitOutline();
         emitStatus();
         if (m_mode != Mode::Edit) {
-            refreshPreview();
+            m_liveTimer->start();
+        } else {
+            m_liveTimer->stop();
         }
-        m_liveTimer->start();
         maybeShowCompletion();
     });
     connect(m_editor, &QPlainTextEdit::cursorPositionChanged, this, [this]() {
@@ -1074,7 +1075,7 @@ QVector<OutlineEntry> NoteTab::outline() const
 
     // Skip leading YAML frontmatter block
     if (!lines.isEmpty() && lines.first().trimmed() == QLatin1String("---")) {
-        for (int i = 1; i < lines.size() && i < 64; ++i) {
+        for (int i = 1; i < lines.size() && i < 512; ++i) {
             const QString t = lines.at(i).trimmed();
             if (t == QLatin1String("---") || t == QLatin1String("...")) {
                 index = i + 1;
@@ -1241,21 +1242,48 @@ void NoteTab::showEditorMenu(const QPoint& position)
 
 void NoteTab::updateContent(const NoteDocument& doc, const QString& previewMarkdown)
 {
-    if (!doc.content.isEmpty() && doc.content != m_editor->toPlainText()) {
+    const QString existingText = m_editor->toPlainText();
+    const bool textChanged = (doc.content != existingText);
+    if (textChanged) {
+        const QTextCursor prevCursor = m_editor->textCursor();
+        const int prevBlock = prevCursor.blockNumber();
+        const int prevCol = prevCursor.positionInBlock();
+        const int prevScroll = m_editor->verticalScrollBar()
+            ? m_editor->verticalScrollBar()->value()
+            : 0;
+
         m_loading = true;
         m_editor->setPlainText(doc.content);
         m_loading = false;
+
+        const QTextBlock targetBlock = m_editor->document()->findBlockByNumber(
+            qBound(0, prevBlock, qMax(0, m_editor->document()->blockCount() - 1)));
+        if (targetBlock.isValid()) {
+            QTextCursor restored(targetBlock);
+            const int maxCol = qMax(0, targetBlock.text().size());
+            restored.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, qMin(prevCol, maxCol));
+            m_editor->setTextCursor(restored);
+        }
+        if (m_editor->verticalScrollBar()) {
+            m_editor->verticalScrollBar()->setValue(prevScroll);
+        }
     }
+
     // Store what the editor actually holds: QPlainTextEdit normalises line
     // endings, so comparing with the raw file text would look "edited".
     m_loadedContent = m_editor->toPlainText();
     m_liveSnapshot = m_loadedContent;
     m_lastText = m_loadedContent;
+    const bool previewChanged = (previewMarkdown != m_previewSource);
     m_previewSource = previewMarkdown;
     updateBacklinkCount(doc.meta.backlinkCount);
-    refreshPreview();
-    emitOutline();
-    emitStatus();
+    if ((textChanged || previewChanged) && m_mode != Mode::Edit) {
+        refreshPreview();
+    }
+    if (textChanged) {
+        emitOutline();
+        emitStatus();
+    }
     hideExternalBanner();
 }
 
@@ -1271,6 +1299,9 @@ void NoteTab::hideExternalBanner()
 
 void NoteTab::setVaultRoot(const QString& vaultRoot)
 {
+    if (m_vaultRoot == vaultRoot) {
+        return;
+    }
     m_vaultRoot = vaultRoot;
     if (vaultRoot.trimmed().isEmpty()) {
         return;
@@ -1377,6 +1408,7 @@ bool NoteTab::handlePasteImage(const QImage& image)
         return false;
     }
 
+    invalidateVaultRenderCache(m_vaultRoot);
     m_editor->textCursor().insertText(QStringLiteral("![[%1]]").arg(fileName));
     return true;
 }
@@ -1471,8 +1503,7 @@ void NoteTab::refreshPreview()
     // render it, so [[links]] stay clickable while typing in split view.
     const bool usingPreviewSource = (!m_previewSource.isEmpty() && current == m_liveSnapshot);
     QString rawMarkdown = usingPreviewSource ? m_previewSource : current;
-    if (usingPreviewSource
-        && !rawMarkdown.trimmed().startsWith(QStringLiteral("---"))) {
+    if (usingPreviewSource) {
         const QString fmHeader = extractFrontmatterHeader(current);
         if (!fmHeader.isEmpty()) {
             rawMarkdown.prepend(fmHeader);
@@ -1486,6 +1517,8 @@ void NoteTab::refreshPreview()
     const int scrollVal = m_preview->verticalScrollBar() ? m_preview->verticalScrollBar()->value() : 0;
     m_preview->setHtml(renderMarkdownToHtml(rawMarkdown, m_title, m_colors,
                                             m_vaultRoot, m_relPath, maxImgW));
+    m_lastRenderedRaw = current;
+    m_lastRenderedPreview = usingPreviewSource ? m_previewSource : QString();
     updatePreviewMargins();
     styleDanglingLinks();
     if (m_preview->verticalScrollBar()) {
@@ -1633,7 +1666,15 @@ void NoteTab::setHeadings(const QString& targetTitle, const QStringList& heading
 
 void NoteTab::setLivePreviewMarkdown(const QString& previewMarkdown)
 {
+    const bool changed = (m_previewSource != previewMarkdown);
     m_previewSource = previewMarkdown;
+    if (m_mode == Mode::Edit) {
+        return;
+    }
+    const QString current = m_editor ? m_editor->toPlainText() : QString();
+    if (!changed && current == m_lastRenderedRaw && previewMarkdown == m_lastRenderedPreview) {
+        return;
+    }
     refreshPreview();
 }
 
@@ -2200,12 +2241,23 @@ void NoteTab::applyMode()
         closeCompletion();
     }
 
+    if (m_mode == Mode::Split || m_mode == Mode::Preview) {
+        const QString current = m_editor->toPlainText();
+        const bool needPreviewRefresh = (current != m_lastRenderedRaw)
+            || (current == m_liveSnapshot && m_previewSource != m_lastRenderedPreview);
+        if (needPreviewRefresh) {
+            refreshPreview();
+        }
+        if (current != m_liveSnapshot) {
+            m_liveSnapshot = current;
+            emit livePreviewRequested(m_relPath, m_liveSnapshot);
+        }
+    }
+
     if (m_mode == Mode::Split) {
-        refreshPreview();
         const int half = qMax(240, m_splitter->width() / 2);
         m_splitter->setSizes({half, half});
     } else if (m_mode == Mode::Preview) {
-        refreshPreview();
         m_splitter->setSizes({0, 10000});
     } else {
         m_splitter->setSizes({10000, 0});

@@ -64,7 +64,7 @@ ParsedFrontmatter parseYamlFrontmatter(const QStringList& lines)
         return res;
     }
     int endLine = -1;
-    for (int i = 1; i < lines.size() && i < 64; ++i) {
+    for (int i = 1; i < lines.size() && i < 512; ++i) {
         const QString t = lines.at(i).trimmed();
         if (t == QLatin1String("---") || t == QLatin1String("...")) {
             endLine = i;
@@ -234,12 +234,30 @@ bool parseDimensionMeta(const QString& rawMeta, int* widthOut, int* heightOut)
     return true;
 }
 
+QHash<QString, QString>& attachmentFolderCache()
+{
+    static QHash<QString, QString> cache;
+    return cache;
+}
+
+QHash<QString, VaultFileIndex>& vaultIndexCache()
+{
+    static QHash<QString, VaultFileIndex> indices;
+    return indices;
+}
+
+QHash<QString, QPair<qint64, QSize>>& imageSizeCache()
+{
+    static QHash<QString, QPair<qint64, QSize>> cache;
+    return cache;
+}
+
 QString readObsidianAttachmentFolder(const QString& vaultRoot)
 {
     if (vaultRoot.trimmed().isEmpty()) {
         return {};
     }
-    static QHash<QString, QString> cache;
+    auto& cache = attachmentFolderCache();
     const QString canonical = QFileInfo(vaultRoot).canonicalFilePath();
     const QString key = canonical.isEmpty() ? vaultRoot : canonical;
     if (cache.contains(key)) {
@@ -259,7 +277,7 @@ QString readObsidianAttachmentFolder(const QString& vaultRoot)
 
 const VaultFileIndex& vaultFileIndex(const QString& vaultRoot, bool forceRebuild)
 {
-    static QHash<QString, VaultFileIndex> indices;
+    auto& indices = vaultIndexCache();
     const QString canonical = QFileInfo(vaultRoot).canonicalFilePath();
     const QString key = canonical.isEmpty() ? vaultRoot : canonical;
     if (!forceRebuild && indices.contains(key)) {
@@ -675,7 +693,20 @@ QString buildImageHtml(const QString& rawSrc,
     }
 
     const int maxW = qMax(180, ctx.maxImageWidth);
-    const QSize natural = QImageReader(absPath).size();
+    QSize natural;
+    const QFileInfo imgInfo(absPath);
+    const qint64 imgMtime = imgInfo.lastModified().toMSecsSinceEpoch();
+    auto& imgSizes = imageSizeCache();
+    const auto cachedImg = imgSizes.constFind(absPath);
+    if (cachedImg != imgSizes.constEnd() && cachedImg->first == imgMtime) {
+        natural = cachedImg->second;
+    } else {
+        natural = QImageReader(absPath).size();
+        if (imgSizes.size() > 2048) {
+            imgSizes.clear();
+        }
+        imgSizes.insert(absPath, qMakePair(imgMtime, natural));
+    }
     int targetW = 0;
     if (explicitWidth > 0) {
         targetW = qMin(explicitWidth, maxW);
@@ -1777,6 +1808,33 @@ void loadObsidianThemeFonts(const QString& vaultRoot)
             }
         }
         pos = dataEnd + 1;
+    }
+}
+
+void invalidateVaultRenderCache(const QString& vaultRoot)
+{
+    if (vaultRoot.trimmed().isEmpty()) {
+        vaultIndexCache().clear();
+        attachmentFolderCache().clear();
+        imageSizeCache().clear();
+        return;
+    }
+    const QString canonical = QFileInfo(vaultRoot).canonicalFilePath();
+    const QString key = canonical.isEmpty() ? vaultRoot : canonical;
+    vaultIndexCache().remove(key);
+    attachmentFolderCache().remove(key);
+    if (key != vaultRoot) {
+        vaultIndexCache().remove(vaultRoot);
+        attachmentFolderCache().remove(vaultRoot);
+    }
+    auto& imgSizes = imageSizeCache();
+    const QString prefix = key + QLatin1Char('/');
+    for (auto it = imgSizes.begin(); it != imgSizes.end();) {
+        if (it.key().startsWith(prefix)) {
+            it = imgSizes.erase(it);
+        } else {
+            ++it;
+        }
     }
 }
 

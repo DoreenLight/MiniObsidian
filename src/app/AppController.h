@@ -5,6 +5,7 @@
 #include "contracts/INoteRepository.h"
 
 #include <QElapsedTimer>
+#include <QFileSystemWatcher>
 #include <QHash>
 #include <QObject>
 #include <QSet>
@@ -104,6 +105,7 @@ private slots:
                              int selLength,
                              const QString& newTitle);
     void onReloadExternalRequested(const QString& relPath);
+    void onWatcherTriggered();
     void onAiSendRequested(const QString& prompt, bool includeLinkedNotes);
     void onAiSendWithContextRequested(const QString& prompt,
                                       bool includeLinkedNotes,
@@ -144,6 +146,8 @@ private:
     void refreshActiveBacklinks(const QString& relPath);
     void scheduleAsyncGraphRecompute(int delayMs);
     void onAsyncGraphLayoutFinished(quint64 generation, const GraphData& graph);
+    void rebuildFileWatcher();
+    void suppressWatcherTemporarily(int ms = 450);
     int findHeadingLine(const QString& relPath,
                         const QString& anchor,
                         const QString& fallbackContent = {}) const;
@@ -173,6 +177,13 @@ private:
     int m_graphDebounceMs = 600;
     GraphFilterOptions m_graphOptions;
     bool m_graphDirty = false;
+
+    QFileSystemWatcher m_fileWatcher;
+    QTimer m_watcherDebounceTimer;
+    qint64 m_suppressWatcherUntilMs = 0;
+
+    QString m_lastLivePreviewPath;
+    QString m_lastLivePreviewRaw;
 
     QString m_activeRelPath;
     QHash<QString, qint64> m_loadedMtimeMs;

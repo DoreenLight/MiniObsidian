@@ -140,6 +140,23 @@ void MarkdownHighlighter::highlightBlock(const QString& text)
 {
     const QString trimmed = text.trimmed();
     const int prevState = previousBlockState();
+
+    // YAML frontmatter (state == 3): skip body markdown/wikilink rules inside frontmatter.
+    if (currentBlock().blockNumber() == 0 && trimmed == QLatin1String("---")) {
+        setFormat(0, text.length(), m_mutedSyntax);
+        setCurrentBlockState(3);
+        return;
+    }
+    if (prevState == 3) {
+        setFormat(0, text.length(), m_mutedSyntax);
+        if (trimmed == QLatin1String("---") || trimmed == QLatin1String("...")) {
+            setCurrentBlockState(0);
+        } else {
+            setCurrentBlockState(3);
+        }
+        return;
+    }
+
     const bool inBacktickFence = (prevState == 1);
     const bool inTildeFence = (prevState == 2);
     if (trimmed.startsWith(QStringLiteral("```"))) {
@@ -157,10 +174,50 @@ void MarkdownHighlighter::highlightBlock(const QString& text)
         setCurrentBlockState(prevState);
         return;
     }
+    setCurrentBlockState(0);
 
     const bool hideSyntax = m_livePreview
         && (currentBlock().blockNumber() != m_activeBlockNumber);
     const QTextCharFormat& delFmt = hideSyntax ? m_hiddenSyntax : m_mutedSyntax;
+
+    // Collect inline code spans first so **, *, [[...]], and #tags inside code are never mangled.
+    struct CodeSpan {
+        int start = 0;
+        int end = 0;
+        int tickLen = 1;
+    };
+    QVector<CodeSpan> codeSpans;
+    {
+        int i = 0;
+        const int n = text.size();
+        while (i < n) {
+            if (text.at(i) == QLatin1Char('`')) {
+                int ticks = 0;
+                while (i + ticks < n && text.at(i + ticks) == QLatin1Char('`')) {
+                    ++ticks;
+                }
+                const QString fence(ticks, QLatin1Char('`'));
+                const int close = text.indexOf(fence, i + ticks);
+                if (close > i + ticks) {
+                    codeSpans.push_back(CodeSpan{i, close + ticks, ticks});
+                    i = close + ticks;
+                    continue;
+                }
+                i += ticks;
+            } else {
+                ++i;
+            }
+        }
+    }
+    auto overlapsCode = [&codeSpans](int start, int length) {
+        const int end = start + length;
+        for (const CodeSpan& cs : codeSpans) {
+            if (start < cs.end && end > cs.start) {
+                return true;
+            }
+        }
+        return false;
+    };
 
     static const QRegularExpression heading(QStringLiteral("^(#{1,6}\\s+)"));
     const QRegularExpressionMatch hMatch = heading.match(text);
@@ -192,6 +249,9 @@ void MarkdownHighlighter::highlightBlock(const QString& text)
     auto iterator = boldRe.globalMatch(text);
     while (iterator.hasNext()) {
         const QRegularExpressionMatch match = iterator.next();
+        if (overlapsCode(match.capturedStart(), match.capturedLength())) {
+            continue;
+        }
         setFormat(match.capturedStart(1), match.capturedLength(1), delFmt);
         setFormat(match.capturedStart(2), match.capturedLength(2), m_bold);
         setFormat(match.capturedStart(3), match.capturedLength(3), delFmt);
@@ -201,6 +261,9 @@ void MarkdownHighlighter::highlightBlock(const QString& text)
     iterator = italicRe.globalMatch(text);
     while (iterator.hasNext()) {
         const QRegularExpressionMatch match = iterator.next();
+        if (overlapsCode(match.capturedStart(), match.capturedLength())) {
+            continue;
+        }
         setFormat(match.capturedStart(1), match.capturedLength(1), delFmt);
         setFormat(match.capturedStart(2), match.capturedLength(2), m_italic);
         setFormat(match.capturedStart(3), match.capturedLength(3), delFmt);
@@ -210,6 +273,9 @@ void MarkdownHighlighter::highlightBlock(const QString& text)
     iterator = strikeRe.globalMatch(text);
     while (iterator.hasNext()) {
         const QRegularExpressionMatch match = iterator.next();
+        if (overlapsCode(match.capturedStart(), match.capturedLength())) {
+            continue;
+        }
         setFormat(match.capturedStart(1), match.capturedLength(1), delFmt);
         setFormat(match.capturedStart(2), match.capturedLength(2), m_strike);
         setFormat(match.capturedStart(3), match.capturedLength(3), delFmt);
@@ -219,6 +285,9 @@ void MarkdownHighlighter::highlightBlock(const QString& text)
     iterator = highlightRe.globalMatch(text);
     while (iterator.hasNext()) {
         const QRegularExpressionMatch match = iterator.next();
+        if (overlapsCode(match.capturedStart(), match.capturedLength())) {
+            continue;
+        }
         setFormat(match.capturedStart(1), match.capturedLength(1), delFmt);
         setFormat(match.capturedStart(2), match.capturedLength(2), m_highlight);
         setFormat(match.capturedStart(3), match.capturedLength(3), delFmt);
@@ -228,6 +297,9 @@ void MarkdownHighlighter::highlightBlock(const QString& text)
     iterator = wikilink.globalMatch(text);
     while (iterator.hasNext()) {
         const QRegularExpressionMatch match = iterator.next();
+        if (overlapsCode(match.capturedStart(), match.capturedLength())) {
+            continue;
+        }
         const bool isEmbed = match.captured(1).startsWith(QLatin1Char('!'));
         QString inner = match.captured(2);
         if (const int pipe = inner.indexOf(QLatin1Char('|')); pipe >= 0) {
@@ -256,6 +328,9 @@ void MarkdownHighlighter::highlightBlock(const QString& text)
     iterator = mdLinkRe.globalMatch(text);
     while (iterator.hasNext()) {
         const QRegularExpressionMatch match = iterator.next();
+        if (overlapsCode(match.capturedStart(), match.capturedLength())) {
+            continue;
+        }
         setFormat(match.capturedStart(1), match.capturedLength(1), delFmt);
         setFormat(match.capturedStart(2), match.capturedLength(2), m_link);
         setFormat(match.capturedStart(3), match.capturedLength(3), delFmt);
@@ -267,16 +342,16 @@ void MarkdownHighlighter::highlightBlock(const QString& text)
     iterator = tag.globalMatch(text);
     while (iterator.hasNext()) {
         const QRegularExpressionMatch match = iterator.next();
+        if (overlapsCode(match.capturedStart(1) - 1, match.capturedLength(1) + 1)) {
+            continue;
+        }
         setFormat(match.capturedStart(1) - 1, match.capturedLength(1) + 1, m_tag);
     }
 
-    static const QRegularExpression inlineCode(QStringLiteral("(`)([^`\\n]*)(`)"));
-    iterator = inlineCode.globalMatch(text);
-    while (iterator.hasNext()) {
-        const QRegularExpressionMatch match = iterator.next();
-        setFormat(match.capturedStart(1), match.capturedLength(1), delFmt);
-        setFormat(match.capturedStart(2), match.capturedLength(2), m_code);
-        setFormat(match.capturedStart(3), match.capturedLength(3), delFmt);
+    for (const CodeSpan& cs : codeSpans) {
+        setFormat(cs.start, cs.tickLen, delFmt);
+        setFormat(cs.start + cs.tickLen, cs.end - cs.start - 2 * cs.tickLen, m_code);
+        setFormat(cs.end - cs.tickLen, cs.tickLen, delFmt);
     }
 }
 

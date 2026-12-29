@@ -820,6 +820,59 @@ private slots:
         QVERIFY(preview.contains(QStringLiteral("[已存在笔记](wikilink://已存在笔记)")));
         QVERIFY(!preview.contains(QStringLiteral("wikilink://assets/Pasted")));
     }
+
+    void testTemplaterJsAndMove()
+    {
+        DefaultKnowledgeEngine engine;
+
+        // 1. Ebbinghaus review script matching local 04. 日记模版.md
+        const QString dailyTpl = QStringLiteral(
+            "---\n"
+            "journal-date: <% tp.file.title %>\n"
+            "---\n"
+            "## 复习区\n"
+            "<%*\n"
+            "const days = [1, 2, 4, 7, 15, 30];\n"
+            "const baseDate = tp.file.title;\n"
+            "let reviewList = [];\n"
+            "if (/\\d{4}-\\d{2}-\\d{2}/.test(baseDate)) {\n"
+            "  days.forEach(day => {\n"
+            "    const reviewDate = tp.date.now(\"YYYY-MM-DD\", -day, baseDate);\n"
+            "    const linkedNote = `[[${reviewDate}]]`;\n"
+            "    reviewList.push(`- [ ] 复习 ${linkedNote} 的内容`);\n"
+            "  });\n"
+            "  tR += reviewList.join(\"\\n\");\n"
+            "}\n"
+            "%>\n");
+        const auto dailyRes = engine.renderTemplateEx(
+            dailyTpl, QStringLiteral("2026-12-29"), QDateTime(QDate(2026, 12, 29), QTime(9, 0)));
+        QVERIFY(dailyRes.targetRelPath.isEmpty());
+        QVERIFY(!dailyRes.content.contains(QStringLiteral("<%")));
+        QVERIFY(dailyRes.content.contains(QStringLiteral("journal-date: 2026-12-29")));
+        QVERIFY(dailyRes.content.contains(QStringLiteral("- [ ] 复习 [[2026-12-28]] 的内容")));
+        QVERIFY(dailyRes.content.contains(QStringLiteral("- [ ] 复习 [[2026-12-27]] 的内容")));
+        QVERIFY(dailyRes.content.contains(QStringLiteral("- [ ] 复习 [[2026-12-25]] 的内容")));
+        QVERIFY(dailyRes.content.contains(QStringLiteral("- [ ] 复习 [[2026-12-22]] 的内容")));
+        QVERIFY(dailyRes.content.contains(QStringLiteral("- [ ] 复习 [[2026-12-14]] 的内容")));
+        QVERIFY(dailyRes.content.contains(QStringLiteral("- [ ] 复习 [[2026-11-29]] 的内容")));
+
+        // 2. tp.file.move auto-archiving template matching local 01. 采集笔记模版.md
+        const QString captureTpl = QStringLiteral(
+            "---\n"
+            "时间: <% tp.date.now(\"YYYY-MM-DD\")%>\n"
+            "---\n"
+            "<% await tp.file.move (\"/01. 🟣 采集 Grasp/所有采集/\"+tp.file.title) %>\n"
+            "# {{title}}\n");
+        const auto captureRes = engine.renderTemplateEx(
+            captureTpl, QStringLiteral("测试采集"), QDateTime(QDate(2026, 12, 29), QTime(18, 0)));
+        QCOMPARE(captureRes.targetRelPath,
+                 QStringLiteral("01. 🟣 采集 Grasp/所有采集/测试采集"));
+        QVERIFY(!captureRes.content.contains(QStringLiteral("<%")));
+        QVERIFY(!captureRes.content.contains(QStringLiteral("tp.file.move")));
+        QVERIFY(captureRes.content.contains(QStringLiteral("时间: 2026-12-29")));
+        QVERIFY(captureRes.content.contains(QStringLiteral("# 测试采集")));
+        QVERIFY(!captureRes.content.contains(QStringLiteral("---\n\n# 测试采集")));
+    }
 };
 
 QTEST_GUILESS_MAIN(TestCore)

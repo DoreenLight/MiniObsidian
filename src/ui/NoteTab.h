@@ -191,6 +191,8 @@ private:
     QString m_loadedContent;
     QString m_liveSnapshot;
     QString m_lastText;
+    QString m_lastRenderedRaw;
+    QString m_lastRenderedPreview;
     int m_backlinkCount = 0;
     bool m_loading = false;
     Mode m_mode = Mode::Edit;

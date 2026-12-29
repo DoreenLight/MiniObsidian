@@ -4,8 +4,10 @@
 #include "app/LocalCliAiBackend.h"
 #include "data/SqliteNoteRepository.h"
 #include "ui/MainWindow.h"
+#include "ui/MarkdownRenderer.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QEvent>
 #include <QFile>
@@ -153,6 +155,19 @@ AppController::AppController(std::unique_ptr<INoteRepository> repo,
     connect(&m_graphDebounceTimer, &QTimer::timeout,
             this, &AppController::dispatchAsyncGraphRecompute);
 
+    m_watcherDebounceTimer.setSingleShot(true);
+    m_watcherDebounceTimer.setInterval(200);
+    connect(&m_watcherDebounceTimer, &QTimer::timeout,
+            this, &AppController::onWatcherTriggered);
+    connect(&m_fileWatcher, &QFileSystemWatcher::directoryChanged,
+            this, [this](const QString&) {
+                const qint64 now = QDateTime::currentMSecsSinceEpoch();
+                const int delay = (now < m_suppressWatcherUntilMs)
+                    ? static_cast<int>(m_suppressWatcherUntilMs - now) + 60
+                    : 200;
+                m_watcherDebounceTimer.start(qMax(50, delay));
+            });
+
     m_testTimeoutTimer.setSingleShot(true);
     connect(&m_testTimeoutTimer, &QTimer::timeout, this, [this]() {
         const qint64 elapsed = m_testElapsedTimer.isValid() ? m_testElapsedTimer.elapsed() : 0;
@@ -178,6 +193,11 @@ AppController::~AppController()
     m_saveDebounceTimer.stop();
     m_searchDebounceTimer.stop();
     m_graphDebounceTimer.stop();
+    m_watcherDebounceTimer.stop();
+    const QStringList watchedDirs = m_fileWatcher.directories();
+    if (!watchedDirs.isEmpty()) {
+        m_fileWatcher.removePaths(watchedDirs);
+    }
     if (m_graphGeneration) {
         m_graphGeneration->fetch_add(1, std::memory_order_acq_rel);
     }
@@ -529,19 +549,24 @@ void AppController::onOpenVaultRequested(const QString& vaultRootPath)
     m_dirtyNotes.clear();
     m_pendingSaves.clear();
     m_undoSnapshots.clear();
+    m_lastLivePreviewPath.clear();
+    m_lastLivePreviewRaw.clear();
     m_graphOptions = GraphFilterOptions{};
     m_graphDirty = false;
     m_graphDebounceTimer.stop();
+    m_watcherDebounceTimer.stop();
     if (m_graphGeneration) {
         m_graphGeneration->fetch_add(1, std::memory_order_acq_rel);
     }
 
+    invalidateVaultRenderCache(vaultRootPath);
     if (m_window) {
         m_window->setVaultPath(vaultRootPath);
     }
 
     syncVaultFromDisk(false);
     refreshVaultViews(true, true);
+    rebuildFileWatcher();
     saveWorkspaceState();
 }
 
@@ -692,6 +717,7 @@ QStringList AppController::syncVaultFromDisk(bool checkExternalBanner)
     }
 
     if (anyIndexChanged) {
+        invalidateVaultRenderCache(m_repo->vaultRootPath());
         refreshVaultViews(true, false);
     }
 
@@ -775,7 +801,10 @@ void AppController::flushPendingSaves()
     }
     if (activeSaved && !m_activeRelPath.isEmpty()) {
         refreshActiveBacklinks(m_activeRelPath);
-        onLivePreviewRequested(m_activeRelPath, savedActiveContent);
+        if (savedActiveContent != m_lastLivePreviewRaw
+            || m_activeRelPath != m_lastLivePreviewPath) {
+            onLivePreviewRequested(m_activeRelPath, savedActiveContent);
+        }
     }
 }
 
@@ -785,6 +814,7 @@ bool AppController::saveNoteImmediate(const QString& relPath, const QString& con
         return false;
     }
 
+    suppressWatcherTemporarily();
     const ParsedNote parsed = m_engine->parseNote(relPath, content);
     QString err;
     if (!m_repo->saveNote(relPath, content, parsed, &err)) {
@@ -807,7 +837,7 @@ void AppController::onCreateNoteRequested(const QString& relPath, const QString&
         return;
     }
 
-    const QString normPath = sanitizeRelativeNotePath(relPath);
+    QString normPath = sanitizeRelativeNotePath(relPath);
     if (normPath.isEmpty()) {
         emit errorOccurred(QStringLiteral("无效的笔记路径: ") + relPath);
         return;
@@ -819,10 +849,23 @@ void AppController::onCreateNoteRequested(const QString& relPath, const QString&
     if (!templateRelPath.isEmpty()) {
         const std::optional<QString> tpl = m_repo->readTemplate(templateRelPath);
         if (tpl.has_value()) {
-            initialContent = m_engine->renderTemplate(*tpl, title);
+            const TemplateRenderResult rendered = m_engine->renderTemplateEx(*tpl, title);
+            initialContent = rendered.content;
+            if (!rendered.targetRelPath.trimmed().isEmpty()) {
+                QString moved = rendered.targetRelPath.trimmed();
+                moved.replace(QLatin1Char('\\'), QLatin1Char('/'));
+                while (moved.startsWith(QLatin1Char('/'))) {
+                    moved.remove(0, 1);
+                }
+                const QString movedNorm = sanitizeRelativeNotePath(moved);
+                if (!movedNorm.isEmpty()) {
+                    normPath = movedNorm;
+                }
+            }
         }
     }
 
+    suppressWatcherTemporarily();
     const ParsedNote parsed = m_engine->parseNote(normPath, initialContent);
     QString err;
     if (!m_repo->createNote(normPath, initialContent, parsed, &err)) {
@@ -830,7 +873,9 @@ void AppController::onCreateNoteRequested(const QString& relPath, const QString&
         return;
     }
 
+    invalidateVaultRenderCache(m_repo->vaultRootPath());
     refreshVaultViews(true, false);
+    rebuildFileWatcher();
     openAndRenderNote(normPath);
 }
 
@@ -858,6 +903,7 @@ void AppController::onRenameNoteRequested(const QString& oldRelPath, const QStri
         return;
     }
 
+    suppressWatcherTemporarily();
     const ParsedNote parsed = m_engine->parseNote(newRelPath, doc->content);
     if (!m_repo->renameNote(oldRelPath, newRelPath, parsed, &err)) {
         emit errorOccurred(err.isEmpty() ? QStringLiteral("重命名笔记失败: ") + newRelPath : err);
@@ -883,8 +929,10 @@ void AppController::onRenameNoteRequested(const QString& oldRelPath, const QStri
         }
     }
 
+    invalidateVaultRenderCache(m_repo->vaultRootPath());
     const QString prevActive = m_activeRelPath;
     refreshVaultViews(true, false);
+    rebuildFileWatcher();
     if (prevActive == oldRelPath) {
         openAndRenderNote(newRelPath);
     } else if (!prevActive.isEmpty()) {
@@ -902,6 +950,7 @@ void AppController::onDeleteNoteRequested(const QString& relPath)
     m_dirtyNotes.remove(relPath);
     m_loadedMtimeMs.remove(relPath);
 
+    suppressWatcherTemporarily();
     QString err;
     if (!m_repo->deleteNote(relPath, &err)) {
         emit errorOccurred(err.isEmpty() ? QStringLiteral("删除笔记失败: ") + relPath : err);
@@ -911,7 +960,9 @@ void AppController::onDeleteNoteRequested(const QString& relPath)
     if (m_activeRelPath == relPath) {
         m_activeRelPath.clear();
     }
+    invalidateVaultRenderCache(m_repo->vaultRootPath());
     refreshVaultViews(true, false);
+    rebuildFileWatcher();
 }
 
 void AppController::onWikilinkClicked(const QString& targetTitle)
@@ -1041,6 +1092,9 @@ void AppController::onLivePreviewRequested(const QString& relPath, const QString
         [this, relPath](const QString& target) {
             return m_repo->resolveLinkTarget(target, relPath);
         });
+
+    m_lastLivePreviewPath = relPath;
+    m_lastLivePreviewRaw = rawContent;
 
     if (m_window) {
         m_window->setLivePreviewMarkdown(relPath, previewMd);
@@ -1196,6 +1250,7 @@ void AppController::onRefactorRequested(const QString& relPath,
         return;
     }
 
+    suppressWatcherTemporarily();
     const ParsedNote newParsed = m_engine->parseNote(newRelPath, res.newNoteContent);
     if (!m_repo->createNote(newRelPath, res.newNoteContent, newParsed, &err)) {
         emit errorOccurred(err.isEmpty() ? QStringLiteral("创建抽离笔记失败: ") + newRelPath : err);
@@ -1206,7 +1261,9 @@ void AppController::onRefactorRequested(const QString& relPath,
         return;
     }
 
+    invalidateVaultRenderCache(m_repo->vaultRootPath());
     refreshVaultViews(true, false);
+    rebuildFileWatcher();
     openAndRenderNote(relPath);
 }
 
@@ -1623,6 +1680,7 @@ void AppController::onAiActionApplyRequested(const AiFileAction& action)
         targetContent.append(action.content);
     }
 
+    suppressWatcherTemporarily();
     QString err;
     const ParsedNote parsed = m_engine->parseNote(normPath, targetContent);
     const bool ok = existing.has_value()
@@ -1645,7 +1703,9 @@ void AppController::onAiActionApplyRequested(const AiFileAction& action)
     m_dirtyNotes.remove(normPath);
     m_pendingSaves.remove(normPath);
 
+    invalidateVaultRenderCache(m_repo->vaultRootPath());
     refreshVaultViews(true, false);
+    rebuildFileWatcher();
     if (normPath == m_activeRelPath) {
         openAndRenderNote(normPath);
     }
@@ -1657,6 +1717,7 @@ bool AppController::undoLastAiAction()
         return false;
     }
 
+    suppressWatcherTemporarily();
     const UndoSnapshot snapshot = m_undoSnapshots.takeLast();
     QString err;
     bool ok = false;
@@ -1691,7 +1752,9 @@ bool AppController::undoLastAiAction()
         m_window->setAiUndoDepth(m_undoSnapshots.size());
     }
 
+    invalidateVaultRenderCache(m_repo->vaultRootPath());
     refreshVaultViews(true, false);
+    rebuildFileWatcher();
     if (!m_activeRelPath.isEmpty() && m_activeRelPath == snapshot.relPath) {
         openAndRenderNote(m_activeRelPath);
     }
@@ -1705,6 +1768,7 @@ void AppController::onRenameTagRequested(const QString& oldTag, const QString& n
     }
 
     flushPendingSaves();
+    suppressWatcherTemporarily();
 
     QString err;
     const int updated = m_repo->renameTagAcrossVault(oldTag, newTag, &err);
@@ -1757,12 +1821,96 @@ void AppController::openAndRenderNote(const QString& relPath)
             return m_repo->resolveLinkTarget(target, relPath);
         });
 
+    m_lastLivePreviewPath = relPath;
+    m_lastLivePreviewRaw = displayDoc.content;
+
     if (m_window) {
         m_window->openNoteTab(displayDoc, previewMd);
         m_window->hideExternalChangedBanner(relPath);
     }
     refreshActiveBacklinks(relPath);
     emit noteOpened(relPath);
+}
+
+void AppController::suppressWatcherTemporarily(int ms)
+{
+    const qint64 until = QDateTime::currentMSecsSinceEpoch() + qMax(0, ms);
+    if (until > m_suppressWatcherUntilMs) {
+        m_suppressWatcherUntilMs = until;
+    }
+}
+
+void AppController::rebuildFileWatcher()
+{
+    if (!m_repo || !m_repo->isOpen()) {
+        const QStringList existing = m_fileWatcher.directories();
+        if (!existing.isEmpty()) {
+            m_fileWatcher.removePaths(existing);
+        }
+        return;
+    }
+
+    const QString rootPath = m_repo->vaultRootPath();
+    if (rootPath.trimmed().isEmpty() || !QDir(rootPath).exists()) {
+        return;
+    }
+
+    constexpr int kMaxWatchedDirs = 500;
+    QStringList dirsToWatch{rootPath};
+    QStringList queue{rootPath};
+    while (!queue.isEmpty() && dirsToWatch.size() < kMaxWatchedDirs) {
+        const QString cur = queue.takeFirst();
+        const QFileInfoList entries = QDir(cur).entryInfoList(
+            QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+        for (const QFileInfo& info : entries) {
+            const QString name = info.fileName();
+            if (name.startsWith(QLatin1Char('.'))
+                || name.compare(QStringLiteral("node_modules"), Qt::CaseInsensitive) == 0
+                || name.compare(QStringLiteral("assets"), Qt::CaseInsensitive) == 0) {
+                continue;
+            }
+            const QString absDir = info.absoluteFilePath();
+            dirsToWatch.push_back(absDir);
+            queue.push_back(absDir);
+            if (dirsToWatch.size() >= kMaxWatchedDirs) {
+                break;
+            }
+        }
+    }
+
+    const QSet<QString> desired(dirsToWatch.cbegin(), dirsToWatch.cend());
+    const QStringList currentList = m_fileWatcher.directories();
+    const QSet<QString> current(currentList.cbegin(), currentList.cend());
+
+    QStringList toRemove;
+    for (const QString& dir : currentList) {
+        if (!desired.contains(dir)) {
+            toRemove.push_back(dir);
+        }
+    }
+    if (!toRemove.isEmpty()) {
+        m_fileWatcher.removePaths(toRemove);
+    }
+
+    QStringList toAdd;
+    for (const QString& dir : dirsToWatch) {
+        if (!current.contains(dir)) {
+            toAdd.push_back(dir);
+        }
+    }
+    if (!toAdd.isEmpty()) {
+        m_fileWatcher.addPaths(toAdd);
+    }
+}
+
+void AppController::onWatcherTriggered()
+{
+    if (!m_repo || !m_repo->isOpen()) {
+        return;
+    }
+    invalidateVaultRenderCache(m_repo->vaultRootPath());
+    syncVaultFromDisk(true);
+    rebuildFileWatcher();
 }
 
 void AppController::refreshVaultViews(bool structureChanged, bool immediateGraph)

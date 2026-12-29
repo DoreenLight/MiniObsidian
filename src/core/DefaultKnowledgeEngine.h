@@ -27,6 +27,11 @@ public:
         const QString& title,
         const QDateTime& now = QDateTime::currentDateTime()) const override;
 
+    TemplateRenderResult renderTemplateEx(
+        const QString& templateContent,
+        const QString& title,
+        const QDateTime& now = QDateTime::currentDateTime()) const override;
+
     GraphData computeGraphLayout(
         const QVector<NoteMeta>& notes,
         const QVector<NoteLink>& links,

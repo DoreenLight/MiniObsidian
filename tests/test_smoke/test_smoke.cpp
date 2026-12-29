@@ -1766,6 +1766,104 @@ private slots:
         QCoreApplication::processEvents();
         QCOMPARE(window.openNoteRelPaths(), QStringList({QStringLiteral("宿主.md")}));
     }
+
+    void testPhase1StabilityAndTemplater()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString vault = dir.path();
+        QVERIFY(QDir().mkpath(vault + QStringLiteral("/.obsidian/plugins/templater-obsidian")));
+        QVERIFY(QDir().mkpath(vault + QStringLiteral("/资料库/模版")));
+        QVERIFY(QDir().mkpath(vault + QStringLiteral("/归档/采集")));
+
+        {
+            QFile f(vault + QStringLiteral("/.obsidian/plugins/templater-obsidian/data.json"));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("{\"templates_folder\":\"资料库/模版\"}");
+        }
+        {
+            QFile f(vault + QStringLiteral("/资料库/模版/采集.md"));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("---\n时间: <% tp.date.now(\"YYYY-MM-DD\") %>\n---\n"
+                    "<% await tp.file.move(\"/归档/采集/\" + tp.file.title) %>\n"
+                    "# {{title}}\n");
+        }
+        {
+            QFile f(vault + QStringLiteral("/甲.md"));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("# 甲\n");
+        }
+        {
+            QFile f(vault + QStringLiteral("/任务对齐.md"));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("---\ntags: [test]\n---\n---\n- [ ] 第4行任务\n");
+        }
+
+        auto repoPtr = std::make_unique<miniobsidian::SqliteNoteRepository>();
+        auto* rawRepo = repoPtr.get();
+        auto enginePtr = std::make_unique<miniobsidian::DefaultKnowledgeEngine>();
+        auto* rawEngine = enginePtr.get();
+        miniobsidian::MainWindow window;
+        miniobsidian::AppController controller(std::move(repoPtr), std::move(enginePtr), &window);
+        QSignalSpy syncedSpy(&controller, &miniobsidian::AppController::vaultSynced);
+
+        emit window.openVaultRequested(vault);
+        QCoreApplication::processEvents();
+
+        // 1. Templater tp.file.move redirects created note to archive folder
+        emit window.createNoteRequested(QStringLiteral("新采集.md"),
+                                        QStringLiteral("资料库/模版/采集.md"));
+        QCoreApplication::processEvents();
+        const auto archived = rawRepo->readNote(QStringLiteral("归档/采集/新采集.md"));
+        QVERIFY(archived.has_value());
+        QVERIFY(!archived->content.contains(QStringLiteral("<%")));
+        QVERIFY(archived->content.contains(QStringLiteral("# 新采集")));
+
+        // 2. Re-activating existing tab records history so Ctrl+[ navigates back
+        emit window.noteSelected(QStringLiteral("甲.md"));
+        QCoreApplication::processEvents();
+        emit window.noteSelected(QStringLiteral("归档/采集/新采集.md"));
+        QCoreApplication::processEvents();
+        QCOMPARE(controller.activeRelPath(), QStringLiteral("归档/采集/新采集.md"));
+
+        QShortcut* backShortcut = nullptr;
+        for (QShortcut* sc : window.findChildren<QShortcut*>()) {
+            if (sc->key() == QKeySequence(Qt::CTRL | Qt::Key_BracketLeft)) {
+                backShortcut = sc;
+                break;
+            }
+        }
+        QVERIFY(backShortcut != nullptr);
+        emit backShortcut->activated();
+        QCoreApplication::processEvents();
+        QCOMPARE(controller.activeRelPath(), QStringLiteral("甲.md"));
+
+        // 3. Task line number stays exact even when body begins with a horizontal rule "---"
+        const auto taskDoc = rawRepo->readNote(QStringLiteral("任务对齐.md"));
+        QVERIFY(taskDoc.has_value());
+        const QString previewMd = rawEngine->toPreviewMarkdown(
+            taskDoc->content,
+            [rawRepo](const QString& t) {
+                return rawRepo->resolveLinkTarget(t, QStringLiteral("任务对齐.md"));
+            });
+        // Line 0: ---, Line 1: tags: [test], Line 2: ---, Line 3: ---, Line 4: - [ ] 第4行任务
+        const QString fullWithFm =
+            QStringLiteral("---\ntags: [test]\n---\n") + previewMd;
+        const QString html = miniobsidian::renderMarkdownToHtml(
+            fullWithFm, QStringLiteral("任务对齐"),
+            miniobsidian::ThemeColors::lightTheme(), vault, QStringLiteral("任务对齐.md"));
+        QVERIFY(html.contains(QStringLiteral("href=\"task://line/4\"")));
+
+        // 4. QFileSystemWatcher detects external disk changes without WindowActivate
+        syncedSpy.clear();
+        {
+            QFile ext(vault + QStringLiteral("/外部新增.md"));
+            QVERIFY(ext.open(QIODevice::WriteOnly));
+            ext.write("# 外部写入\n");
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(syncedSpy.count() >= 1, 5000);
+        QVERIFY(rawRepo->readNote(QStringLiteral("外部新增.md")).has_value());
+    }
 };
 
 QTEST_MAIN(TestSmoke)

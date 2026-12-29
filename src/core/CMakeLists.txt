@@ -10,4 +10,5 @@ target_include_directories(miniobsidian_core PUBLIC
 target_link_libraries(miniobsidian_core PUBLIC
     miniobsidian_contracts
     Qt6::Core
+    Qt6::Qml
 )

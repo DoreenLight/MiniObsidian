@@ -3,11 +3,13 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QJsonArray>
-#include <QMap>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QJsonValue>
+#include <QJSEngine>
+#include <QJSValue>
+#include <QMap>
 #include <QRegularExpression>
 #include <QSet>
 #include <QStringList>
@@ -1100,12 +1102,192 @@ QString DefaultKnowledgeEngine::renderTemplate(const QString& templateContent,
                                                const QString& title,
                                                const QDateTime& now) const
 {
+    return renderTemplateEx(templateContent, title, now).content;
+}
+
+TemplateRenderResult DefaultKnowledgeEngine::renderTemplateEx(const QString& templateContent,
+                                                              const QString& title,
+                                                              const QDateTime& now) const
+{
+    TemplateRenderResult result;
     QString out = templateContent;
     out.replace(QStringLiteral("{{title}}"), title);
     out.replace(QStringLiteral("{{date}}"), now.toString(QStringLiteral("yyyy-MM-dd")));
     out.replace(QStringLiteral("{{time}}"), now.toString(QStringLiteral("HH:mm")));
     out.replace(QStringLiteral("{{datetime}}"), now.toString(QStringLiteral("yyyy-MM-dd HH:mm")));
-    return out;
+
+    if (!out.contains(QStringLiteral("<%"))) {
+        result.content = out;
+        return result;
+    }
+
+    QJSEngine js;
+    QJSValue global = js.globalObject();
+    global.setProperty(QStringLiteral("__title"), title);
+    global.setProperty(QStringLiteral("__movedPath"), QString());
+    QJSValue nowParts = js.newObject();
+    nowParts.setProperty(QStringLiteral("y"), now.date().year());
+    nowParts.setProperty(QStringLiteral("M"), now.date().month());
+    nowParts.setProperty(QStringLiteral("d"), now.date().day());
+    nowParts.setProperty(QStringLiteral("H"), now.time().hour());
+    nowParts.setProperty(QStringLiteral("m"), now.time().minute());
+    nowParts.setProperty(QStringLiteral("s"), now.time().second());
+    global.setProperty(QStringLiteral("__nowParts"), nowParts);
+
+    static const QString kTemplaterBootstrap = QStringLiteral(R"JS(
+var tp = {
+    file: {
+        title: __title,
+        move: function(targetPath) {
+            __movedPath = (targetPath === undefined || targetPath === null) ? "" : String(targetPath);
+            return "";
+        }
+    },
+    date: {
+        now: function(format, offset, reference, referenceFormat) {
+            var fmt = (format && String(format).length > 0) ? String(format) : "YYYY-MM-DD";
+            var dt = new Date(__nowParts.y, __nowParts.M - 1, __nowParts.d,
+                              __nowParts.H, __nowParts.m, __nowParts.s);
+            if (reference !== undefined && reference !== null && String(reference).length > 0) {
+                var m = /(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?/
+                    .exec(String(reference));
+                if (m) {
+                    dt = new Date(
+                        parseInt(m[1], 10),
+                        parseInt(m[2], 10) - 1,
+                        parseInt(m[3], 10),
+                        m[4] ? parseInt(m[4], 10) : __nowParts.H,
+                        m[5] ? parseInt(m[5], 10) : __nowParts.m,
+                        m[6] ? parseInt(m[6], 10) : __nowParts.s
+                    );
+                }
+            }
+            if (offset !== undefined && offset !== null && offset !== "") {
+                var n = Number(offset);
+                if (!isNaN(n) && isFinite(n)) {
+                    dt.setDate(dt.getDate() + Math.trunc(n));
+                }
+            }
+            function pad2(v) { return v < 10 ? ("0" + v) : String(v); }
+            var map = {
+                YYYY: String(dt.getFullYear()),
+                YY: String(dt.getFullYear()).slice(-2),
+                MM: pad2(dt.getMonth() + 1),
+                M: String(dt.getMonth() + 1),
+                DD: pad2(dt.getDate()),
+                D: String(dt.getDate()),
+                HH: pad2(dt.getHours()),
+                H: String(dt.getHours()),
+                mm: pad2(dt.getMinutes()),
+                m: String(dt.getMinutes()),
+                ss: pad2(dt.getSeconds()),
+                s: String(dt.getSeconds())
+            };
+            return fmt.replace(/YYYY|YY|MM|M|DD|D|HH|H|mm|m|ss|s/g, function(tok) {
+                return map[tok];
+            });
+        }
+    }
+};
+)JS");
+    js.evaluate(kTemplaterBootstrap);
+
+    static const QRegularExpression awaitRe(QStringLiteral(R"(\bawait\s+)"));
+    QString rendered;
+    rendered.reserve(out.size());
+    int pos = 0;
+    while (pos < out.size()) {
+        const int open = out.indexOf(QStringLiteral("<%"), pos);
+        if (open < 0) {
+            rendered.append(QStringView(out).mid(pos));
+            break;
+        }
+        const int close = out.indexOf(QStringLiteral("%>"), open + 2);
+        if (close < 0) {
+            rendered.append(QStringView(out).mid(pos));
+            break;
+        }
+
+        rendered.append(QStringView(out).mid(pos, open - pos));
+
+        QString body = out.mid(open + 2, close - (open + 2));
+        bool isExec = false;
+        if (body.startsWith(QLatin1Char('*'))) {
+            isExec = true;
+            body.remove(0, 1);
+        }
+        if (body.startsWith(QLatin1Char('-')) || body.startsWith(QLatin1Char('_'))) {
+            body.remove(0, 1);
+        }
+        if (body.endsWith(QLatin1Char('-')) || body.endsWith(QLatin1Char('_'))) {
+            const QString withoutLast = body.left(body.size() - 1);
+            if (!withoutLast.endsWith(QLatin1Char('-'))) {
+                body = withoutLast;
+            }
+        }
+        body = body.trimmed();
+        body.replace(awaitRe, QString());
+
+        QString replacement;
+        bool evalSucceeded = false;
+        if (!body.isEmpty()) {
+            const QString script = isExec
+                ? QStringLiteral("(function() { var tR = \"\";\n%1\n; return tR; })()").arg(body)
+                : QStringLiteral("(function() { return (%1); })()").arg(body);
+            const QJSValue val = js.evaluate(script);
+            if (!val.isError()) {
+                evalSucceeded = true;
+                if (!val.isUndefined() && !val.isNull()) {
+                    replacement = val.toString();
+                }
+            } else {
+                replacement = out.mid(open, (close + 2) - open);
+            }
+        } else {
+            evalSucceeded = true;
+        }
+
+        int nextPos = close + 2;
+        if (evalSucceeded && replacement.isEmpty()) {
+            // If this silent tag (such as tp.file.move) sits alone on its own line, drop the line break.
+            int lineStart = rendered.lastIndexOf(QLatin1Char('\n'));
+            lineStart = (lineStart < 0) ? 0 : (lineStart + 1);
+            bool onlySpacesBefore = true;
+            for (int k = lineStart; k < rendered.size(); ++k) {
+                if (rendered.at(k) != QLatin1Char(' ') && rendered.at(k) != QLatin1Char('\t')) {
+                    onlySpacesBefore = false;
+                    break;
+                }
+            }
+            int afterIdx = nextPos;
+            while (afterIdx < out.size()
+                   && (out.at(afterIdx) == QLatin1Char(' ')
+                       || out.at(afterIdx) == QLatin1Char('\t')
+                       || out.at(afterIdx) == QLatin1Char('\r'))) {
+                ++afterIdx;
+            }
+            if (onlySpacesBefore && (afterIdx == out.size() || out.at(afterIdx) == QLatin1Char('\n'))) {
+                rendered.truncate(lineStart);
+                nextPos = (afterIdx < out.size() && out.at(afterIdx) == QLatin1Char('\n'))
+                    ? (afterIdx + 1)
+                    : afterIdx;
+            }
+        } else {
+            rendered.append(replacement);
+        }
+        pos = nextPos;
+    }
+
+    result.content = rendered;
+    QString moved = global.property(QStringLiteral("__movedPath")).toString().trimmed();
+    moved.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    while (moved.startsWith(QLatin1Char('/'))) {
+        moved.remove(0, 1);
+    }
+    if (!moved.isEmpty()) {
+        result.targetRelPath = moved;
+    }
+    return result;
 }
 
 GraphData DefaultKnowledgeEngine::computeGraphLayout(const QVector<NoteMeta>& notes,

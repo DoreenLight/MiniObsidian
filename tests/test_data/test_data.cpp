@@ -619,6 +619,18 @@ private slots:
                  QStringLiteral("# {{date}}\n今日计划"));
         QVERIFY(!repo.readTemplate(QStringLiteral("普通笔记.md")).has_value());
     }
+
+    void templaterPluginFolderDiscovery()
+    {
+        write("资料库/插件模版/采集模版.md", "<% tp.date.now(\"YYYY-MM-DD\") %>");
+        write(".obsidian/plugins/templater-obsidian/data.json",
+              "{\"templates_folder\":\"资料库/插件模版\"}");
+
+        const QStringList templates = repo.listTemplates();
+        QVERIFY(templates.contains(QStringLiteral("资料库/插件模版/采集模版.md")));
+        QCOMPARE(repo.readTemplate(QStringLiteral("资料库/插件模版/采集模版.md")).value_or(""),
+                 QStringLiteral("<% tp.date.now(\"YYYY-MM-DD\") %>"));
+    }
 };
 
 QTEST_GUILESS_MAIN(TestData)

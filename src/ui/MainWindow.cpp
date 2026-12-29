@@ -3002,6 +3002,10 @@ void MainWindow::openNoteTab(const NoteDocument& doc, const QString& previewMark
         ++m_tabSwitchGuard;
         m_centerTabs->setCurrentWidget(existing);
         --m_tabSwitchGuard;
+        recordHistory(doc.meta.relPath);
+        refreshActiveNote();
+        refreshOutline();
+        updateStatusBar();
         return;
     }
 

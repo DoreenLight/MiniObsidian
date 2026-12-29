@@ -228,7 +228,32 @@ struct WikiMatch {
     QString alias;    // Explicit |alias when given
     QString display;  // Alias when given, otherwise target (+ anchor)
     bool selfLink = false; // [[#anchor]] refers to the current note
+    bool isEmbed = false;  // ![[...]] embed syntax
 };
+
+bool isAttachmentTarget(const QString& rawTarget)
+{
+    QString clean = rawTarget.trimmed();
+    if (const int hash = clean.indexOf(QChar(u'#')); hash >= 0) {
+        clean = clean.left(hash).trimmed();
+    }
+    const int dot = clean.lastIndexOf(QChar(u'.'));
+    if (dot < 0 || dot + 1 >= clean.size()) {
+        return false;
+    }
+    const QString ext = clean.mid(dot).toLower();
+    static const QSet<QString> kAttachmentExts{
+        QStringLiteral(".png"), QStringLiteral(".jpg"), QStringLiteral(".jpeg"),
+        QStringLiteral(".gif"), QStringLiteral(".webp"), QStringLiteral(".svg"),
+        QStringLiteral(".bmp"), QStringLiteral(".ico"), QStringLiteral(".avif"),
+        QStringLiteral(".pdf"), QStringLiteral(".mp3"), QStringLiteral(".mp4"),
+        QStringLiteral(".wav"), QStringLiteral(".webm"), QStringLiteral(".m4a"),
+        QStringLiteral(".ogg"), QStringLiteral(".docx"), QStringLiteral(".xlsx"),
+        QStringLiteral(".pptx"), QStringLiteral(".zip"), QStringLiteral(".csv"),
+        QStringLiteral(".xmind"), QStringLiteral(".canvas"), QStringLiteral(".base")
+    };
+    return kAttachmentExts.contains(ext);
+}
 
 // selfTarget enables [[#anchor]] resolution for parseNote(); empty leaves such links untouched.
 QVector<WikiMatch> findWikiLinks(const QString& text, const QVector<Span>& spans,
@@ -248,6 +273,8 @@ QVector<WikiMatch> findWikiLinks(const QString& text, const QVector<Span>& spans
             if (inner.isEmpty()) {
                 continue;
             }
+            const int absStart = static_cast<int>(span.start + m.capturedStart(0));
+            const bool isEmbed = (absStart > 0 && text.at(absStart - 1) == QChar(u'!'));
             QString alias;
             const int pipe = inner.indexOf(QChar(u'|'));
             if (pipe != -1) {
@@ -273,9 +300,9 @@ QVector<WikiMatch> findWikiLinks(const QString& text, const QVector<Span>& spans
                     display = anchor.isEmpty() ? inner : inner + QChar(u'#') + anchor;
                 }
             }
-            matches.push_back({static_cast<int>(span.start + m.capturedStart(0)),
+            matches.push_back({absStart,
                                static_cast<int>(m.capturedLength(0)),
-                               target, anchor, alias, display, isSelf});
+                               target, anchor, alias, display, isSelf, isEmbed});
         }
     }
     return matches;
@@ -980,7 +1007,11 @@ ParsedNote DefaultKnowledgeEngine::parseNote(const QString& relPath, const QStri
 
     // [v2.0] Every [[target#anchor|alias]] / [[#anchor]] occurrence is kept with exact
     // 0-based lineNumber and <=120-char contextSnippet; no naive target-based dedup.
+    // Attachment embeds (![[img.png]], ![[doc.pdf]]) are excluded from note links/graph.
     for (const WikiMatch& match : findWikiLinks(body, spans, parsed.title)) {
+        if (match.isEmbed && isAttachmentTarget(match.target)) {
+            continue;
+        }
         const int bodyLine = std::max(0, lineIndexOfPos(lineStarts, match.start));
         const int start = lineStarts.at(bodyLine);
         const int end = bodyLine + 1 < lineStarts.size()
@@ -1017,6 +1048,9 @@ QString DefaultKnowledgeEngine::toPreviewMarkdown(
     out.reserve(body.size() + matches.size() * 24);
     int cursor = 0;
     for (const WikiMatch& match : matches) {
+        if (match.isEmbed) {
+            continue;
+        }
         out += QStringView(body).mid(cursor, match.start - cursor);
 
         // Existing target -> [alias](wikilink://target)

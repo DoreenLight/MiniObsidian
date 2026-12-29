@@ -798,6 +798,28 @@ private slots:
             QStringLiteral("短正文 [[已存在]]"), resolve, 500);
         QCOMPARE(fullHover, QStringLiteral("短正文 [已存在](wikilink://已存在)"));
     }
+
+    void testAttachmentEmbedsExcludedFromLinksAndPreservedInPreview()
+    {
+        DefaultKnowledgeEngine engine;
+        const QString md = QStringLiteral(
+            "# 图文笔记\n"
+            "图片嵌入 ![[assets/Pasted image 1.png|420]] 与 ![[paper.pdf]]。\n"
+            "普通双链 [[已存在笔记]] 和笔记嵌入 ![[嵌入小节]]。\n");
+        const ParsedNote parsed = engine.parseNote(QStringLiteral("图文笔记.md"), md);
+        QCOMPARE(parsed.outgoingLinks.size(), 2);
+        QCOMPARE(parsed.outgoingLinks[0].targetTitle, QStringLiteral("已存在笔记"));
+        QCOMPARE(parsed.outgoingLinks[1].targetTitle, QStringLiteral("嵌入小节"));
+
+        auto resolve = [](const QString& target) -> QString {
+            return target == QStringLiteral("已存在笔记") ? QStringLiteral("已存在笔记.md") : QString();
+        };
+        const QString preview = engine.toPreviewMarkdown(md, resolve);
+        QVERIFY(preview.contains(QStringLiteral("![[assets/Pasted image 1.png|420]]")));
+        QVERIFY(preview.contains(QStringLiteral("![[paper.pdf]]")));
+        QVERIFY(preview.contains(QStringLiteral("[已存在笔记](wikilink://已存在笔记)")));
+        QVERIFY(!preview.contains(QStringLiteral("wikilink://assets/Pasted")));
+    }
 };
 
 QTEST_GUILESS_MAIN(TestCore)

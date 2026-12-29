@@ -242,6 +242,176 @@ private slots:
         QVERIFY(missing.nodes.isEmpty());
         QVERIFY(missing.edges.isEmpty());
     }
+
+    void testParseNoteCaseAndWhitespaceTitles()
+    {
+        DefaultKnowledgeEngine engine;
+        const QString md = QStringLiteral(
+            "[[Hello World]] [[  Hello World  ]] [[hello world]] [[Mixed Case Note|别名]]\n"
+            "#标签 与 # Hello World\n");
+        const ParsedNote parsed = engine.parseNote(QStringLiteral("Notes/Hello World.MD"), md);
+        QCOMPARE(parsed.title, QStringLiteral("Hello World"));
+        QCOMPARE(parsed.outgoingLinks.size(), 3);
+        QCOMPARE(parsed.outgoingLinks[0].targetTitle, QStringLiteral("Hello World"));
+        QCOMPARE(parsed.outgoingLinks[1].targetTitle, QStringLiteral("hello world"));
+        QCOMPARE(parsed.outgoingLinks[2].targetTitle, QStringLiteral("Mixed Case Note"));
+        QCOMPARE(parsed.outgoingLinks[2].alias, QStringLiteral("别名"));
+        QCOMPARE(parsed.tags, QStringList({QStringLiteral("标签")}));
+    }
+
+    void testPreviewCompatibilityDanglingMarkerAndSpaces()
+    {
+        DefaultKnowledgeEngine engine;
+        auto resolve = [](const QString& target) -> QString {
+            return target == QStringLiteral("Hello World") ? QStringLiteral("目录/Hello World.md")
+                                                           : QString();
+        };
+        const QString out = engine.toPreviewMarkdown(
+            QStringLiteral("[[Hello World|链接]] [[Missing Note]] [[Missing Note|别名]]"), resolve);
+        QCOMPARE(out, QStringLiteral("[链接](wikilink://Hello%20World) "
+                                     "[Missing Note](wikilink://Missing%20Note?dangling=1) "
+                                     "[别名](wikilink://Missing%20Note?dangling=1)"));
+    }
+
+    void testComputeGraphLayoutMultiHopBoundary()
+    {
+        DefaultKnowledgeEngine engine;
+        const QVector<NoteMeta> notes{
+            makeMeta(QStringLiteral("N0.md")), makeMeta(QStringLiteral("N1.md")),
+            makeMeta(QStringLiteral("N2.md")), makeMeta(QStringLiteral("N3.md")),
+            makeMeta(QStringLiteral("N4.md")), makeMeta(QStringLiteral("ISO.md")),
+        };
+        const QVector<NoteLink> links{
+            makeLink(QStringLiteral("N0.md"), QStringLiteral("N1"), true, QStringLiteral("N1.md")),
+            makeLink(QStringLiteral("N1.md"), QStringLiteral("N2"), true, QStringLiteral("N2.md")),
+            makeLink(QStringLiteral("N2.md"), QStringLiteral("N3"), true, QStringLiteral("N3.md")),
+            makeLink(QStringLiteral("N3.md"), QStringLiteral("N4"), true, QStringLiteral("N4.md")),
+            makeLink(QStringLiteral("N2.md"), QStringLiteral("幽灵 目标"), false),
+        };
+        const QSizeF canvas(800.0, 600.0);
+
+        const GraphData global = engine.computeGraphLayout(notes, links, {}, 0, canvas);
+        QCOMPARE(global.nodes.size(), 7); // 6 real notes + 1 dangling
+        QCOMPARE(global.edges.size(), 5);
+        for (const GraphNode& node : global.nodes) {
+            QVERIFY(node.x >= 0.0 && node.x <= canvas.width());
+            QVERIFY(node.y >= 0.0 && node.y <= canvas.height());
+            if (node.id == QStringLiteral("ISO.md")) {
+                QCOMPARE(node.degree, 0);
+            }
+        }
+
+        const GraphData threeHops = engine.computeGraphLayout(
+            notes, links, QStringLiteral("N0.md"), 3, canvas);
+        QCOMPARE(threeHops.nodes.size(), 5); // N0, N1, N2, N3, dangling:幽灵 目标
+        QCOMPARE(threeHops.edges.size(), 4);
+
+        const GraphData defaultHop = engine.computeGraphLayout(
+            notes, links, QStringLiteral("N0.md"), 0, canvas);
+        QCOMPARE(defaultHop.nodes.size(), 2); // maxHops <= 0 defaults to 1
+        QCOMPARE(defaultHop.edges.size(), 1);
+
+        const GraphData again = engine.computeGraphLayout(
+            notes, links, QStringLiteral("N0.md"), 3, canvas);
+        QCOMPARE(again.nodes.size(), threeHops.nodes.size());
+        for (int i = 0; i < threeHops.nodes.size(); ++i) {
+            QCOMPARE(again.nodes[i].id, threeHops.nodes[i].id);
+            QCOMPARE(again.nodes[i].x, threeHops.nodes[i].x);
+            QCOMPARE(again.nodes[i].y, threeHops.nodes[i].y);
+        }
+    }
+
+    void testBuildApiSystemPrompt()
+    {
+        DefaultKnowledgeEngine engine;
+        AiRequest request;
+        request.userPrompt = QStringLiteral("帮我总结当前笔记");
+        request.vaultRootPath = QStringLiteral("D:/vault");
+
+        request.activeNote.meta = makeMeta(QStringLiteral("笔记/当前笔记.md"));
+        request.activeNote.content = QStringLiteral("A").repeated(9000);
+        request.linkedNotes.push_back({makeMeta(QStringLiteral("笔记/关联一.md")),
+                                       QStringLiteral("B").repeated(4000)});
+        request.linkedNotes.push_back({makeMeta(QStringLiteral("笔记/关联二.md")),
+                                       QStringLiteral("短关联内容")});
+        request.extraNotes.push_back({makeMeta(QStringLiteral("笔记/检索命中.md")),
+                                      QStringLiteral("C").repeated(2000)});
+        request.history.push_back({QStringLiteral("user"), QStringLiteral("旧消息")});
+
+        const QString prompt = engine.buildApiSystemPrompt(request);
+        QVERIFY(prompt.contains(QStringLiteral("MiniObsidian")));
+        QVERIFY(prompt.contains(QStringLiteral("本地知识库事实优先")));
+        QVERIFY(prompt.contains(QStringLiteral("写入沙箱约束")));
+        QVERIFY(prompt.contains(QStringLiteral("..")));
+        QVERIFY(prompt.contains(QStringLiteral("相对知识库根目录")));
+        QVERIFY(prompt.contains(QStringLiteral("笔记/当前笔记.md")));
+        QVERIFY(prompt.contains(QStringLiteral("1 跳关联笔记")));
+        QVERIFY(prompt.contains(QStringLiteral("笔记/关联一.md")));
+        QVERIFY(prompt.contains(QStringLiteral("短关联内容")));
+        QVERIFY(prompt.contains(QStringLiteral("额外检索片段")));
+        QVERIFY(prompt.contains(QStringLiteral("笔记/检索命中.md")));
+        QVERIFY(prompt.contains(QStringLiteral("```vault-action")));
+        QVERIFY(prompt.contains(QStringLiteral("create_note")));
+        QVERIFY(prompt.contains(QStringLiteral("replace_note")));
+        QVERIFY(prompt.contains(QStringLiteral("append_note")));
+        QVERIFY(prompt.contains(QStringLiteral("insert_links")));
+        QVERIFY(prompt.contains(QStringLiteral("targetRelPath")));
+        QVERIFY(prompt.contains(QStringLiteral("description")));
+        QVERIFY(prompt.contains(QStringLiteral("content")));
+        QVERIFY(prompt.contains(QStringLiteral("内容已截断")));
+        QVERIFY(prompt.size() < 20000);
+
+        const QString minimal = engine.buildApiSystemPrompt(AiRequest{});
+        QVERIFY(minimal.contains(QStringLiteral("未打开当前笔记")));
+        QVERIFY(minimal.contains(QStringLiteral("```vault-action")));
+    }
+
+    void testParseAiFileActions()
+    {
+        DefaultKnowledgeEngine engine;
+        const QString response = QStringLiteral(
+            "我先整理一下思路。\n"
+            "```vault-action\n"
+            "{\"type\":\"create_note\",\"targetRelPath\":\"目录/新笔记.md\","
+            "\"description\":\"新建\",\"content\":\"# 新笔记\\n正文\"}\n"
+            "```\n"
+            "普通 json 块：\n"
+            "```json\n{\"type\":\"create_note\",\"targetRelPath\":\"忽略.md\",\"content\":\"忽略\"}\n```\n"
+            "``` VAULT-ACTION \n"
+            "[\n"
+            "  {\"type\":\"REPLACE_NOTE\",\"targetRelPath\":\"笔记/替换.md\",\"content\":\"全新内容\"},\n"
+            "  {\"type\":\"append_note\",\"targetRelPath\":\"笔记/追加.md\",\"content\":\"追加段落\",\"description\":\"补一段\"},\n"
+            "  {\"type\":\"insert_links\",\"targetRelPath\":\"笔记/插入.md\",\"content\":\"[[新笔记]]\"},\n"
+            "  {\"type\":\"create_note\",\"targetRelPath\":\"\",\"content\":\"空路径\"},\n"
+            "  {\"type\":\"create_note\",\"targetRelPath\":\"../越界.md\",\"content\":\"越界\"},\n"
+            "  {\"type\":\"create_note\",\"targetRelPath\":\"C:/外部.md\",\"content\":\"绝对路径\"},\n"
+            "  {\"type\":\"create_note\",\"targetRelPath\":\"目录/空内容.md\",\"content\":\"   \"},\n"
+            "  {\"type\":\"unknown_op\",\"targetRelPath\":\"目录/未知.md\",\"content\":\"未知类型\"},\n"
+            "  {\"type\":\"create_note\",\"targetRelPath\":\"中文 目录/Note One.md\",\"content\":\"内容\"}\n"
+            "]\n"
+            "```\n"
+            "```vault-action\n{ this is not valid json\n```\n"
+            "```vault-action\n{\"type\":\"append_note\",\"targetRelPath\":\"最后.md\",\"content\":\"收尾\"}\n"
+            "```\n");
+
+        const QVector<AiFileAction> actions = engine.parseAiFileActions(response);
+        QCOMPARE(actions.size(), 6);
+        QCOMPARE(actions[0].type, AiActionType::CreateNote);
+        QCOMPARE(actions[0].targetRelPath, QStringLiteral("目录/新笔记.md"));
+        QCOMPARE(actions[0].description, QStringLiteral("新建"));
+        QVERIFY(actions[0].content.contains(QStringLiteral("# 新笔记")));
+        QCOMPARE(actions[1].type, AiActionType::ReplaceNote);
+        QCOMPARE(actions[1].targetRelPath, QStringLiteral("笔记/替换.md"));
+        QCOMPARE(actions[2].type, AiActionType::AppendNote);
+        QCOMPARE(actions[2].description, QStringLiteral("补一段"));
+        QCOMPARE(actions[3].type, AiActionType::InsertLinks);
+        QCOMPARE(actions[3].content, QStringLiteral("[[新笔记]]"));
+        QCOMPARE(actions[4].targetRelPath, QStringLiteral("中文 目录/Note One.md"));
+        QCOMPARE(actions[5].targetRelPath, QStringLiteral("最后.md"));
+
+        QVERIFY(engine.parseAiFileActions(QString()).isEmpty());
+        QVERIFY(engine.parseAiFileActions(QStringLiteral("没有动作块")).isEmpty());
+    }
 };
 
 QTEST_GUILESS_MAIN(TestCore)

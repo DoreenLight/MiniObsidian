@@ -1,6 +1,11 @@
 #include "core/DefaultKnowledgeEngine.h"
 
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
+#include <QJsonValue>
 #include <QRegularExpression>
 #include <QSet>
 #include <QStringList>
@@ -325,6 +330,40 @@ QString encodeLinkUrl(const QString& text)
 QString titleFromRelPath(const QString& relPath)
 {
     return QFileInfo(relPath).completeBaseName();
+}
+
+QString truncateContext(const QString& text, int maxChars)
+{
+    if (text.size() <= maxChars) {
+        return text;
+    }
+    const QString notice = QStringLiteral("\n...[内容已截断，原文共 %1 字符]").arg(text.size());
+    return text.left(qMax(0, maxChars - notice.size())) + notice;
+}
+
+// Vault paths must be relative to the vault root, use '/', end with ".md", and never escape it.
+bool isValidVaultActionPath(const QString& rawPath)
+{
+    const QString path = rawPath.trimmed();
+    if (path.isEmpty() || path.startsWith(QChar(u'/')) || path.startsWith(QChar(u'\\'))) {
+        return false;
+    }
+    if (path.size() >= 2 && path.at(1) == QChar(u':')) {
+        return false;
+    }
+    if (path.contains(QChar(u'\\')) || !path.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive)) {
+        return false;
+    }
+    const QStringList parts = path.split(QChar(u'/'), Qt::SkipEmptyParts);
+    if (parts.isEmpty()) {
+        return false;
+    }
+    for (const QString& part : parts) {
+        if (part == QStringLiteral("..")) {
+            return false;
+        }
+    }
+    return true;
 }
 
 } // namespace
@@ -724,14 +763,140 @@ GraphData DefaultKnowledgeEngine::computeGraphLayout(const QVector<NoteMeta>& no
 
 QString DefaultKnowledgeEngine::buildApiSystemPrompt(const AiRequest& request) const
 {
-    Q_UNUSED(request);
-    return QStringLiteral("You are an AI collaborator inside MiniObsidian.");
+    QString prompt;
+    prompt += QStringLiteral(
+        "你是嵌在 MiniObsidian 本地知识库中的 AI 协作者（类似 Claudian）。"
+        "遵循「本地知识库事实优先」原则：回答必须基于下方提供的笔记内容，"
+        "不得编造不存在的笔记或事实；资料不足时请明确说明。\n\n");
+
+    prompt += QStringLiteral(
+        "【写入沙箱约束】\n"
+        "1. 所有目标路径必须是相对知识库根目录的合法 .md 路径，使用正斜杠 \"/\"，"
+        "严禁 \"..\"、绝对路径、盘符或 UNC 路径。\n"
+        "2. 只允许读写当前笔记及其 1 跳关联笔记，或新建被双链引用的笔记；"
+        "不得修改知识库之外的任何文件。\n");
+    if (!request.vaultRootPath.trimmed().isEmpty()) {
+        prompt += QStringLiteral("当前知识库根目录（仅作定位参考，输出路径仍须相对该根目录）：%1\n")
+                      .arg(request.vaultRootPath.trimmed());
+    }
+    prompt += QChar(u'\n');
+
+    prompt += QStringLiteral("【当前笔记】\n");
+    if (!request.activeNote.meta.relPath.trimmed().isEmpty()) {
+        const QString title = request.activeNote.meta.title.isEmpty()
+                                  ? titleFromRelPath(request.activeNote.meta.relPath)
+                                  : request.activeNote.meta.title;
+        prompt += QStringLiteral("路径：%1\n标题：%2\n正文：\n%3\n\n")
+                      .arg(request.activeNote.meta.relPath.trimmed(),
+                           title,
+                           truncateContext(request.activeNote.content, 6000));
+    } else {
+        prompt += QStringLiteral("（未打开当前笔记）\n\n");
+    }
+
+    if (!request.linkedNotes.isEmpty()) {
+        prompt += QStringLiteral("【1 跳关联笔记】\n");
+        for (const NoteDocument& linked : request.linkedNotes) {
+            if (linked.meta.relPath.trimmed().isEmpty()) {
+                continue;
+            }
+            prompt += QStringLiteral("- 路径：%1\n  正文：\n%2\n")
+                          .arg(linked.meta.relPath.trimmed(),
+                               truncateContext(linked.content, 2500));
+        }
+        prompt += QChar(u'\n');
+    }
+
+    if (!request.extraNotes.isEmpty()) {
+        prompt += QStringLiteral("【额外检索片段】\n");
+        for (const NoteDocument& extra : request.extraNotes) {
+            if (extra.meta.relPath.trimmed().isEmpty()) {
+                continue;
+            }
+            prompt += QStringLiteral("- 路径：%1\n  片段：\n%2\n")
+                          .arg(extra.meta.relPath.trimmed(),
+                               truncateContext(extra.content, 1500));
+        }
+        prompt += QChar(u'\n');
+    }
+
+    prompt += QStringLiteral(
+        "【文件改动输出协议】\n"
+        "当需要新建或修改笔记时，在回复末尾附带一个或多个标准 ```vault-action 代码块，"
+        "每块内含合法 JSON（单个对象 {...} 或对象数组 [...]）：\n"
+        "```json\n"
+        "{\n"
+        "  \"type\": \"create_note | replace_note | append_note | insert_links\",\n"
+        "  \"targetRelPath\": \"相对路径/笔记名.md\",\n"
+        "  \"description\": \"一句话说明改动\",\n"
+        "  \"content\": \"完整 Markdown 内容或要追加的段落/双链\"\n"
+        "}\n"
+        "```\n"
+        "type 含义：create_note 新建笔记；replace_note 用 content 整体替换目标笔记；"
+        "append_note 在目标笔记末尾追加 content；insert_links 向目标笔记插入双链内容。\n"
+        "targetRelPath 必须满足沙箱约束；content 不得为空。\n");
+    return prompt;
 }
 
 QVector<AiFileAction> DefaultKnowledgeEngine::parseAiFileActions(const QString& aiResponseText) const
 {
-    Q_UNUSED(aiResponseText);
-    return {};
+    QVector<AiFileAction> actions;
+    static const QRegularExpression blockRe(
+        QStringLiteral(R"(```[ \t]{0,3}vault-action\s*([\s\S]*?)```)"),
+        QRegularExpression::CaseInsensitiveOption);
+
+    auto parseObject = [&actions](const QJsonValue& value) {
+        if (!value.isObject()) {
+            return;
+        }
+        const QJsonObject obj = value.toObject();
+        const QString type = obj.value(QStringLiteral("type")).toString().trimmed().toLower();
+        AiActionType actionType;
+        if (type == QStringLiteral("create_note")) {
+            actionType = AiActionType::CreateNote;
+        } else if (type == QStringLiteral("replace_note")) {
+            actionType = AiActionType::ReplaceNote;
+        } else if (type == QStringLiteral("append_note")) {
+            actionType = AiActionType::AppendNote;
+        } else if (type == QStringLiteral("insert_links")) {
+            actionType = AiActionType::InsertLinks;
+        } else {
+            return;
+        }
+
+        const QString targetRelPath = obj.value(QStringLiteral("targetRelPath")).toString().trimmed();
+        const QString content = obj.value(QStringLiteral("content")).toString();
+        if (!isValidVaultActionPath(targetRelPath) || content.trimmed().isEmpty()) {
+            return;
+        }
+        AiFileAction action;
+        action.type = actionType;
+        action.targetRelPath = targetRelPath;
+        action.content = content;
+        action.description = obj.value(QStringLiteral("description")).toString().trimmed();
+        actions.push_back(action);
+    };
+
+    QRegularExpressionMatchIterator it = blockRe.globalMatch(aiResponseText);
+    while (it.hasNext()) {
+        const QString block = it.next().captured(1).trimmed();
+        if (block.isEmpty()) {
+            continue;
+        }
+        QJsonParseError parseError{};
+        const QJsonDocument doc = QJsonDocument::fromJson(block.toUtf8(), &parseError);
+        if (parseError.error != QJsonParseError::NoError || doc.isNull()) {
+            continue;
+        }
+        if (doc.isObject()) {
+            parseObject(doc.object());
+        } else if (doc.isArray()) {
+            for (const QJsonValue& value : doc.array()) {
+                parseObject(value);
+            }
+        }
+    }
+    return actions;
 }
 
 } // namespace miniobsidian

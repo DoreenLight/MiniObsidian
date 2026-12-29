@@ -39,6 +39,14 @@ QString normalizeLineEndingsToLf(QString text)
     return text;
 }
 
+bool isWorkspaceSessionStoreEnabled()
+{
+    return qEnvironmentVariableIsSet("MINIOBSIDIAN_FORCE_SESSION_STORE")
+        || (!QStandardPaths::isTestModeEnabled()
+            && !qEnvironmentVariableIsSet("MINIOBSIDIAN_DISABLE_SESSION_STORE")
+            && !QCoreApplication::applicationName().startsWith(QLatin1String("test_")));
+}
+
 struct SplitWikilink {
     QString target;
     QString anchor;
@@ -601,6 +609,7 @@ void AppController::onOpenVaultRequested(const QString& vaultRootPath)
 
     if (m_repo->isOpen()) {
         flushPendingSaves();
+        saveWorkspaceState();
     }
 
     QString err;
@@ -626,6 +635,7 @@ void AppController::onOpenVaultRequested(const QString& vaultRootPath)
 
     invalidateVaultRenderCache(vaultRootPath);
     if (m_window) {
+        m_window->clearWorkspaceTabs(true);
         m_window->setVaultPath(vaultRootPath);
     }
 
@@ -647,14 +657,89 @@ void AppController::onOpenVaultRequested(const QString& vaultRootPath)
     syncVaultFromDisk(false);
     refreshVaultViews(true, true);
     rebuildFileWatcher();
+    restoreVaultWorkspaceJson();
     saveWorkspaceState();
+}
+
+QString AppController::workspaceStoragePath() const
+{
+    if (!m_repo || !m_repo->isOpen() || m_repo->vaultRootPath().isEmpty()) {
+        return {};
+    }
+    return QDir(m_repo->vaultRootPath()).filePath(QStringLiteral(".miniobsidian/workspace.json"));
+}
+
+void AppController::saveVaultWorkspaceJson() const
+{
+    if (!isWorkspaceSessionStoreEnabled() || !m_window) {
+        return;
+    }
+    const QString path = workspaceStoragePath();
+    if (path.isEmpty()) {
+        return;
+    }
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        return;
+    }
+    const QJsonObject obj = m_window->exportWorkspaceJson();
+    f.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
+}
+
+bool AppController::restoreVaultWorkspaceJson()
+{
+    if (!isWorkspaceSessionStoreEnabled() || !m_window || !m_repo || !m_repo->isOpen() || !m_engine) {
+        return false;
+    }
+    const QString path = workspaceStoragePath();
+    if (path.isEmpty() || !QFileInfo::exists(path)) {
+        return false;
+    }
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+    if (!doc.isObject()) {
+        return false;
+    }
+
+    const bool restored = m_window->restoreWorkspaceJson(
+        doc.object(),
+        [this](const QString& relPath, NoteDocument* outDoc, QString* outPreviewMd) -> bool {
+            if (!buildDisplayNote(relPath, outDoc, outPreviewMd)) {
+                return false;
+            }
+            m_loadedMtimeMs.insert(outDoc->meta.relPath, outDoc->meta.mtimeMs);
+            m_dirtyNotes.remove(outDoc->meta.relPath);
+            return true;
+        },
+        [this](const QString& baseRelPath, const QString& viewName, BaseTableResult* outResult) -> bool {
+            if (!outResult || !m_repo || !m_repo->isOpen()) {
+                return false;
+            }
+            *outResult = BaseQueryEngine::evaluateFile(
+                *m_repo, baseRelPath, viewName, m_activeRelPath);
+            return !outResult->basePath.isEmpty();
+        });
+
+    if (restored) {
+        m_activeRelPath = m_window->activeNoteRelPath();
+        if (!m_activeRelPath.isEmpty()) {
+            if (const auto activeDoc = m_repo->readNote(m_activeRelPath)) {
+                m_lastLivePreviewPath = m_activeRelPath;
+                m_lastLivePreviewRaw = normalizeLineEndingsToLf(activeDoc->content);
+            }
+            refreshActiveBacklinks(m_activeRelPath);
+        }
+    }
+    return restored;
 }
 
 void AppController::saveWorkspaceState() const
 {
-    if (QStandardPaths::isTestModeEnabled()
-        || qEnvironmentVariableIsSet("MINIOBSIDIAN_DISABLE_SESSION_STORE")
-        || QCoreApplication::applicationName().startsWith(QLatin1String("test_"))) {
+    if (!isWorkspaceSessionStoreEnabled()) {
         return;
     }
     QSettings settings(QStringLiteral("MiniObsidianTeam"), QStringLiteral("MiniObsidian"));
@@ -667,13 +752,12 @@ void AppController::saveWorkspaceState() const
     }
     settings.endGroup();
     settings.sync();
+    saveVaultWorkspaceJson();
 }
 
 void AppController::restoreLastWorkspace()
 {
-    if (QStandardPaths::isTestModeEnabled()
-        || qEnvironmentVariableIsSet("MINIOBSIDIAN_DISABLE_SESSION_STORE")
-        || QCoreApplication::applicationName().startsWith(QLatin1String("test_"))) {
+    if (!isWorkspaceSessionStoreEnabled()) {
         return;
     }
     QSettings settings(QStringLiteral("MiniObsidianTeam"), QStringLiteral("MiniObsidian"));
@@ -691,19 +775,21 @@ void AppController::restoreLastWorkspace()
         return;
     }
 
-    int restored = 0;
-    for (const QString& relPath : openTabs) {
-        if (restored >= 12) {
-            break;
+    if (!QFileInfo::exists(workspaceStoragePath())) {
+        int restored = 0;
+        for (const QString& relPath : openTabs) {
+            if (restored >= 12) {
+                break;
+            }
+            const QString trimmed = relPath.trimmed();
+            if (!trimmed.isEmpty() && m_repo->readNote(trimmed).has_value()) {
+                openAndRenderNote(trimmed);
+                ++restored;
+            }
         }
-        const QString trimmed = relPath.trimmed();
-        if (!trimmed.isEmpty() && m_repo->readNote(trimmed).has_value()) {
-            openAndRenderNote(trimmed);
-            ++restored;
+        if (!activeTab.isEmpty() && m_repo->readNote(activeTab).has_value()) {
+            openAndRenderNote(activeTab);
         }
-    }
-    if (!activeTab.isEmpty() && m_repo->readNote(activeTab).has_value()) {
-        openAndRenderNote(activeTab);
     }
 }
 
@@ -2443,6 +2529,28 @@ QString AppController::expandBaseEmbeds(const QString& markdown,
     }
     out += QStringView(markdown).mid(cursor);
     return out;
+}
+
+bool AppController::buildDisplayNote(const QString& relPath,
+                                   NoteDocument* outDoc,
+                                   QString* outPreviewMd) const
+{
+    if (!m_repo || !m_repo->isOpen() || !m_engine || relPath.isEmpty() || !outDoc || !outPreviewMd) {
+        return false;
+    }
+    const std::optional<NoteDocument> doc = m_repo->readNote(relPath);
+    if (!doc.has_value()) {
+        return false;
+    }
+    *outDoc = *doc;
+    outDoc->content = normalizeLineEndingsToLf(outDoc->content);
+    const QString expanded = expandBaseEmbeds(outDoc->content, relPath);
+    *outPreviewMd = m_engine->toPreviewMarkdown(
+        expanded,
+        [this, &relPath](const QString& target) {
+            return m_repo->resolveLinkTarget(target, relPath);
+        });
+    return true;
 }
 
 void AppController::openAndRenderNote(const QString& relPath)

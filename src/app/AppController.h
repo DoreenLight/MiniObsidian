@@ -165,7 +165,11 @@ private:
     void loadAiConversations();
     void saveAiConversations() const;
     bool saveNoteImmediate(const QString& relPath, const QString& content);
+    bool buildDisplayNote(const QString& relPath, NoteDocument* outDoc, QString* outPreviewMd) const;
     void openAndRenderNote(const QString& relPath);
+    QString workspaceStoragePath() const;
+    void saveVaultWorkspaceJson() const;
+    bool restoreVaultWorkspaceJson();
     QString expandBaseEmbeds(const QString& markdown, const QString& contextRelPath) const;
     void refreshVaultViews(bool structureChanged = true, bool immediateGraph = false);
     void refreshActiveBacklinks(const QString& relPath);

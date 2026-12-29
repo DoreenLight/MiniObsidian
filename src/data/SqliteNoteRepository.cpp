@@ -81,6 +81,15 @@ bool transaction(QSqlDatabase db, QString* error, Operation op)
     return false;
 }
 
+QStringList aliasesFor(const QSqlDatabase& db, const QString& path)
+{
+    QStringList aliases;
+    auto q = query(db, "SELECT alias FROM note_aliases WHERE path=? ORDER BY rowid", {path});
+    while (q.next())
+        aliases << q.value(0).toString();
+    return aliases;
+}
+
 QStringList tagsFor(const QSqlDatabase& db, const QString& path)
 {
     QStringList tags;
@@ -100,7 +109,8 @@ QVector<NoteMeta> metadata(const QSqlDatabase& db, const QString& where = {},
     while (q.next()) {
         const auto path = q.value(0).toString();
         result.append(NoteMeta{path, q.value(1).toString(), folder(path), q.value(2).toLongLong(),
-                               q.value(3).toString(), q.value(4).toInt(), tagsFor(db, path)});
+                               q.value(3).toString(), q.value(4).toInt(), tagsFor(db, path),
+                               aliasesFor(db, path)});
     }
     return result;
 }
@@ -109,11 +119,12 @@ QVector<NoteLink> linksFor(const QSqlDatabase& db, const QString& where = {},
                            const QVariantList& args = {})
 {
     QVector<NoteLink> result;
-    auto q = query(db, "SELECT source,target,target_path,alias FROM links " + where
+    auto q = query(db, "SELECT source,target,target_path,alias,anchor,line_no,context FROM links " + where
                        + " ORDER BY source,rowid", args);
     while (q.next())
         result.append(NoteLink{q.value(0).toString(), q.value(1).toString(), q.value(2).toString(),
-                               q.value(3).toString(), !q.isNull(2)});
+                               q.value(3).toString(), !q.isNull(2), q.value(4).toString(),
+                               q.value(5).toInt(), q.value(6).toString()});
     return result;
 }
 
@@ -122,6 +133,7 @@ QString linkKey(QString title)
     title = title.trimmed();
     if (title.startsWith("[[") && title.endsWith("]]"))
         title = title.mid(2, title.size() - 4).section('|', 0, 0).trimmed();
+    title = title.section('#', 0, 0).trimmed();
     if (title.endsWith(".md", Qt::CaseInsensitive))
         title.chop(3);
     return title;
@@ -185,6 +197,15 @@ public:
         edits.append(edit);
         doc.content = content;
         doc.meta.mtimeMs = repo.getDiskMtimeMs(path);
+        parsed.aliases = doc.meta.aliases;
+        parsed.headings = repo.getNoteHeadings(path);
+        const auto lines = content.split('\n');
+        for (auto& link : parsed.outgoingLinks)
+            if (link.lineNumber >= 0 && link.lineNumber < lines.size())
+                link.contextSnippet = lines.at(link.lineNumber).trimmed();
+        for (auto& heading : parsed.headings)
+            if (heading.first >= 0 && heading.first < lines.size())
+                heading.second = lines.at(heading.first).trimmed().remove(QRegularExpression("^#+\\s+"));
         parsed.summary = rewrite::summary(content);
         return repo.upsertNoteIndex(doc, parsed, error);
     }
@@ -232,10 +253,25 @@ bool SqliteNoteRepository::openVault(const QString& path, QString* error)
         closeVault();
         return false;
     }
+    int version = -1;
+    {
+        auto q = query(m_db, "PRAGMA user_version");
+        if (q.next())
+            version = q.value(0).toInt();
+    }
+    if (version < 0 || version > 2) {
+        closeVault();
+        return fail(error, "Unsupported index version");
+    }
     const QStringList schema = {
         "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY,path TEXT UNIQUE,title TEXT,mtime INTEGER,summary TEXT)",
         "CREATE INDEX IF NOT EXISTS titles ON notes(title)",
-        "CREATE TABLE IF NOT EXISTS links(source TEXT,target TEXT,target_path TEXT,alias TEXT,key_title TEXT)",
+        "CREATE TABLE IF NOT EXISTS links(source TEXT,target TEXT,target_path TEXT,alias TEXT,key_title TEXT,"
+        "anchor TEXT DEFAULT '',line_no INTEGER DEFAULT -1,context TEXT DEFAULT '')",
+        "CREATE TABLE IF NOT EXISTS note_aliases(path TEXT,alias TEXT,PRIMARY KEY(path,alias))",
+        "CREATE INDEX IF NOT EXISTS idx_aliases_name ON note_aliases(alias)",
+        "CREATE TABLE IF NOT EXISTS note_headings(path TEXT,line_no INTEGER,heading TEXT)",
+        "CREATE INDEX IF NOT EXISTS idx_headings_path ON note_headings(path,line_no)",
         "CREATE INDEX IF NOT EXISTS sources ON links(source)",
         "CREATE INDEX IF NOT EXISTS targets ON links(target_path)",
         "CREATE INDEX IF NOT EXISTS link_titles ON links(key_title)",
@@ -244,10 +280,16 @@ bool SqliteNoteRepository::openVault(const QString& path, QString* error)
         "CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(title,body,tokenize='trigram')"
     };
     if (!transaction(m_db, error, [&](auto exec) {
+            // Only the index is disposable. The next disk scan reports every Markdown file.
+            if (version < 2) {
+                for (const auto* table : {"notes_fts", "links", "tags", "note_aliases", "note_headings", "notes"})
+                    if (!exec(QStringLiteral("DROP TABLE IF EXISTS ") + table))
+                        return false;
+            }
             for (const auto& sql : schema)
                 if (!exec(sql))
                     return false;
-            return true;
+            return version == 2 || exec("PRAGMA user_version = 2");
         })) {
         closeVault();
         return false;
@@ -312,6 +354,8 @@ QString SqliteNoteRepository::resolveLinkTarget(const QString& title, const QStr
     if (!isOpen())
         return {};
     const auto key = linkKey(title);
+    if (key.isEmpty())
+        return from;
     if (key.contains('/')) {
         auto q = query(m_db, "SELECT path FROM notes WHERE path=?", {key + ".md"});
         return q.next() ? q.value(0).toString() : QString();
@@ -321,7 +365,10 @@ QString SqliteNoteRepository::resolveLinkTarget(const QString& title, const QStr
     const auto local = dir.isEmpty() ? key + ".md" : dir + "/" + key + ".md";
     auto q = query(m_db, "SELECT path FROM notes WHERE title=? "
                          "ORDER BY path=? DESC,path=? DESC,path LIMIT 1", {key, local, key + ".md"});
-    return q.next() ? q.value(0).toString() : QString();
+    if (q.next())
+        return q.value(0).toString();
+    auto alias = query(m_db, "SELECT path FROM note_aliases WHERE alias=? ORDER BY path LIMIT 1", {key});
+    return alias.next() ? alias.value(0).toString() : QString();
 }
 
 // One transaction also covers both sides of a rename. Disk sync calls never rewrite Markdown.
@@ -338,8 +385,10 @@ bool SqliteNoteRepository::updateIndex(const QString& oldPath, const NoteDocumen
         if (!oldPath.isEmpty() && oldPath != path)
             paths << oldPath;
         for (const auto& p : paths) {
-            affected << QFileInfo(p).completeBaseName();
+            affected << QFileInfo(p).completeBaseName() << aliasesFor(m_db, p);
             if (!exec("DELETE FROM notes_fts WHERE rowid=(SELECT rowid FROM notes WHERE path=?)", {p})
+                || !exec("DELETE FROM note_aliases WHERE path=?", {p})
+                || !exec("DELETE FROM note_headings WHERE path=?", {p})
                 || !exec("DELETE FROM tags WHERE path=?", {p})
                 || !exec("DELETE FROM links WHERE source=?", {p})
                 || !exec("DELETE FROM notes WHERE path=?", {p}))
@@ -352,15 +401,26 @@ bool SqliteNoteRepository::updateIndex(const QString& oldPath, const NoteDocumen
                 || !exec("INSERT INTO notes_fts(rowid,title,body) "
                          "SELECT rowid,title,? FROM notes WHERE path=?", {doc->content, path}))
                 return false;
+            for (const auto& name : parsed->aliases) {
+                const auto alias = name.trimmed();
+                if (alias.isEmpty())
+                    continue;
+                affected << alias;
+                if (!exec("INSERT OR IGNORE INTO note_aliases VALUES(?,?)", {path, alias}))
+                    return false;
+            }
+            for (const auto& heading : parsed->headings)
+                if (!exec("INSERT INTO note_headings VALUES(?,?,?)", {path, heading.first, heading.second}))
+                    return false;
             for (const auto& tag : parsed->tags)
                 if (!tag.isEmpty() && !exec("INSERT OR IGNORE INTO tags VALUES(?,?)", {path, tag}))
                     return false;
             for (const auto& link : parsed->outgoingLinks) {
                 const auto target = link.targetTitle;
                 const auto resolved = resolveLinkTarget(target, path);
-                if (!exec("INSERT INTO links VALUES(?,?,?,?,?)",
+                if (!exec("INSERT INTO links VALUES(?,?,?,?,?,?,?,?)",
                           {path, target, resolved.isEmpty() ? QVariant() : QVariant(resolved), link.alias,
-                           linkKey(target).section('/', -1)}))
+                           linkKey(target).section('/', -1), link.anchor, link.lineNumber, link.contextSnippet}))
                     return false;
             }
         }
@@ -499,7 +559,7 @@ bool SqliteNoteRepository::renameNote(const QString& oldPath, const QString& pat
     const auto explicitTarget = path.chopped(3);
     for (const auto& link : getBacklinks(oldPath)) {
         const auto source = link.sourcePath;
-        if (source == oldPath)
+        if (source == oldPath || parsed.aliases.contains(link.targetTitle))
             continue;
         const auto conflict = resolveLinkTarget(title, source);
         const bool ambiguous = !conflict.isEmpty() && conflict != oldPath
@@ -656,47 +716,15 @@ std::optional<QString> SqliteNoteRepository::readTemplate(const QString& path) c
     return QString::fromUtf8(file.readAll());
 }
 
-QVector<SearchHit> SqliteNoteRepository::searchNotes(const QString& input, const QString& tag) const
+QVector<QPair<int, QString>> SqliteNoteRepository::getNoteHeadings(const QString& path) const
 {
-    QVector<SearchHit> hits;
-    const auto term = input.trimmed();
-    if (!isOpen() || (term.isEmpty() && tag.isEmpty()))
-        return hits;
-    if (term.isEmpty()) {
-        for (const auto& note : getNotesByTag(tag))
-            hits.append(SearchHit{note.relPath, note.title, note.summary, note.tags, 1.0});
-        return hits;
+    QVector<QPair<int, QString>> result;
+    if (isOpen()) {
+        auto q = query(m_db, "SELECT line_no,heading FROM note_headings WHERE path=? ORDER BY line_no", {path});
+        while (q.next())
+            result.append(qMakePair(q.value(0).toInt(), q.value(1).toString()));
     }
-    const bool fts = term.toUcs4().size() >= 3;
-    QString sql = "SELECT n.path,n.title,body,";
-    sql += fts ? "-rank" : "1.0";
-    sql += " FROM notes_fts JOIN notes n ON n.id=notes_fts.rowid WHERE ";
-    QVariantList args;
-    if (fts) {
-        sql += "notes_fts MATCH ?";
-        args << "\"" + QString(term).replace("\"", "\"\"") + "\"";
-    } else {
-        sql += "(n.title LIKE ? ESCAPE '!' OR body LIKE ? ESCAPE '!')";
-        const auto pattern = "%" + QString(term).replace("!", "!!").replace("%", "!%")
-                                               .replace("_", "!_") + "%";
-        args << pattern << pattern;
-    }
-    if (!tag.isEmpty()) {
-        sql += " AND n.path IN (SELECT path FROM tags WHERE tag=?)";
-        args << tag;
-    }
-    auto q = query(m_db, sql + " ORDER BY 4 DESC,n.path", args);
-    while (q.next()) {
-        const auto path = q.value(0).toString();
-        const auto title = q.value(1).toString();
-        const auto body = q.value(2).toString();
-        const auto at = body.indexOf(term, 0, Qt::CaseInsensitive);
-        const auto start = qMax<qsizetype>(0, at - 36);
-        const auto end = at + term.size() + 54;
-        const auto snippet = at < 0 ? title : (start ? "…" : QString())
-            + body.mid(start, end - start).simplified() + (end < body.size() ? "…" : "");
-        hits.append(SearchHit{path, title, snippet, tagsFor(m_db, path), q.value(3).toDouble()});
-    }
-    return hits;
+    return result;
 }
+
 } // namespace miniobsidian

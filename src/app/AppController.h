@@ -73,6 +73,7 @@ private slots:
     void onReloadExternalRequested(const QString& relPath);
     void onAiSendRequested(const QString& prompt, bool includeLinkedNotes);
     void onAiActionApplyRequested(const miniobsidian::AiFileAction& action);
+    void onRenameTagRequested(const QString& oldTag, const QString& newTag);
     void executePendingSearch();
 
 private:

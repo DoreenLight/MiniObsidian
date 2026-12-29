@@ -652,6 +652,92 @@ private slots:
         }
         QVERIFY(foundInIndex);
     }
+
+    void testM3DefectsAndWiringRegression()
+    {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString vaultPath = tempDir.filePath(QStringLiteral("vault"));
+        QVERIFY(QDir().mkpath(vaultPath));
+
+        // Seed a CRLF note reproducing M3-01 & M3-02 from docs/DEFECTS.md
+        const QString dailyPath = vaultPath + QStringLiteral("/2026-12-29.md");
+        {
+            QFile f(dailyPath);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            const QByteArray crlfBytes =
+                QByteArray("- [ ] [[复习清单]]\r\n\r\n## 回顾\r\n正文记录\r\n#旧标签\r\n");
+            QCOMPARE(f.write(crlfBytes), crlfBytes.size());
+            f.close();
+        }
+
+        const QString previewTestPath = vaultPath + QStringLiteral("/预览对照.md");
+        {
+            QFile f(previewTestPath);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            const QByteArray crlfBytes =
+                QByteArray("# 预览对照\r\n参考 [[验收回顾]] 和 [[未建目标]]\r\n");
+            QCOMPARE(f.write(crlfBytes), crlfBytes.size());
+            f.close();
+        }
+
+        auto repoPtr = std::make_unique<miniobsidian::SqliteNoteRepository>();
+        auto* rawRepo = repoPtr.get();
+        auto enginePtr = std::make_unique<miniobsidian::DefaultKnowledgeEngine>();
+        auto* rawEngine = enginePtr.get();
+        miniobsidian::MainWindow window;
+        miniobsidian::AppController controller(std::move(repoPtr), std::move(enginePtr), &window);
+        QSignalSpy errorSpy(&controller, &miniobsidian::AppController::errorOccurred);
+
+        emit window.openVaultRequested(vaultPath);
+        QVERIFY(rawRepo->isOpen());
+
+        // 1. M3-01: CRLF refactor uses LF coordinates matching QPlainTextEdit::toPlainText()
+        emit window.noteSelected(QStringLiteral("2026-12-29.md"));
+        const QString lfReference = QStringLiteral("- [ ] [[复习清单]]\n\n## 回顾\n正文记录\n#旧标签\n");
+        const int selStart = lfReference.indexOf(QStringLiteral("## 回顾"));
+        const int selLength = QStringLiteral("## 回顾").size();
+        QVERIFY(selStart > 0);
+
+        emit window.refactorRequested(QStringLiteral("2026-12-29.md"),
+                                      selStart,
+                                      selLength,
+                                      QStringLiteral("验收回顾"));
+        const auto extracted = rawRepo->readNote(QStringLiteral("验收回顾.md"));
+        QVERIFY(extracted.has_value());
+        QVERIFY(extracted->content.contains(QStringLiteral("## 回顾")));
+        QVERIFY(!extracted->content.contains(QStringLiteral("复习清单")));
+
+        const auto updatedDaily = rawRepo->readNote(QStringLiteral("2026-12-29.md"));
+        QVERIFY(updatedDaily.has_value());
+        QVERIFY(updatedDaily->content.contains(QStringLiteral("- [ ] [[复习清单]]")));
+        QVERIFY(updatedDaily->content.contains(QStringLiteral("[[验收回顾]]")));
+
+        // 2. M3-02: CRLF note opens cleanly and renders wikilink:// & ?dangling=1
+        emit window.noteSelected(QStringLiteral("预览对照.md"));
+        QCOMPARE(controller.activeRelPath(), QStringLiteral("预览对照.md"));
+        const auto previewDoc = rawRepo->readNote(QStringLiteral("预览对照.md"));
+        QVERIFY(previewDoc.has_value());
+        QString lfContent = previewDoc->content;
+        lfContent.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+        const QString renderedPreview = rawEngine->toPreviewMarkdown(
+            lfContent,
+            [rawRepo](const QString& t) {
+                return rawRepo->resolveLinkTarget(t, QStringLiteral("预览对照.md"));
+            });
+        QVERIFY(renderedPreview.contains(QStringLiteral("wikilink://")));
+        QVERIFY(renderedPreview.contains(QStringLiteral("?dangling=1")));
+
+        // 3. M3 Tag Rename + Claudian cancel/undo signals
+        QVERIFY(!rawRepo->getNotesByTag(QStringLiteral("旧标签")).isEmpty());
+        emit window.renameTagRequested(QStringLiteral("旧标签"), QStringLiteral("新标签"));
+        QVERIFY(rawRepo->getNotesByTag(QStringLiteral("旧标签")).isEmpty());
+        QVERIFY(!rawRepo->getNotesByTag(QStringLiteral("新标签")).isEmpty());
+
+        emit window.aiCancelRequested();
+        emit window.aiUndoRequested();
+        QCOMPARE(errorSpy.count(), 0);
+    }
 };
 
 QTEST_MAIN(TestSmoke)

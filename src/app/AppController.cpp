@@ -17,6 +17,13 @@ namespace {
 
 constexpr int kMaxLinkedContextNotes = 12;
 
+QString normalizeLineEndingsToLf(QString text)
+{
+    text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    return text;
+}
+
 QString cleanWikilinkTarget(const QString& rawTarget)
 {
     QString target = rawTarget.trimmed();
@@ -67,6 +74,7 @@ void AppController::connectWindowSignals()
     }
 
     m_window->installEventFilter(this);
+    m_window->setAiConfig(m_aiConfig);
 
     connect(m_window, &MainWindow::openVaultRequested,
             this, &AppController::onOpenVaultRequested);
@@ -92,6 +100,18 @@ void AppController::connectWindowSignals()
             this, &AppController::onAiSendRequested);
     connect(m_window, &MainWindow::aiActionApplyRequested,
             this, &AppController::onAiActionApplyRequested);
+    connect(m_window, &MainWindow::aiConfigChanged,
+            this, [this](const AiConfig& config) {
+                setAiConfig(config, true);
+            });
+    connect(m_window, &MainWindow::aiCancelRequested,
+            this, &AppController::cancelAiRequest);
+    connect(m_window, &MainWindow::aiUndoRequested,
+            this, [this]() {
+                undoLastAiAction();
+            });
+    connect(m_window, &MainWindow::renameTagRequested,
+            this, &AppController::onRenameTagRequested);
 }
 
 void AppController::connectAiBackendSignals(IAiBackend* backend)
@@ -132,6 +152,11 @@ void AppController::connectAiBackendSignals(IAiBackend* backend)
                             for (const AiFileAction& action : actions) {
                                 onAiActionApplyRequested(action);
                             }
+                            if (m_window) {
+                                m_window->setAiStatus(QStringLiteral("已自动应用修改"));
+                            }
+                        } else if (m_window) {
+                            m_window->showAiActions(actions);
                         }
                     }
                 }
@@ -678,7 +703,8 @@ void AppController::onRefactorRequested(const QString& relPath,
         return;
     }
 
-    const RefactorResult res = m_engine->refactorSelection(doc->content, selStart, selLength, newTitle);
+    const QString lfContent = normalizeLineEndingsToLf(doc->content);
+    const RefactorResult res = m_engine->refactorSelection(lfContent, selStart, selLength, newTitle);
     const QString newRelPath = sanitizeRelativeNotePath(res.newNoteTitle, doc->meta.folderPath);
     if (newRelPath.isEmpty()) {
         emit errorOccurred(QStringLiteral("无效的新笔记标题: ") + newTitle);
@@ -873,6 +899,39 @@ bool AppController::undoLastAiAction()
     return true;
 }
 
+void AppController::onRenameTagRequested(const QString& oldTag, const QString& newTag)
+{
+    if (!m_repo || !m_repo->isOpen()) {
+        return;
+    }
+
+    flushPendingSaves();
+
+    QString err;
+    const int updated = m_repo->renameTagAcrossVault(oldTag, newTag, &err);
+    if (!err.isEmpty()) {
+        emit errorOccurred(err);
+        return;
+    }
+
+    if (updated > 0) {
+        const QStringList trackedKeys = m_loadedMtimeMs.keys();
+        for (const QString& key : trackedKeys) {
+            if (!m_dirtyNotes.contains(key)) {
+                const qint64 mtime = m_repo->getDiskMtimeMs(key);
+                if (mtime > 0) {
+                    m_loadedMtimeMs.insert(key, mtime);
+                }
+            }
+        }
+    }
+
+    refreshVaultViews();
+    if (!m_activeRelPath.isEmpty()) {
+        openAndRenderNote(m_activeRelPath);
+    }
+}
+
 void AppController::openAndRenderNote(const QString& relPath)
 {
     if (!m_repo || !m_repo->isOpen() || !m_engine || relPath.isEmpty()) {
@@ -886,18 +945,21 @@ void AppController::openAndRenderNote(const QString& relPath)
         return;
     }
 
+    NoteDocument displayDoc = *doc;
+    displayDoc.content = normalizeLineEndingsToLf(displayDoc.content);
+
     m_activeRelPath = relPath;
-    m_loadedMtimeMs.insert(relPath, doc->meta.mtimeMs);
+    m_loadedMtimeMs.insert(relPath, displayDoc.meta.mtimeMs);
     m_dirtyNotes.remove(relPath);
 
     const QString previewMd = m_engine->toPreviewMarkdown(
-        doc->content,
+        displayDoc.content,
         [this, &relPath](const QString& target) {
             return m_repo->resolveLinkTarget(target, relPath);
         });
 
     if (m_window) {
-        m_window->openNoteTab(*doc, previewMd);
+        m_window->openNoteTab(displayDoc, previewMd);
         m_window->hideExternalChangedBanner(relPath);
     }
     refreshActiveBacklinks(relPath);

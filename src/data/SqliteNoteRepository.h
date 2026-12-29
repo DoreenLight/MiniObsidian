@@ -61,6 +61,10 @@ public:
     QVector<SearchHit> searchNotes(const QString& query,
                                    const QString& tagFilter = {}) const override;
 
+    QVector<SearchHit> searchNotesAdvanced(const SearchQuerySpec& spec) const override;
+    QVector<UnlinkedMention> findUnlinkedMentions(const QString& relPath, int maxResults = 50) const override;
+    QVector<QPair<int, QString>> getNoteHeadings(const QString& relPath) const override;
+
 private:
     QString m_vaultRootPath;
     Q_DISABLE_COPY(SqliteNoteRepository)

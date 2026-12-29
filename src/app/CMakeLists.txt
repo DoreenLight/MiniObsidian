@@ -1,19 +1,30 @@
-add_executable(MiniObsidian
-    main.cpp
+add_library(miniobsidian_app_lib STATIC
     AppController.h
     AppController.cpp
     StubAiBackend.h
     StubAiBackend.cpp
 )
 
-target_link_libraries(MiniObsidian PRIVATE
+target_include_directories(miniobsidian_app_lib PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+)
+
+target_link_libraries(miniobsidian_app_lib PUBLIC
     miniobsidian_contracts
-    miniobsidian_data
-    miniobsidian_core
     miniobsidian_ui
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
-    Qt6::Sql
     Qt6::Network
+)
+
+add_executable(MiniObsidian
+    main.cpp
+)
+
+target_link_libraries(MiniObsidian PRIVATE
+    miniobsidian_app_lib
+    miniobsidian_data
+    miniobsidian_core
+    Qt6::Sql
 )

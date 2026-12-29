@@ -28,6 +28,13 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -Run
 
 > **路径提示**：因 Qt 6.8 `moc.exe` 对 Windows 中文目录存在编码问题，`scripts/build.ps1` 会自动通过纯英文目录联接处理中文路径；如需在 Qt Creator 内直接打开工程，建议克隆到纯英文路径（如 `D:\MiniObsidian`）。
 
+## 模块施工图
+
+- 数据 / 测试组（焦怡煖）：[docs/SPEC_DATA.md](docs/SPEC_DATA.md)
+- 核心组（黄曲月）：[docs/SPEC_CORE.md](docs/SPEC_CORE.md)
+- 界面组（王婷）：[docs/SPEC_UI.md](docs/SPEC_UI.md)
+- 团队总规范与边界：[AGENTS.md](AGENTS.md)
+
 ## 里程碑路线
 
 - **M0（骨架与契约冻结）**：工程结构、`src/contracts/`、跨机一键构建、FTS5 中文检索烟雾测试

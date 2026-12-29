@@ -153,12 +153,14 @@ if ($Clean -and (Test-Path $BuildDir)) {
     Remove-Item -Recurse -Force $BuildDir
 }
 
-& $CmakeExe -S $EffectiveRoot -B $BuildDir -G "Ninja" `
-    "-DCMAKE_BUILD_TYPE=$BuildType" `
-    "-DCMAKE_PREFIX_PATH=$QtPrefix" `
-    "-DCMAKE_CXX_COMPILER=$GxxExe" `
-    "-DCMAKE_MAKE_PROGRAM=$NinjaExe"
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+if (-not (Test-Path (Join-Path $BuildDir "build.ninja"))) {
+    & $CmakeExe -S $EffectiveRoot -B $BuildDir -G "Ninja" `
+        "-DCMAKE_BUILD_TYPE=$BuildType" `
+        "-DCMAKE_PREFIX_PATH=$QtPrefix" `
+        "-DCMAKE_CXX_COMPILER=$GxxExe" `
+        "-DCMAKE_MAKE_PROGRAM=$NinjaExe"
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
 
 & $CmakeExe --build $BuildDir --parallel
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

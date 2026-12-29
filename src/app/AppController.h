@@ -4,7 +4,13 @@
 #include "contracts/IKnowledgeEngine.h"
 #include "contracts/INoteRepository.h"
 
+#include <QHash>
 #include <QObject>
+#include <QSet>
+#include <QString>
+#include <QStringList>
+#include <QTimer>
+#include <QVector>
 #include <memory>
 
 namespace miniobsidian {
@@ -22,14 +28,76 @@ public:
                   QObject* parent = nullptr);
     ~AppController() override = default;
 
+    void setAiBackend(std::unique_ptr<IAiBackend> backend);
+    void setAiConfig(const AiConfig& config);
+    AiConfig aiConfig() const;
+
+    void setSaveDebounceMs(int ms);
+    void flushPendingSaves();
+    QStringList syncVaultFromDisk(bool checkExternalBanner = true);
+    bool undoLastAiAction();
+
+    QString activeRelPath() const;
+    bool isNoteDirty(const QString& relPath) const;
+
+    static QString sanitizeRelativeNotePath(const QString& rawPathOrTitle,
+                                            const QString& defaultFolder = {});
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
+signals:
+    void vaultSynced(const QStringList& changedPaths);
+    void noteOpened(const QString& relPath);
+    void noteSaved(const QString& relPath);
+    void externalConflictDetected(const QString& relPath);
+    void externalAutoReloaded(const QString& relPath);
+    void errorOccurred(const QString& message);
+
 private slots:
     void onOpenVaultRequested(const QString& vaultRootPath);
+    void onNoteSelected(const QString& relPath);
+    void onNoteSaveRequested(const QString& relPath, const QString& content);
+    void onCreateNoteRequested(const QString& relPath, const QString& templateRelPath);
+    void onDeleteNoteRequested(const QString& relPath);
+    void onWikilinkClicked(const QString& targetTitle);
+    void onSearchRequested(const QString& query, const QString& tagFilter);
+    void onRefactorRequested(const QString& relPath,
+                             int selStart,
+                             int selLength,
+                             const QString& newTitle);
+    void onReloadExternalRequested(const QString& relPath);
+    void onAiSendRequested(const QString& prompt, bool includeLinkedNotes);
+    void onAiActionApplyRequested(const miniobsidian::AiFileAction& action);
 
 private:
+    struct UndoSnapshot {
+        QString relPath;
+        bool existed = false;
+        QString previousContent;
+    };
+
+    void connectWindowSignals();
+    void connectAiBackendSignals();
+    bool saveNoteImmediate(const QString& relPath, const QString& content);
+    void openAndRenderNote(const QString& relPath);
+    void refreshVaultViews();
+    void refreshActiveBacklinks(const QString& relPath);
+
     std::unique_ptr<INoteRepository> m_repo;
     std::unique_ptr<IKnowledgeEngine> m_engine;
     std::unique_ptr<IAiBackend> m_aiBackend;
     MainWindow* m_window = nullptr;
+
+    AiConfig m_aiConfig;
+    QTimer m_saveDebounceTimer;
+    int m_saveDebounceMs = 500;
+
+    QString m_activeRelPath;
+    QHash<QString, qint64> m_loadedMtimeMs;
+    QSet<QString> m_dirtyNotes;
+    QHash<QString, QString> m_pendingSaves;
+    QVector<UndoSnapshot> m_undoSnapshots;
 };
 
 } // namespace miniobsidian

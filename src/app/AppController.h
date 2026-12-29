@@ -115,7 +115,6 @@ private:
     };
 
     void connectWindowSignals();
-    void connectOptionalWindowSignals();
     void connectAiBackendSignals(IAiBackend* backend);
     IAiBackend* activeAiBackend() const;
     bool saveNoteImmediate(const QString& relPath, const QString& content);
@@ -140,7 +139,7 @@ private:
     QTimer m_saveDebounceTimer;
     int m_saveDebounceMs = 500;
     QTimer m_searchDebounceTimer;
-    int m_searchDebounceMs = 180;
+    int m_searchDebounceMs = 0;
     QString m_pendingSearchQuery;
     QString m_pendingSearchTag;
 

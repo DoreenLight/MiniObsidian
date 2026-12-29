@@ -47,30 +47,6 @@ SplitWikilink splitWikilinkTarget(const QString& rawTarget)
     return {target.trimmed(), anchor};
 }
 
-bool connectIfSignalExists(QObject* sender,
-                           const char* signalSig,
-                           QObject* receiver,
-                           const char* slotSig)
-{
-    if (!sender || !receiver || !signalSig || !slotSig) {
-        return false;
-    }
-    const QByteArray normSignal = QMetaObject::normalizedSignature(signalSig + 1);
-    if (sender->metaObject()->indexOfSignal(normSignal.constData()) < 0) {
-        return false;
-    }
-    return static_cast<bool>(QObject::connect(sender, signalSig, receiver, slotSig));
-}
-
-bool hasWindowSlot(MainWindow* win, const char* sig)
-{
-    if (!win || !sig) {
-        return false;
-    }
-    const QByteArray norm = QMetaObject::normalizedSignature(sig);
-    return win->metaObject()->indexOfMethod(norm.constData()) >= 0;
-}
-
 QVector<QPair<int, QString>> extractHeadingsFromMarkdown(const QString& rawMarkdown)
 {
     QVector<QPair<int, QString>> headings;
@@ -230,44 +206,20 @@ void AppController::connectWindowSignals()
             });
     connect(m_window, &MainWindow::renameTagRequested,
             this, &AppController::onRenameTagRequested);
-
-    connectOptionalWindowSignals();
-}
-
-void AppController::connectOptionalWindowSignals()
-{
-    if (!m_window) {
-        return;
-    }
-
-    connectIfSignalExists(m_window,
-                          SIGNAL(noteLineSelected(QString,int,QString)),
-                          this,
-                          SLOT(onNoteLineSelected(QString,int,QString)));
-    connectIfSignalExists(m_window,
-                          SIGNAL(wikilinkClickedWithAnchor(QString,QString)),
-                          this,
-                          SLOT(onWikilinkClickedWithAnchor(QString,QString)));
-    connectIfSignalExists(m_window,
-                          SIGNAL(hoverPreviewRequested(QString,QString)),
-                          this,
-                          SLOT(onHoverPreviewRequested(QString,QString)));
-    connectIfSignalExists(m_window,
-                          SIGNAL(livePreviewRequested(QString,QString)),
-                          this,
-                          SLOT(onLivePreviewRequested(QString,QString)));
-    connectIfSignalExists(m_window,
-                          SIGNAL(graphOptionsChanged(miniobsidian::GraphFilterOptions)),
-                          this,
-                          SLOT(onGraphOptionsChanged(miniobsidian::GraphFilterOptions)));
-    connectIfSignalExists(m_window,
-                          SIGNAL(linkUnlinkedMentionRequested(miniobsidian::UnlinkedMention,QString)),
-                          this,
-                          SLOT(onLinkUnlinkedMentionRequested(miniobsidian::UnlinkedMention,QString)));
-    connectIfSignalExists(m_window,
-                          SIGNAL(noteHeadingsRequested(QString)),
-                          this,
-                          SLOT(onNoteHeadingsRequested(QString)));
+    connect(m_window, &MainWindow::noteLineSelected,
+            this, &AppController::onNoteLineSelected);
+    connect(m_window, &MainWindow::wikilinkClickedWithAnchor,
+            this, &AppController::onWikilinkClickedWithAnchor);
+    connect(m_window, &MainWindow::hoverPreviewRequested,
+            this, &AppController::onHoverPreviewRequested);
+    connect(m_window, &MainWindow::livePreviewRequested,
+            this, &AppController::onLivePreviewRequested);
+    connect(m_window, &MainWindow::graphOptionsChanged,
+            this, &AppController::onGraphOptionsChanged);
+    connect(m_window, &MainWindow::linkUnlinkedMentionRequested,
+            this, &AppController::onLinkUnlinkedMentionRequested);
+    connect(m_window, &MainWindow::noteHeadingsRequested,
+            this, &AppController::onNoteHeadingsRequested);
 }
 
 void AppController::connectAiBackendSignals(IAiBackend* backend)
@@ -618,15 +570,7 @@ void AppController::onNoteSelected(const QString& relPath)
         m_activeRelPath.clear();
         if (m_window) {
             m_window->setBacklinks({}, {}, {});
-            if (hasWindowSlot(m_window, "setUnlinkedMentions(QString,QVector<miniobsidian::UnlinkedMention>)")) {
-                const QVector<UnlinkedMention> emptyMentions;
-                QMetaObject::invokeMethod(
-                    m_window,
-                    "setUnlinkedMentions",
-                    Qt::DirectConnection,
-                    Q_ARG(QString, QString()),
-                    Q_ARG(QVector<miniobsidian::UnlinkedMention>, emptyMentions));
-            }
+            m_window->setUnlinkedMentions({}, {});
         }
         emit unlinkedMentionsReady({}, {});
         emit noteOpened(QString());
@@ -849,14 +793,8 @@ void AppController::onWikilinkClickedWithAnchor(const QString& targetTitle, cons
         if (!finalAnchor.isEmpty()) {
             const int line = findHeadingLine(resolved, finalAnchor);
             if (line >= 0) {
-                if (m_window && hasWindowSlot(m_window, "openNoteAtLine(QString,int,QString)")) {
-                    QMetaObject::invokeMethod(
-                        m_window,
-                        "openNoteAtLine",
-                        Qt::DirectConnection,
-                        Q_ARG(QString, resolved),
-                        Q_ARG(int, line),
-                        Q_ARG(QString, finalAnchor));
+                if (m_window) {
+                    m_window->openNoteAtLine(resolved, line, finalAnchor);
                 }
                 emit noteLineNavigationRequested(resolved, line, finalAnchor);
             }
@@ -885,14 +823,8 @@ void AppController::onNoteLineSelected(const QString& relPath,
         openAndRenderNote(relPath);
     }
 
-    if (m_window && hasWindowSlot(m_window, "openNoteAtLine(QString,int,QString)")) {
-        QMetaObject::invokeMethod(
-            m_window,
-            "openNoteAtLine",
-            Qt::DirectConnection,
-            Q_ARG(QString, relPath),
-            Q_ARG(int, lineNumber),
-            Q_ARG(QString, highlightTerm));
+    if (m_window) {
+        m_window->openNoteAtLine(relPath, lineNumber, highlightTerm);
     }
     emit noteLineNavigationRequested(relPath, lineNumber, highlightTerm);
 }
@@ -934,12 +866,8 @@ void AppController::onHoverPreviewRequested(const QString& targetTitle, const QS
         }
     }
 
-    if (m_window && hasWindowSlot(m_window, "setHoverPreviewData(miniobsidian::HoverPreviewData)")) {
-        QMetaObject::invokeMethod(
-            m_window,
-            "setHoverPreviewData",
-            Qt::DirectConnection,
-            Q_ARG(miniobsidian::HoverPreviewData, data));
+    if (m_window) {
+        m_window->setHoverPreviewData(data);
     }
     emit hoverPreviewReady(data);
 }
@@ -957,13 +885,8 @@ void AppController::onLivePreviewRequested(const QString& relPath, const QString
             return m_repo->resolveLinkTarget(target, relPath);
         });
 
-    if (m_window && hasWindowSlot(m_window, "setLivePreviewMarkdown(QString,QString)")) {
-        QMetaObject::invokeMethod(
-            m_window,
-            "setLivePreviewMarkdown",
-            Qt::DirectConnection,
-            Q_ARG(QString, relPath),
-            Q_ARG(QString, previewMd));
+    if (m_window) {
+        m_window->setLivePreviewMarkdown(relPath, previewMd);
     }
     emit livePreviewReady(relPath, previewMd);
 }
@@ -1029,13 +952,8 @@ void AppController::onNoteHeadingsRequested(const QString& targetTitle)
         headings = collectHeadingTexts(targetRelPath);
     }
 
-    if (m_window && hasWindowSlot(m_window, "setNoteHeadings(QString,QStringList)")) {
-        QMetaObject::invokeMethod(
-            m_window,
-            "setNoteHeadings",
-            Qt::DirectConnection,
-            Q_ARG(QString, targetTitle),
-            Q_ARG(QStringList, headings));
+    if (m_window) {
+        m_window->setNoteHeadings(targetTitle, headings);
     }
     emit noteHeadingsReady(targetTitle, headings);
 }
@@ -1419,12 +1337,8 @@ void AppController::dispatchAsyncGraphRecompute()
     const GraphFilterOptions options = m_graphOptions;
     const quint64 generation = m_graphGeneration->fetch_add(1, std::memory_order_acq_rel) + 1;
 
-    if (m_window && hasWindowSlot(m_window, "setGraphLoading(bool)")) {
-        QMetaObject::invokeMethod(
-            m_window,
-            "setGraphLoading",
-            Qt::DirectConnection,
-            Q_ARG(bool, true));
+    if (m_window) {
+        m_window->setGraphLoading(true);
     }
 
     QPointer<AppController> self(this);
@@ -1461,13 +1375,7 @@ void AppController::onAsyncGraphLayoutFinished(quint64 generation, const GraphDa
 
     m_graphDirty = false;
     if (m_window) {
-        if (hasWindowSlot(m_window, "setGraphLoading(bool)")) {
-            QMetaObject::invokeMethod(
-                m_window,
-                "setGraphLoading",
-                Qt::DirectConnection,
-                Q_ARG(bool, false));
-        }
+        m_window->setGraphLoading(false);
         m_window->setGraphData(graph);
     }
     emit graphLayoutReady(graph);
@@ -1484,14 +1392,7 @@ void AppController::refreshActiveBacklinks(const QString& relPath)
     const QVector<UnlinkedMention> mentions = m_repo->findUnlinkedMentions(relPath, 50);
 
     m_window->setBacklinks(relPath, outgoing, incoming);
-    if (hasWindowSlot(m_window, "setUnlinkedMentions(QString,QVector<miniobsidian::UnlinkedMention>)")) {
-        QMetaObject::invokeMethod(
-            m_window,
-            "setUnlinkedMentions",
-            Qt::DirectConnection,
-            Q_ARG(QString, relPath),
-            Q_ARG(QVector<miniobsidian::UnlinkedMention>, mentions));
-    }
+    m_window->setUnlinkedMentions(relPath, mentions);
     emit unlinkedMentionsReady(relPath, mentions);
 }
 

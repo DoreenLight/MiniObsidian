@@ -1,0 +1,17 @@
+BasedOnStyle: WebKit
+Language: Cpp
+Standard: c++17
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ColumnLimit: 110
+PointerAlignment: Left
+ReferenceAlignment: Left
+BreakBeforeBraces: Linux
+NamespaceIndentation: None
+AccessModifierOffset: -4
+SortIncludes: CaseSensitive
+IncludeBlocks: Preserve
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortIfStatementsOnASingleLine: Never
+AlwaysBreakTemplateDeclarations: Yes

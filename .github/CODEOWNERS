@@ -1,0 +1,24 @@
+# MiniObsidian 目录负责人配置（CODEOWNERS）
+# 任何跨模块修改或涉及公共契约的 PR 将自动请求对应负责人审阅
+
+*                   @DoreenLight
+
+# 架构、冻结契约、集成总装与工程配置
+/src/contracts/     @DoreenLight
+/src/app/           @DoreenLight
+/scripts/           @DoreenLight
+/.github/           @DoreenLight
+/CMakeLists.txt     @DoreenLight
+
+# 界面组
+/src/ui/            @JujUbeeeeR
+
+# 核心组
+/src/core/          @hqy-1
+/tests/test_core/   @hqy-1
+
+# 数据 / 测试组
+/src/data/          @Jiao-Yixuan18
+/tests/test_data/   @Jiao-Yixuan18
+/tests/sample_vault/ @Jiao-Yixuan18
+/docs/DEFECTS.md    @Jiao-Yixuan18

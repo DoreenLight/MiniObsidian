@@ -1,0 +1,28 @@
+# Normalize line endings across Windows/Qt/VS Code/CLion to eliminate LF/CRLF noise
+* text=auto eol=lf
+
+# Windows PowerShell & Batch scripts require CRLF
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Source, docs & config files use LF
+*.h text eol=lf
+*.cpp text eol=lf
+*.txt text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
+.clang-format text eol=lf
+.editorconfig text eol=lf
+
+# Binary assets
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.db binary
+*.sqlite binary
+*.exe binary
+*.dll binary

@@ -5,8 +5,6 @@ add_library(miniobsidian_app_lib STATIC
     AppController.cpp
     HttpApiAiBackend.h
     HttpApiAiBackend.cpp
-    StubAiBackend.h
-    StubAiBackend.cpp
 )
 
 target_include_directories(miniobsidian_app_lib PUBLIC
@@ -38,7 +36,5 @@ add_executable(MiniObsidian WIN32
 
 target_link_libraries(MiniObsidian PRIVATE
     miniobsidian_app_lib
-    miniobsidian_data
     miniobsidian_core
-    Qt6::Sql
 )

@@ -3018,10 +3018,19 @@ void MainWindow::showRightPage(int page)
 
 void MainWindow::showHelpDialog()
 {
+    QString ver = QCoreApplication::applicationVersion();
+    if (ver.isEmpty()) {
+#ifdef MINIOBSIDIAN_VERSION
+        ver = QStringLiteral(MINIOBSIDIAN_VERSION);
+#else
+        ver = QStringLiteral("3.3.0");
+#endif
+    }
     QMessageBox::information(
         this,
         QStringLiteral("MiniObsidian 快捷键"),
         QStringLiteral(
+            "MiniObsidian v%1\n\n"
             "• Ctrl+O：快速切换笔记\n"
             "• Ctrl+P：命令面板\n"
             "• Ctrl+N：新建笔记\n"
@@ -3029,7 +3038,64 @@ void MainWindow::showHelpDialog()
             "• Ctrl+Shift+F：全局搜索\n"
             "• Ctrl+Shift+B：快速切换明暗主题\n"
             "• Alt+← / Alt+→：后退 / 前进\n"
-            "• Ctrl++ / Ctrl+- / Ctrl+0：正文缩放"));
+            "• Ctrl++ / Ctrl+- / Ctrl+0：正文缩放")
+            .arg(ver));
+}
+
+void MainWindow::showAboutDialog()
+{
+    QString ver = QCoreApplication::applicationVersion();
+    if (ver.isEmpty()) {
+#ifdef MINIOBSIDIAN_VERSION
+        ver = QStringLiteral(MINIOBSIDIAN_VERSION);
+#else
+        ver = QStringLiteral("3.3.0");
+#endif
+    }
+#ifdef NDEBUG
+    const QString buildConfig = QStringLiteral("Release");
+#else
+    const QString buildConfig = QStringLiteral("Debug");
+#endif
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+    const QString editorEngine = QStringLiteral("Qt WebEngine (CodeMirror 6)");
+#else
+    const QString editorEngine = QStringLiteral("Qt Widgets");
+#endif
+    QString sqlDrivers = QCoreApplication::instance()
+                             ? QCoreApplication::instance()
+                                   ->property("miniobsidianSqlDrivers")
+                                   .toString()
+                             : QString();
+    if (sqlDrivers.isEmpty()) {
+        sqlDrivers = QStringLiteral("未探测");
+    }
+    QString logPath = QCoreApplication::instance()
+                          ? QCoreApplication::instance()
+                                ->property("miniobsidianLogFilePath")
+                                .toString()
+                          : QString();
+    if (logPath.isEmpty()) {
+        logPath = QStringLiteral("未启用");
+    }
+
+    QMessageBox::about(
+        this,
+        QStringLiteral("关于 MiniObsidian"),
+        QStringLiteral(
+            "MiniObsidian\n"
+            "版本：v%1\n"
+            "Qt 运行时：%2\n"
+            "构建配置：%3\n"
+            "编辑器引擎：%4\n"
+            "SQL 驱动：%5\n"
+            "运行日志：%6")
+            .arg(ver,
+                 QString::fromLatin1(qVersion()),
+                 buildConfig,
+                 editorEngine,
+                 sqlDrivers,
+                 logPath));
 }
 
 void MainWindow::openSettingsMenu()
@@ -3044,6 +3110,8 @@ void MainWindow::openSettingsMenu()
     connect(readableAct, &QAction::toggled, this, &MainWindow::setReadableLineLength);
     menu.addSeparator();
     menu.addAction(QStringLiteral("切换或打开知识库目录…"), this, &MainWindow::chooseVaultDirectory);
+    menu.addSeparator();
+    menu.addAction(QStringLiteral("关于 MiniObsidian…"), this, &MainWindow::showAboutDialog);
     menu.exec(QCursor::pos());
 }
 

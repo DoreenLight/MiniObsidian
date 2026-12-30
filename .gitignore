@@ -1,6 +1,9 @@
 # Build outputs
 build/
 build-msvc/
+build-*/
+dist/
+logs/
 cmake-build-*/
 out/
 editor-web/node_modules/

@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(MiniObsidian VERSION 0.1.0 LANGUAGES CXX)
+project(MiniObsidian VERSION 3.3.0 LANGUAGES CXX)
+
+add_compile_definitions(MINIOBSIDIAN_VERSION="${PROJECT_VERSION}")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -28,3 +30,21 @@ add_subdirectory(src/data)
 add_subdirectory(src/core)
 add_subdirectory(src/ui)
 add_subdirectory(src/app)
+
+include(GNUInstallDirs)
+install(TARGETS MiniObsidian
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/sample_vault")
+    install(DIRECTORY tests/sample_vault
+        DESTINATION ${CMAKE_INSTALL_BINDIR}
+    )
+endif()
+install(FILES README.md LICENSE
+    DESTINATION .
+)
+
+set(CPACK_PACKAGE_NAME "MiniObsidian")
+set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+set(CPACK_GENERATOR "ZIP")
+include(CPack)

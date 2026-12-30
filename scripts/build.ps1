@@ -2,14 +2,23 @@ param(
     [switch]$Test,
     [switch]$Run,
     [switch]$Deploy,
+    [switch]$Package,
     [switch]$Clean,
     [ValidateSet("MinGW", "MSVC")]
     [string]$Toolchain = "MinGW",
     [switch]$EnableWebEngine,
-    [string]$BuildType = "Debug"
+    [ValidateSet("Debug", "Release")]
+    [string]$BuildType = "Release"
 )
 
 $ErrorActionPreference = "Stop"
+
+if ($Package) {
+    if ($BuildType -ne "Release") {
+        throw "Packaging requires -BuildType Release (never ship Debug builds)."
+    }
+    $Deploy = $true
+}
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 
@@ -31,7 +40,9 @@ if ($RepoRoot -match '[^\x00-\x7F]') {
     $EffectiveRoot = $linkPath
 }
 
-$BuildDir = Join-Path $EffectiveRoot ($(if ($Toolchain -eq "MSVC") { "build-msvc" } else { "build" }))
+$BuildTag = $BuildType.ToLowerInvariant()
+$BuildDir = Join-Path $EffectiveRoot ($(if ($Toolchain -eq "MSVC") { "build-msvc-$BuildTag" } else { "build-mingw-$BuildTag" }))
+$script:VsInstallPath = $null
 
 function Import-Vs2022Env {
     $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -42,6 +53,7 @@ function Import-Vs2022Env {
     if (-not $vsPath) {
         $vsPath = & $vswhere -latest -property installationPath
     }
+    $script:VsInstallPath = $vsPath
     $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
     if (-not (Test-Path $vcvars)) {
         throw "Could not locate vcvars64.bat under '$vsPath'."
@@ -181,7 +193,7 @@ $env:QT_PLUGIN_PATH = $QtPlugins
 $WebEngineFlag = if ($EnableWebEngine) { "ON" } else { "OFF" }
 
 Write-Host "=== MiniObsidian Build Environment ==="
-Write-Host "Toolchain  : $Toolchain (WebEngine=$WebEngineFlag)"
+Write-Host "Toolchain  : $Toolchain ($BuildType, WebEngine=$WebEngineFlag)"
 Write-Host "WorkRoot   : $EffectiveRoot"
 Write-Host "BuildDir   : $BuildDir"
 Write-Host "QtPrefix   : $QtPrefix"
@@ -210,6 +222,10 @@ if (-not $NeedConfigure -and (Test-Path $CacheFile)) {
     if ($weLine -and ($weLine.Matches[0].Groups[1].Value.Trim() -ne $WebEngineFlag)) {
         $NeedConfigure = $true
     }
+    $btLine = Select-String -Path $CacheFile -Pattern '^CMAKE_BUILD_TYPE:STRING=(.*)$' | Select-Object -First 1
+    if ($btLine -and ($btLine.Matches[0].Groups[1].Value.Trim() -ne $BuildType)) {
+        $NeedConfigure = $true
+    }
 }
 
 if ($NeedConfigure) {
@@ -227,17 +243,29 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $AppDir = Join-Path $BuildDir "src\app"
 $ExePath = Join-Path $AppDir "MiniObsidian.exe"
-$HasQtDll = (Test-Path (Join-Path $AppDir "Qt6Core.dll")) -or (Test-Path (Join-Path $AppDir "Qt6Cored.dll"))
+$ExpectedCoreDll = if ($BuildType -eq "Debug") { "Qt6Cored.dll" } else { "Qt6Core.dll" }
+$HasQtDll = Test-Path (Join-Path $AppDir $ExpectedCoreDll)
+
 if (($Deploy -or -not $HasQtDll) -and (Test-Path $ExePath)) {
     $WindeployExe = Join-Path $QtBin "windeployqt6.exe"
     if (-not (Test-Path $WindeployExe)) {
         $WindeployExe = Join-Path $QtBin "windeployqt.exe"
     }
     if (Test-Path $WindeployExe) {
-        Write-Host "=== Deploying Qt runtime DLLs ($Toolchain) ==="
-        & $WindeployExe --no-translations --no-opengl-sw --dir $AppDir $ExePath
+        Write-Host "=== Deploying Qt runtime DLLs ($Toolchain / $BuildType) ==="
+        $deployArgs = @(
+            $(if ($BuildType -eq "Debug") { "--debug" } else { "--release" }),
+            "--no-translations",
+            "--no-opengl-sw"
+        )
+        if ($Toolchain -eq "MSVC") {
+            $deployArgs += "--compiler-runtime"
+        }
+        $deployArgs += @("--dir", $AppDir, $ExePath)
+        & $WindeployExe @deployArgs
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
+
     if ($Toolchain -eq "MinGW" -and $MingwBin) {
         foreach ($dll in @("libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll")) {
             $srcDll = Join-Path $MingwBin $dll
@@ -246,24 +274,170 @@ if (($Deploy -or -not $HasQtDll) -and (Test-Path $ExePath)) {
                 Copy-Item $srcDll $dstDll -Force
             }
         }
-    }
-    $sqlDir = Join-Path $AppDir "sqldrivers"
-    $hasSqlite = (Test-Path (Join-Path $sqlDir "qsqlite.dll")) -or (Test-Path (Join-Path $sqlDir "qsqlited.dll"))
-    if (-not $hasSqlite) {
-        New-Item -ItemType Directory -Path $sqlDir -Force | Out-Null
-        foreach ($sDll in @("qsqlite.dll", "qsqlited.dll")) {
-            $srcSql = Join-Path $QtPlugins "sqldrivers\$sDll"
-            if (Test-Path $srcSql) {
-                Copy-Item $srcSql (Join-Path $sqlDir $sDll) -Force
+    } elseif ($Toolchain -eq "MSVC" -and $BuildType -eq "Release" -and $script:VsInstallPath) {
+        $crtDir = Get-ChildItem (Join-Path $script:VsInstallPath "VC\Redist\MSVC") -Directory -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending |
+            ForEach-Object { Join-Path $_.FullName "x64\Microsoft.VC143.CRT" } |
+            Where-Object { Test-Path $_ } |
+            Select-Object -First 1
+        if ($crtDir) {
+            foreach ($dll in @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "concrt140.dll")) {
+                $srcDll = Join-Path $crtDir $dll
+                if (Test-Path $srcDll) {
+                    Copy-Item $srcDll (Join-Path $AppDir $dll) -Force
+                }
             }
         }
     }
+
+    $sqlDllName = if ($BuildType -eq "Debug") { "qsqlited.dll" } else { "qsqlite.dll" }
+    $sqlDir = Join-Path $AppDir "sqldrivers"
+    if (-not (Test-Path (Join-Path $sqlDir $sqlDllName))) {
+        New-Item -ItemType Directory -Path $sqlDir -Force | Out-Null
+        $srcSql = Join-Path $QtPlugins "sqldrivers\$sqlDllName"
+        if (Test-Path $srcSql) {
+            Copy-Item $srcSql (Join-Path $sqlDir $sqlDllName) -Force
+        }
+    }
+
+    $platformDllName = if ($BuildType -eq "Debug") { "qwindowsd.dll" } else { "qwindows.dll" }
+    $platformDll = Join-Path $AppDir "platforms\$platformDllName"
+    $sqliteDll = Join-Path $sqlDir $sqlDllName
+    if (-not (Test-Path $platformDll)) {
+        throw "Deployment check failed: missing $platformDll"
+    }
+    if (-not (Test-Path $sqliteDll)) {
+        throw "Deployment check failed: missing $sqliteDll"
+    }
+    New-Item -ItemType Directory -Path (Join-Path $AppDir "logs") -Force | Out-Null
 }
 
 if ($Test) {
-    Write-Host "=== Running CTest ==="
-    & $CtestExe --test-dir $BuildDir --output-on-failure
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    if (Test-Path (Join-Path $BuildDir "CTestTestfile.cmake")) {
+        Write-Host "=== Running CTest ==="
+        & $CtestExe --test-dir $BuildDir --output-on-failure
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+
+    if (-not (Test-Path $ExePath)) {
+        throw "Executable not found for self-check: $ExePath"
+    }
+    Write-Host "=== Running MiniObsidian --self-check ==="
+    $proc = Start-Process -FilePath $ExePath -ArgumentList "--self-check" -Wait -PassThru
+    $logFile = Join-Path $AppDir "logs\miniobsidian.log"
+    if (Test-Path $logFile) {
+        Get-Content $logFile -Tail 8 | ForEach-Object { Write-Host $_ }
+    }
+    if ($proc.ExitCode -ne 0) {
+        throw "MiniObsidian --self-check failed with exit code $($proc.ExitCode)"
+    }
+}
+
+if ($Package) {
+    $Version = "3.3.0"
+    $rootCmake = Join-Path $RepoRoot "CMakeLists.txt"
+    if (Test-Path $rootCmake) {
+        $verMatch = Select-String -Path $rootCmake -Pattern 'project\(MiniObsidian\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)' | Select-Object -First 1
+        if ($verMatch) {
+            $Version = $verMatch.Matches[0].Groups[1].Value
+        }
+    }
+
+    $DistRoot = Join-Path $RepoRoot "dist"
+    New-Item -ItemType Directory -Path $DistRoot -Force | Out-Null
+    $PkgBaseName = "MiniObsidian-v$Version-win64-$($Toolchain.ToLowerInvariant())"
+    $StageDir = Join-Path $DistRoot $PkgBaseName
+    $ZipPath = Join-Path $DistRoot "$PkgBaseName.zip"
+
+    if (Test-Path $StageDir) {
+        Remove-Item -Recurse -Force $StageDir
+    }
+    New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
+
+    Write-Host "=== Staging Release Package: $StageDir ==="
+    $ExcludeDirs = @("CMakeFiles", "logs")
+    $ExcludeFileRegex = '\.(obj|lib|exp|ilk|pdb|a|rc|res|i)$|^CTestTestfile\.cmake$|^cmake_install\.cmake$'
+    Get-ChildItem -Path $AppDir | ForEach-Object {
+        if ($_.PSIsContainer) {
+            if (($ExcludeDirs -notcontains $_.Name) -and ($_.Name -notlike "*_autogen")) {
+                Copy-Item $_.FullName (Join-Path $StageDir $_.Name) -Recurse -Force
+            }
+        } else {
+            if ($_.Name -notmatch $ExcludeFileRegex) {
+                Copy-Item $_.FullName (Join-Path $StageDir $_.Name) -Force
+            }
+        }
+    }
+
+    New-Item -ItemType Directory -Path (Join-Path $StageDir "logs") -Force | Out-Null
+
+    $SampleVaultSrc = Join-Path $RepoRoot "tests\sample_vault"
+    if (Test-Path $SampleVaultSrc) {
+        Copy-Item $SampleVaultSrc (Join-Path $StageDir "sample_vault") -Recurse -Force
+    }
+
+    foreach ($docFile in @("README.md", "LICENSE")) {
+        $srcDoc = Join-Path $RepoRoot $docFile
+        if (Test-Path $srcDoc) {
+            Copy-Item $srcDoc (Join-Path $StageDir $docFile) -Force
+        }
+    }
+
+    if ($Toolchain -eq "MSVC") {
+        $qtVcredistDir = Join-Path $QtRoot "vcredist"
+        if (Test-Path $qtVcredistDir) {
+            $redistExe = Get-ChildItem -Path $qtVcredistDir -Filter "*x64*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($redistExe) {
+                $stageRedist = Join-Path $StageDir "vcredist"
+                New-Item -ItemType Directory -Path $stageRedist -Force | Out-Null
+                Copy-Item $redistExe.FullName (Join-Path $stageRedist $redistExe.Name) -Force
+            }
+        }
+    }
+
+    $GuideText = [System.Text.RegularExpressions.Regex]::Unescape((@(
+        "MiniObsidian v$Version ($Toolchain / Release)",
+        "=============================================",
+        "",
+        "1. \u542f\u52a8\u7a0b\u5e8f",
+        "   \u53cc\u51fb MiniObsidian.exe \u542f\u52a8\u684c\u9762\u7aef\uff1b\u9996\u6b21\u4f7f\u7528\u53ef\u9009\u62e9\u4efb\u610f\u672c\u5730 Markdown \u77e5\u8bc6\u5e93\u76ee\u5f55\u4f5c\u4e3a Vault\u3002",
+        "",
+        "2. SQLite \u9a71\u52a8\u4e0e\u8bfb\u5199\u81ea\u68c0",
+        "   \u5728\u5f53\u524d\u76ee\u5f55\u6267\u884c\u4ee5\u4e0b\u547d\u4ee4\uff0c\u53ef\u6821\u9a8c QSQLITE \u9a71\u52a8\u3001\u78c1\u76d8\u5efa\u8868\u3001\u8bb0\u5f55\u8bfb\u5199\u4e0e FTS5 \u4e2d\u6587\u68c0\u7d22\uff1a",
+        "     MiniObsidian.exe --self-check",
+        "   \u9000\u51fa\u7801\u4e3a 0 \u8868\u793a\u5168\u90e8\u901a\u8fc7\uff0c\u8be6\u7ec6\u8f93\u51fa\u8bb0\u5f55\u5728 logs\\miniobsidian.log\u3002",
+        "",
+        "3. \u8fd0\u884c\u65e5\u5fd7\u4e0e\u6392\u969c",
+        "   - \u8fd0\u884c\u65e5\u5fd7\u4f4d\u7f6e\uff1alogs\\miniobsidian.log\uff08\u8d85\u8fc7 2MB \u81ea\u52a8\u8f6e\u8f6c\uff09\u3002",
+        "   - \u8bbe\u7f6e\u83dc\u5355 -> \u5173\u4e8e MiniObsidian \u53ef\u67e5\u770b\u7248\u672c\u53f7\u3001Qt \u8fd0\u884c\u65f6\u3001\u7f16\u8f91\u5668\u5f15\u64ce\u3001SQL \u9a71\u52a8\u53ca\u65e5\u5fd7\u8def\u5f84\u3002",
+        "   - \u82e5\u5728\u5e72\u51c0\u673a\u5668\u542f\u52a8\u63d0\u793a\u7f3a\u5c11 VC++ \u8fd0\u884c\u5e93\uff08\u4ec5 MSVC \u7248\u53ef\u80fd\u9700\u8981\uff09\uff0c\u8bf7\u5b89\u88c5 vcredist\\ \u4e0b\u7684\u8fd0\u884c\u5e93\u6216\u6700\u65b0 VC++ x64 Redistributable\u3002"
+    ) -join "`r`n"))
+    $guideName = [System.Text.RegularExpressions.Regex]::Unescape("\u4f7f\u7528\u8bf4\u660e.txt")
+    $utf8Bom = New-Object System.Text.UTF8Encoding($true)
+    [System.IO.File]::WriteAllText((Join-Path $StageDir $guideName), $GuideText, $utf8Bom)
+
+    # Ensure zero Qt Debug DLLs leaked into the Release package
+    $debugDllNames = @(
+        "Qt6Cored.dll", "Qt6Guid.dll", "Qt6Widgetsd.dll", "Qt6Sqld.dll",
+        "Qt6Networkd.dll", "Qt6Qmld.dll", "Qt6Quickd.dll", "Qt6Svgd.dll",
+        "Qt6WebEngineCored.dll", "Qt6WebEngineWidgetsd.dll", "Qt6WebChanneld.dll",
+        "qwindowsd.dll", "qsqlited.dll", "qsvgd.dll", "qjpegd.dll"
+    )
+    $leakedDebugDlls = Get-ChildItem -Path $StageDir -Recurse -File -Include $debugDllNames -ErrorAction SilentlyContinue
+    if ($leakedDebugDlls.Count -gt 0) {
+        $names = ($leakedDebugDlls | ForEach-Object { $_.FullName }) -join ", "
+        throw "Release package contains Qt Debug DLL(s): $names"
+    }
+
+    if (Test-Path $ZipPath) {
+        Remove-Item -Force $ZipPath
+    }
+    Compress-Archive -Path (Join-Path $StageDir "*") -DestinationPath $ZipPath -Force
+    $zipInfo = Get-Item $ZipPath
+    $hash = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash
+    $sizeMb = [Math]::Round($zipInfo.Length / 1MB, 2)
+    Write-Host "Package Ready: $ZipPath ($sizeMb MB)"
+    Write-Host "SHA256       : $hash"
 }
 
 if ($Run) {

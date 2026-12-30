@@ -10,7 +10,7 @@
 
 ---
 
-## 核心特性（v3.0）
+## 核心特性（v3.3.0）
 
 - **Typewriter 暖纸工作台与双分屏**：无边框融合多标签页、固定标签页与水平/垂直递归分屏；右侧栏支持独立上下双分屏（右上可搜索树形大纲/反链/出链/标签，右下日历 ⇄ Claudian AI）。
 - **CodeMirror 6 离线 Live Preview 引擎**：基于 Qt WebEngine 打包 CodeMirror 6 + KaTeX + Mermaid + Highlight.js，并保留 MinGW QWidget 纯原生兜底；文档顶部一体滚动呈现 **Inline Title**（直接重命名）、可视化 **笔记属性表单**（读写 `.obsidian/types.json` 与无损 YAML）及 **3 日日记轮播导航卡**。
@@ -49,20 +49,24 @@ flowchart LR
 
 ## 快速构建与运行（Windows 11 + Qt 6.8）
 
-因 Qt 6.8 `moc.exe` 对 Windows 中文路径敏感，`scripts/build.ps1` 会自动建立纯英文 NTFS 目录联接；**如需启用 WebEngine 完整特性请使用 MSVC 2022 工具链，两种工具链请勿并发运行**：
+因 Qt 6.8 `moc.exe` 对 Windows 中文路径敏感，`scripts/build.ps1` 会自动建立纯英文 NTFS 目录联接；**如需启用 WebEngine 完整特性请使用 MSVC 2022 工具链，两种工具链请勿并发运行**。脚本默认使用 `Release` 构建，并按工具链与配置隔离构建目录（`build-msvc-release` / `build-mingw-release`）：
 
 ```powershell
-# 1. 完整特性版（MSVC 2022 + Qt WebEngine + CodeMirror 6 + 打包运行时 + 运行全部 CTest）
-powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -Toolchain MSVC -EnableWebEngine -Deploy -Test
+# 1. 完整特性版（MSVC 2022 + Qt WebEngine + CodeMirror 6 + 部署 + --self-check 自检 + 打 Release ZIP 包）
+powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -Toolchain MSVC -BuildType Release -EnableWebEngine -Deploy -Test -Package
 
 # 启动 MSVC 版桌面端
-Start-Process .\build-msvc\src\app\MiniObsidian.exe
+Start-Process .\build-msvc-release\src\app\MiniObsidian.exe
 
-# 2. 轻量兜底版（MinGW 13.1.0 + QWidget 预览，编译 + 部署 + 全部 CTest）
-powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -Deploy -Test
+# 2. 轻量兜底版（MinGW 13.1.0 + QWidget 预览，编译 + 部署 + --self-check 自检 + 打 Release ZIP 包）
+powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -Toolchain MinGW -BuildType Release -Deploy -Test -Package
+
+# 3. 单独执行 SQLite 驱动与建表/FTS5 四步自检（结果写入 logs/miniobsidian.log）
+.\dist\MiniObsidian-v3.3.0-win64-msvc\MiniObsidian.exe --self-check
 ```
 
 > 若修改了 `editor-web/src/` 前端代码，请先进入 `editor-web` 目录执行 `npm run build` 重新生成 `resources/editor/editor.bundle.js`。
+> 最终交付压缩包及校验码生成在 `dist/` 目录（不纳入 Git 版本库）。
 
 ---
 
@@ -71,7 +75,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -Deploy -Test
 - 协作指南与提交流程：[CONTRIBUTING.md](CONTRIBUTING.md) · 许可证：[LICENSE](LICENSE)
 - 团队与 AI 协作铁律：[AGENTS.md](AGENTS.md) · 目录负责人：[CODEOWNERS](.github/CODEOWNERS)
 - 模块施工图：[数据/测试组 SPEC_DATA.md](docs/SPEC_DATA.md) · [核心组 SPEC_CORE.md](docs/SPEC_CORE.md) · [界面组 SPEC_UI.md](docs/SPEC_UI.md) · [v3.0 路线图](docs/V3_ROADMAP.md)
-- 集成与质量台账：[组装清单 ASSEMBLY_LOG.md](docs/ASSEMBLY_LOG.md) · [联调缺陷表 DEFECTS.md](docs/DEFECTS.md)
+- 集成与质量台账：[组装清单 ASSEMBLY_LOG.md](docs/ASSEMBLY_LOG.md) · [联调缺陷表 DEFECTS.md](docs/DEFECTS.md) · [迭代记录 Sprints.md](docs/Sprints.md) · [交付验收表 DELIVERY_ACCEPTANCE.md](docs/DELIVERY_ACCEPTANCE.md)
 
 ---
 

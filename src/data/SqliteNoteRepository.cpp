@@ -291,6 +291,13 @@ bool SqliteNoteRepository::openVault(const QString& path, QString* error)
         || !root.mkpath(".miniobsidian"))
         return fail(error, "Invalid vault cache directory");
 
+    if (!QSqlDatabase::isDriverAvailable(QStringLiteral("QSQLITE"))) {
+        return fail(error,
+                    QStringLiteral("QSQLITE driver not loaded (available drivers: [%1]). "
+                                   "Please check sqldrivers/qsqlite.dll.")
+                        .arg(QSqlDatabase::drivers().join(QStringLiteral(", "))));
+    }
+
     m_db = QSqlDatabase::addDatabase("QSQLITE", QUuid::createUuid().toString());
     m_db.setDatabaseName(index.absoluteFilePath());
     if (!m_db.open()) {

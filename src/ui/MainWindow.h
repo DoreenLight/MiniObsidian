@@ -246,6 +246,7 @@ private:
     void selectRightTopPage(int index);
     void selectRightBottomPage(int index);
     void showHelpDialog();
+    void showAboutDialog();
     void openSettingsMenu();
     void showGraphTab();
     void chooseVaultDirectory();

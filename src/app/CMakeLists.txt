@@ -30,7 +30,7 @@ if(WIN32)
     list(APPEND MINIOBSIDIAN_APP_SOURCES app_icon.rc)
 endif()
 
-add_executable(MiniObsidian WIN32
+qt_add_executable(MiniObsidian WIN32
     ${MINIOBSIDIAN_APP_SOURCES}
 )
 

@@ -1961,6 +1961,33 @@ window.miniObsidianBridge = {
       view.dispatch({ effects: setEmbedRefreshEffect.of(key) });
     }
   },
+  invalidateEmbeds(suffixFilter) {
+    const suffix = String(suffixFilter || "").trim().toLowerCase();
+    const shouldDrop = (key) => {
+      if (!suffix) return true;
+      const target = String(key || "").split("#")[0].trim().toLowerCase();
+      return target.endsWith(suffix);
+    };
+    let removed = false;
+    for (const k of Array.from(embedCache.keys())) {
+      if (shouldDrop(k)) {
+        embedCache.delete(k);
+        removed = true;
+      }
+    }
+    for (const k of Array.from(embedRequestedKeys.values())) {
+      if (shouldDrop(k)) {
+        embedRequestedKeys.delete(k);
+        removed = true;
+      }
+    }
+    if (!removed) return;
+    if (currentMode === "reading") {
+      renderReadingPane();
+    } else if (view && currentMode === "live") {
+      view.dispatch({ effects: setEmbedRefreshEffect.of("__invalidate__") });
+    }
+  },
   setKnownTitles(titles) {
     knownTitles = new Set((titles || []).map(normalizeTitleKey));
     if (view) view.dispatch({});

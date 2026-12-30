@@ -610,6 +610,14 @@ void WebNoteEditor::setEmbedContent(const QString& key, const QString& markdown)
     }
 }
 
+void WebNoteEditor::invalidateEmbeds(const QString& suffixFilter)
+{
+    if (m_ready) {
+        runJs(QStringLiteral("window.miniObsidianBridge?.invalidateEmbeds(%1);")
+                  .arg(jsQuote(suffixFilter)));
+    }
+}
+
 void WebNoteEditor::setPropertyTypes(const QJsonObject& types)
 {
     m_propertyTypes = types;

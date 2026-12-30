@@ -51,6 +51,19 @@ public:
         m_hasJournal = hasJournal;
         m_colors = colors;
         setText(QString::number(date.day()));
+        static const QStringList kWeekdays = {
+            QStringLiteral("周一"), QStringLiteral("周二"), QStringLiteral("周三"),
+            QStringLiteral("周四"), QStringLiteral("周五"), QStringLiteral("周六"),
+            QStringLiteral("周日")
+        };
+        const int dow = date.dayOfWeek();
+        const QString weekday = (dow >= 1 && dow <= 7) ? kWeekdays.at(dow - 1) : QString();
+        setToolTip(QStringLiteral("%1（%2）%3 · %4")
+                       .arg(date.toString(QStringLiteral("yyyy-MM-dd")),
+                            weekday,
+                            isToday ? QStringLiteral(" 今天") : QString(),
+                            hasJournal ? QStringLiteral("已有日记，点击打开")
+                                       : QStringLiteral("点击创建日记")));
         update();
     }
 

@@ -1958,6 +1958,17 @@ void NoteTab::setEmbedContent(const QString& key, const QString& markdown)
 #endif
 }
 
+void NoteTab::invalidateEmbeds(const QString& suffixFilter)
+{
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+    if (m_webEditor) {
+        m_webEditor->invalidateEmbeds(suffixFilter);
+    }
+#else
+    Q_UNUSED(suffixFilter);
+#endif
+}
+
 void NoteTab::setLivePreviewMarkdown(const QString& previewMarkdown)
 {
     const bool changed = (m_previewSource != previewMarkdown);

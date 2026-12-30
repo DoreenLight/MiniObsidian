@@ -2461,6 +2461,7 @@ void AppController::onAiActionApplyRequested(const AiFileAction& action)
     m_undoSnapshots.push_back(snapshot);
     if (m_window) {
         m_window->setAiUndoDepth(m_undoSnapshots.size());
+        m_window->appendAiAppliedFileChip(normPath, action.description);
     }
     const qint64 diskMtime = m_repo->getDiskMtimeMs(normPath);
     if (diskMtime > 0) {
@@ -2808,6 +2809,7 @@ void AppController::refreshOpenBaseViews()
             BaseQueryEngine::evaluateFile(*m_repo, entry.first, entry.second, m_activeRelPath);
         m_window->updateOpenBaseTableTab(result);
     }
+    m_window->invalidateOpenNoteEmbeds(QStringLiteral(".base"));
 }
 
 void AppController::scheduleAsyncGraphRecompute(int delayMs)

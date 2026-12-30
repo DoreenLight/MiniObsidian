@@ -45,6 +45,7 @@ public:
     void setCompletionItems(const QJsonArray& items);
     void setHeadings(const QString& targetTitle, const QStringList& headings);
     void setEmbedContent(const QString& key, const QString& markdown);
+    void invalidateEmbeds(const QString& suffixFilter = {});
     void setPropertyTypes(const QJsonObject& types);
     void setHotkeys(const QJsonObject& keymap);
     void insertText(const QString& text);

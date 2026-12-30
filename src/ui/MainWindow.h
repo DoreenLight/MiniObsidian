@@ -99,6 +99,7 @@ public slots:
     // Claudian v2.1 / v3.0 additions (non-breaking).
     void appendAiThinkingChunk(const QString& delta);
     void appendAiToolEvent(const miniobsidian::AiToolEvent& event);
+    void appendAiAppliedFileChip(const QString& relPath, const QString& label = {});
     void setAiConversationList(const QVector<QPair<QString, QString>>& sessions,
                                const QString& activeSessionId);
     void setAiSessionList(const QVector<miniobsidian::AiSessionMeta>& sessions,
@@ -116,6 +117,7 @@ public slots:
                              const QVector<miniobsidian::UnlinkedMention>& mentions);
     void setNoteHeadings(const QString& targetTitle, const QStringList& headings);
     void setEmbedContent(const QString& fromRelPath, const QString& key, const QString& markdown);
+    void invalidateOpenNoteEmbeds(const QString& suffixFilter = {});
     void setGraphLoading(bool loading);
     void setAttachments(const QStringList& attachmentRelPaths);
     void openBaseTableTab(const miniobsidian::BaseTableResult& result);

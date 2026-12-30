@@ -3277,6 +3277,78 @@ private slots:
         QVERIFY(copied.contains(QStringLiteral("| A | 已完成 | 5 |")));
         QVERIFY(!copied.contains(QStringLiteral("| B |")));
     }
+
+    void testPhaseFInlineEmbedInvalidationAiJumpChipAndCalendarTooltips()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString vault = dir.path();
+
+        auto writeVaultFile = [&](const QString& relPath, const QByteArray& bytes) {
+            const QString abs = vault + QLatin1Char('/') + relPath;
+            QVERIFY(QDir().mkpath(QFileInfo(abs).absolutePath()));
+            QFile f(abs);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write(bytes);
+        };
+
+        writeVaultFile(QStringLiteral("04. 日记周记/01. 日记/2026-12-19.md"),
+                       QByteArray("---\njournal: 日记\njournal-date: 2026-12-19\n---\n\n# 2026-12-19\n"));
+        writeVaultFile(QStringLiteral("目标.base"),
+                       QByteArray("views:\n  - type: table\n    name: 全部\n    order:\n      - file.name\n"));
+
+        miniobsidian::MainWindow window;
+        auto repo = std::make_unique<miniobsidian::SqliteNoteRepository>();
+        auto engine = std::make_unique<miniobsidian::DefaultKnowledgeEngine>();
+        miniobsidian::AppController controller(std::move(repo), std::move(engine), &window);
+        emit window.openVaultRequested(vault);
+        QCoreApplication::processEvents();
+
+        // 1. Journal calendar day tooltips
+        auto* cal = window.findChild<miniobsidian::JournalCalendarWidget*>();
+        QVERIFY(cal != nullptr);
+        cal->setSelectedDate(QDate(2026, 12, 19));
+        QCoreApplication::processEvents();
+
+        bool foundDay19 = false;
+        bool foundDay20 = false;
+        for (auto* btn : cal->findChildren<QToolButton*>()) {
+            const QString tip = btn->toolTip();
+            if (tip.contains(QStringLiteral("2026-12-19")) && tip.contains(QStringLiteral("已有日记，点击打开"))) {
+                foundDay19 = true;
+            } else if (tip.contains(QStringLiteral("2026-12-20")) && tip.contains(QStringLiteral("点击创建日记"))) {
+                foundDay20 = true;
+            }
+        }
+        QVERIFY(foundDay19);
+        QVERIFY(foundDay20);
+
+        // 2. Claudian applied-file quick-jump chip
+        miniobsidian::AiFileAction act;
+        act.type = miniobsidian::AiActionType::CreateNote;
+        act.targetRelPath = QStringLiteral("AI新建.md");
+        act.content = QStringLiteral("# AI新建\n正文\n![[目标.base]]\n");
+        act.description = QStringLiteral("创建测试");
+        emit window.aiActionApplyRequested(act);
+        QCoreApplication::processEvents();
+
+        QToolButton* jumpChip = nullptr;
+        for (auto* btn : window.findChildren<QToolButton*>(QStringLiteral("AiAppliedFileChip"))) {
+            if (btn->property("targetRelPath").toString() == QStringLiteral("AI新建.md")) {
+                jumpChip = btn;
+                break;
+            }
+        }
+        QVERIFY(jumpChip != nullptr);
+        jumpChip->click();
+        QCoreApplication::processEvents();
+        QCOMPARE(controller.activeRelPath(), QStringLiteral("AI新建.md"));
+
+        // 3. Inline .base embed invalidation across open NoteTabs runs cleanly
+        window.invalidateOpenNoteEmbeds(QStringLiteral(".base"));
+        QCoreApplication::processEvents();
+        QCOMPARE(controller.activeRelPath(), QStringLiteral("AI新建.md"));
+    }
 };
 
 QTEST_MAIN(TestSmoke)

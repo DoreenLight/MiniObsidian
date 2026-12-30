@@ -121,6 +121,7 @@ public:
     void setCompletionItems(const QVector<CompletionItem>& items);
     void setHeadings(const QString& targetTitle, const QStringList& headings);
     void setEmbedContent(const QString& key, const QString& markdown);
+    void invalidateEmbeds(const QString& suffixFilter = {});
     void setLivePreviewMarkdown(const QString& previewMarkdown);
     void setHoverPreviewData(const miniobsidian::HoverPreviewData& data);
     void showPageFind();

@@ -6943,6 +6943,36 @@ void MainWindow::appendAiToolEvent(const AiToolEvent& event)
     scrollAiToBottom();
 }
 
+void MainWindow::appendAiAppliedFileChip(const QString& relPath, const QString& label)
+{
+    if (!m_aiChatLayout || relPath.isEmpty()) {
+        return;
+    }
+    auto* row = new QWidget(m_aiChatBody);
+    auto* hbox = new QHBoxLayout(row);
+    hbox->setContentsMargins(0, 2, 0, 2);
+    hbox->setSpacing(6);
+
+    auto* chipBtn = new QToolButton(row);
+    chipBtn->setObjectName(QStringLiteral("AiAppliedFileChip"));
+    chipBtn->setText(QStringLiteral("✓ 已写入 · %1").arg(QFileInfo(relPath).fileName()));
+    chipBtn->setToolTip(label.isEmpty() ? relPath : (relPath + QStringLiteral(" — ") + label));
+    chipBtn->setCursor(Qt::PointingHandCursor);
+    chipBtn->setProperty("targetRelPath", relPath);
+    chipBtn->setStyleSheet(QStringLiteral(
+        "QToolButton#AiAppliedFileChip { border: 1px solid rgba(123,108,217,0.45); "
+        "border-radius: 10px; padding: 2px 8px; font-size: 11px; }"
+        "QToolButton#AiAppliedFileChip:hover { border-color: #7b6cd9; }"));
+    connect(chipBtn, &QToolButton::clicked, this, [this, relPath]() {
+        emit noteSelected(relPath);
+    });
+    hbox->addWidget(chipBtn);
+    hbox->addStretch(1);
+
+    m_aiChatLayout->insertWidget(qMax(0, m_aiChatLayout->count() - 1), row);
+    scrollAiToBottom();
+}
+
 void MainWindow::flushAiStreamRender()
 {
     if (m_aiRenderTimer) {
@@ -7421,6 +7451,20 @@ void MainWindow::setEmbedContent(const QString& fromRelPath, const QString& key,
 {
     if (NoteTab* tab = noteTabAt(fromRelPath)) {
         tab->setEmbedContent(key, markdown);
+    }
+}
+
+void MainWindow::invalidateOpenNoteEmbeds(const QString& suffixFilter)
+{
+    for (QTabWidget* tabs : allPanes()) {
+        if (!tabs) {
+            continue;
+        }
+        for (int i = 0; i < tabs->count(); ++i) {
+            if (auto* tab = qobject_cast<NoteTab*>(tabs->widget(i))) {
+                tab->invalidateEmbeds(suffixFilter);
+            }
+        }
     }
 }
 

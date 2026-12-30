@@ -227,95 +227,47 @@ void AppController::connectWindowSignals()
     m_window->installEventFilter(this);
     m_window->setAiConfig(m_aiConfig);
 
-    connect(m_window, &MainWindow::openVaultRequested,
-            this, &AppController::onOpenVaultRequested);
-    connect(m_window, &MainWindow::noteSelected,
-            this, &AppController::onNoteSelected);
-    connect(m_window, &MainWindow::noteSaveRequested,
-            this, &AppController::onNoteSaveRequested);
-    connect(m_window, &MainWindow::createNoteRequested,
-            this, &AppController::onCreateNoteRequested);
-    connect(m_window, &MainWindow::renameNoteRequested,
-            this, &AppController::onRenameNoteRequested);
-    connect(m_window, &MainWindow::deleteNoteRequested,
-            this, &AppController::onDeleteNoteRequested);
-    connect(m_window, &MainWindow::createFolderRequested,
-            this, &AppController::onCreateFolderRequested);
-    connect(m_window, &MainWindow::renameFolderRequested,
-            this, &AppController::onRenameFolderRequested);
-    connect(m_window, &MainWindow::deleteFolderRequested,
-            this, &AppController::onDeleteFolderRequested);
-    connect(m_window, &MainWindow::baseTableRequested,
-            this, &AppController::onBaseTableRequested);
-    connect(m_window, &MainWindow::wikilinkClicked,
-            this, &AppController::onWikilinkClicked);
-    connect(m_window, &MainWindow::searchRequested,
-            this, &AppController::onSearchRequested);
-    connect(m_window, &MainWindow::searchAdvancedRequested,
-            this, &AppController::onSearchAdvancedRequested);
-    connect(m_window, &MainWindow::vaultReplaceRequested,
-            this, &AppController::onVaultReplaceRequested);
-    connect(m_window, &MainWindow::refactorRequested,
-            this, &AppController::onRefactorRequested);
-    connect(m_window, &MainWindow::reloadExternalRequested,
-            this, &AppController::onReloadExternalRequested);
-    connect(m_window, &MainWindow::aiSendRequested,
-            this, &AppController::onAiSendRequested);
-    connect(m_window, &MainWindow::aiSendWithContextRequested,
-            this, &AppController::onAiSendWithContextRequested);
-    connect(m_window, &MainWindow::aiNewConversationRequested,
-            this, &AppController::onAiNewConversationRequested);
-    connect(m_window, &MainWindow::aiSelectConversationRequested,
-            this, &AppController::onAiSelectConversationRequested);
-    connect(m_window, &MainWindow::aiRenameConversationRequested,
-            this, &AppController::onAiRenameConversationRequested);
-    connect(m_window, &MainWindow::aiToggleArchiveConversationRequested,
-            this, &AppController::onAiToggleArchiveConversationRequested);
-    connect(m_window, &MainWindow::aiDeleteConversationRequested,
-            this, &AppController::onAiDeleteConversationRequested);
-    connect(m_window, &MainWindow::aiExportConversationRequested,
-            this, &AppController::onAiExportConversationRequested);
-    connect(m_window, &MainWindow::aiRegenerateRequested,
-            this, &AppController::onAiRegenerateRequested);
-    connect(m_window, &MainWindow::aiActionApplyRequested,
-            this, &AppController::onAiActionApplyRequested);
-    connect(m_window, &MainWindow::aiConfigChanged,
-            this, [this](const AiConfig& config) {
-                setAiConfig(config, true);
-            });
-    connect(m_window, &MainWindow::aiTestConnectionRequested,
-            this, &AppController::onAiTestConnectionRequested);
-    connect(m_window, &MainWindow::aiTestCancelRequested,
-            this, &AppController::cancelAiConnectionTest);
-    connect(m_window, &MainWindow::aiCancelRequested,
-            this, &AppController::cancelAiRequest);
-    connect(m_window, &MainWindow::aiUndoRequested,
-            this, [this]() {
-                undoLastAiAction();
-            });
-    connect(m_window, &MainWindow::renameTagRequested,
-            this, &AppController::onRenameTagRequested);
-    connect(m_window, &MainWindow::noteLineSelected,
-            this, &AppController::onNoteLineSelected);
-    connect(m_window, &MainWindow::wikilinkClickedWithAnchor,
-            this, &AppController::onWikilinkClickedWithAnchor);
-    connect(m_window, &MainWindow::hoverPreviewRequested,
-            this, &AppController::onHoverPreviewRequested);
-    connect(m_window, &MainWindow::livePreviewRequested,
-            this, &AppController::onLivePreviewRequested);
-    connect(m_window, &MainWindow::graphOptionsChanged,
-            this, &AppController::onGraphOptionsChanged);
-    connect(m_window, &MainWindow::linkUnlinkedMentionRequested,
-            this, &AppController::onLinkUnlinkedMentionRequested);
-    connect(m_window, &MainWindow::noteHeadingsRequested,
-            this, &AppController::onNoteHeadingsRequested);
-    connect(m_window, &MainWindow::embedRequested,
-            this, &AppController::onEmbedRequested);
-    connect(m_window, &MainWindow::aboutToClose,
-            this, [this]() {
-                flushPendingSaves();
-                saveWorkspaceState();
-            });
+    connect(m_window, &MainWindow::openVaultRequested, this, &AppController::onOpenVaultRequested);
+    connect(m_window, &MainWindow::noteSelected, this, &AppController::onNoteSelected);
+    connect(m_window, &MainWindow::noteSaveRequested, this, &AppController::onNoteSaveRequested);
+    connect(m_window, &MainWindow::createNoteRequested, this, &AppController::onCreateNoteRequested);
+    connect(m_window, &MainWindow::renameNoteRequested, this, &AppController::onRenameNoteRequested);
+    connect(m_window, &MainWindow::deleteNoteRequested, this, &AppController::onDeleteNoteRequested);
+    connect(m_window, &MainWindow::createFolderRequested, this, &AppController::onCreateFolderRequested);
+    connect(m_window, &MainWindow::renameFolderRequested, this, &AppController::onRenameFolderRequested);
+    connect(m_window, &MainWindow::deleteFolderRequested, this, &AppController::onDeleteFolderRequested);
+    connect(m_window, &MainWindow::baseTableRequested, this, &AppController::onBaseTableRequested);
+    connect(m_window, &MainWindow::wikilinkClicked, this, &AppController::onWikilinkClicked);
+    connect(m_window, &MainWindow::searchRequested, this, &AppController::onSearchRequested);
+    connect(m_window, &MainWindow::searchAdvancedRequested, this, &AppController::onSearchAdvancedRequested);
+    connect(m_window, &MainWindow::vaultReplaceRequested, this, &AppController::onVaultReplaceRequested);
+    connect(m_window, &MainWindow::refactorRequested, this, &AppController::onRefactorRequested);
+    connect(m_window, &MainWindow::reloadExternalRequested, this, &AppController::onReloadExternalRequested);
+    connect(m_window, &MainWindow::aiSendRequested, this, &AppController::onAiSendRequested);
+    connect(m_window, &MainWindow::aiSendWithContextRequested, this, &AppController::onAiSendWithContextRequested);
+    connect(m_window, &MainWindow::aiNewConversationRequested, this, &AppController::onAiNewConversationRequested);
+    connect(m_window, &MainWindow::aiSelectConversationRequested, this, &AppController::onAiSelectConversationRequested);
+    connect(m_window, &MainWindow::aiRenameConversationRequested, this, &AppController::onAiRenameConversationRequested);
+    connect(m_window, &MainWindow::aiToggleArchiveConversationRequested, this, &AppController::onAiToggleArchiveConversationRequested);
+    connect(m_window, &MainWindow::aiDeleteConversationRequested, this, &AppController::onAiDeleteConversationRequested);
+    connect(m_window, &MainWindow::aiExportConversationRequested, this, &AppController::onAiExportConversationRequested);
+    connect(m_window, &MainWindow::aiRegenerateRequested, this, &AppController::onAiRegenerateRequested);
+    connect(m_window, &MainWindow::aiActionApplyRequested, this, &AppController::onAiActionApplyRequested);
+    connect(m_window, &MainWindow::aiConfigChanged, this, [this](const AiConfig& cfg) { setAiConfig(cfg, true); });
+    connect(m_window, &MainWindow::aiTestConnectionRequested, this, &AppController::onAiTestConnectionRequested);
+    connect(m_window, &MainWindow::aiTestCancelRequested, this, &AppController::cancelAiConnectionTest);
+    connect(m_window, &MainWindow::aiCancelRequested, this, &AppController::cancelAiRequest);
+    connect(m_window, &MainWindow::aiUndoRequested, this, [this]() { undoLastAiAction(); });
+    connect(m_window, &MainWindow::renameTagRequested, this, &AppController::onRenameTagRequested);
+    connect(m_window, &MainWindow::noteLineSelected, this, &AppController::onNoteLineSelected);
+    connect(m_window, &MainWindow::wikilinkClickedWithAnchor, this, &AppController::onWikilinkClickedWithAnchor);
+    connect(m_window, &MainWindow::hoverPreviewRequested, this, &AppController::onHoverPreviewRequested);
+    connect(m_window, &MainWindow::livePreviewRequested, this, &AppController::onLivePreviewRequested);
+    connect(m_window, &MainWindow::graphOptionsChanged, this, &AppController::onGraphOptionsChanged);
+    connect(m_window, &MainWindow::linkUnlinkedMentionRequested, this, &AppController::onLinkUnlinkedMentionRequested);
+    connect(m_window, &MainWindow::noteHeadingsRequested, this, &AppController::onNoteHeadingsRequested);
+    connect(m_window, &MainWindow::embedRequested, this, &AppController::onEmbedRequested);
+    connect(m_window, &MainWindow::aboutToClose, this, [this]() { flushPendingSaves(); saveWorkspaceState(); });
 }
 
 void AppController::connectAiBackendSignals(IAiBackend* backend)
@@ -447,67 +399,19 @@ void AppController::setAiBackend(std::unique_ptr<IAiBackend> backend)
 void AppController::setAiConfig(const AiConfig& config, bool persist)
 {
     m_aiConfig = config;
-    if (persist) {
-        AiConfigStore::save(config);
-    }
-}
-
-AiConfig AppController::aiConfig() const
-{
-    return m_aiConfig;
+    if (persist) { AiConfigStore::save(config); }
 }
 
 void AppController::cancelAiRequest()
 {
-    if (IAiBackend* backend = activeAiBackend()) {
-        backend->cancel();
-    }
-}
-
-void AppController::setSaveDebounceMs(int ms)
-{
-    m_saveDebounceMs = qMax(0, ms);
-    m_saveDebounceTimer.setInterval(m_saveDebounceMs);
-}
-
-void AppController::setSearchDebounceMs(int ms)
-{
-    m_searchDebounceMs = qMax(0, ms);
-    m_searchDebounceTimer.setInterval(m_searchDebounceMs);
-}
-
-void AppController::setGraphDebounceMs(int ms)
-{
-    m_graphDebounceMs = qMax(0, ms);
-    m_graphDebounceTimer.setInterval(m_graphDebounceMs);
-}
-
-void AppController::setGraphFilterOptions(const GraphFilterOptions& options)
-{
-    m_graphOptions = options;
-}
-
-GraphFilterOptions AppController::graphFilterOptions() const
-{
-    return m_graphOptions;
+    if (IAiBackend* backend = activeAiBackend()) { backend->cancel(); }
 }
 
 void AppController::requestGraphRefresh(bool immediate)
 {
-    if (!m_repo || !m_repo->isOpen() || !m_engine) {
-        return;
+    if (m_repo && m_repo->isOpen() && m_engine) {
+        scheduleAsyncGraphRecompute(immediate ? 0 : m_graphDebounceMs);
     }
-    scheduleAsyncGraphRecompute(immediate ? 0 : m_graphDebounceMs);
-}
-
-bool AppController::isGraphDirty() const
-{
-    return m_graphDirty;
-}
-
-QString AppController::activeRelPath() const
-{
-    return m_activeRelPath;
 }
 
 bool AppController::isNoteDirty(const QString& relPath) const
@@ -1792,12 +1696,7 @@ void AppController::syncAiConversationsToWindow()
     metas.reserve(m_aiConversations.size());
     for (const AiConversation& conv : m_aiConversations) {
         list.push_back({conv.id, conv.title});
-        AiSessionMeta meta;
-        meta.id = conv.id;
-        meta.title = conv.title;
-        meta.updatedAtMs = conv.updatedAtMs;
-        meta.archived = conv.archived;
-        metas.push_back(meta);
+        metas.push_back({conv.id, conv.title, conv.updatedAtMs, conv.archived});
     }
     m_window->setAiConversationList(list, m_activeAiSessionId);
     m_window->setAiSessionList(metas, m_activeAiSessionId);
@@ -1805,77 +1704,55 @@ void AppController::syncAiConversationsToWindow()
 
 QString AppController::sessionsStoragePath() const
 {
-    if (m_repo && m_repo->isOpen() && !m_repo->vaultRootPath().isEmpty()) {
-        return QDir(m_repo->vaultRootPath()).filePath(QStringLiteral(".miniobsidian/claudian_sessions.json"));
-    }
-    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-    if (dir.isEmpty()) {
-        return {};
-    }
-    return QDir(dir).filePath(QStringLiteral("claudian_sessions.json"));
-}
-
-void AppController::loadAiConversations()
-{
     if (!qEnvironmentVariableIsSet("MINIOBSIDIAN_FORCE_SESSION_STORE")
         && (QStandardPaths::isTestModeEnabled()
             || qEnvironmentVariableIsSet("MINIOBSIDIAN_DISABLE_SESSION_STORE")
             || QCoreApplication::applicationName().startsWith(QLatin1String("test_")))) {
-        return;
+        return {};
     }
+    if (m_repo && m_repo->isOpen() && !m_repo->vaultRootPath().isEmpty()) {
+        return QDir(m_repo->vaultRootPath()).filePath(QStringLiteral(".miniobsidian/claudian_sessions.json"));
+    }
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    return dir.isEmpty() ? QString() : QDir(dir).filePath(QStringLiteral("claudian_sessions.json"));
+}
+
+void AppController::loadAiConversations()
+{
     const QString filePath = sessionsStoragePath();
-    if (filePath.isEmpty()) {
-        return;
-    }
     QFile f(filePath);
-    if (!f.open(QIODevice::ReadOnly)) {
+    if (filePath.isEmpty() || !f.open(QIODevice::ReadOnly)) {
         return;
     }
     const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
     if (!doc.isObject()) {
         return;
     }
-    const QJsonArray arr = doc.object().value(QStringLiteral("sessions")).toArray();
-    for (const QJsonValue& val : arr) {
+    for (const QJsonValue& val : doc.object().value(QStringLiteral("sessions")).toArray()) {
         const QJsonObject obj = val.toObject();
         AiConversation conv;
         conv.id = obj.value(QStringLiteral("id")).toString();
         conv.title = obj.value(QStringLiteral("title")).toString();
         conv.updatedAtMs = obj.value(QStringLiteral("updatedAtMs")).toInteger(0);
-        if (conv.updatedAtMs <= 0) {
-            conv.updatedAtMs = QDateTime::currentMSecsSinceEpoch();
-        }
+        if (conv.updatedAtMs <= 0) { conv.updatedAtMs = QDateTime::currentMSecsSinceEpoch(); }
         conv.archived = obj.value(QStringLiteral("archived")).toBool(false);
-        if (conv.id.isEmpty()) {
-            continue;
-        }
-        const QJsonArray msgs = obj.value(QStringLiteral("messages")).toArray();
-        for (const QJsonValue& mv : msgs) {
+        if (conv.id.isEmpty()) { continue; }
+        for (const QJsonValue& mv : obj.value(QStringLiteral("messages")).toArray()) {
             const QJsonObject mo = mv.toObject();
             const QString role = mo.value(QStringLiteral("role")).toString();
             const QString content = mo.value(QStringLiteral("content")).toString();
-            if (!role.isEmpty() && !content.isEmpty()) {
-                conv.messages.push_back(AiMessage{role, content});
-            }
+            if (!role.isEmpty() && !content.isEmpty()) { conv.messages.push_back(AiMessage{role, content}); }
         }
         m_aiConversations.push_back(conv);
     }
     if (!m_aiConversations.isEmpty()) {
         m_activeAiSessionId = doc.object().value(QStringLiteral("activeId")).toString();
-        if (m_activeAiSessionId.isEmpty()) {
-            m_activeAiSessionId = m_aiConversations.first().id;
-        }
+        if (m_activeAiSessionId.isEmpty()) { m_activeAiSessionId = m_aiConversations.first().id; }
     }
 }
 
 void AppController::saveAiConversations() const
 {
-    if (!qEnvironmentVariableIsSet("MINIOBSIDIAN_FORCE_SESSION_STORE")
-        && (QStandardPaths::isTestModeEnabled()
-            || qEnvironmentVariableIsSet("MINIOBSIDIAN_DISABLE_SESSION_STORE")
-            || QCoreApplication::applicationName().startsWith(QLatin1String("test_")))) {
-        return;
-    }
     const QString filePath = sessionsStoragePath();
     if (filePath.isEmpty()) {
         return;
@@ -1883,50 +1760,32 @@ void AppController::saveAiConversations() const
     QDir().mkpath(QFileInfo(filePath).absolutePath());
     QJsonArray arr;
     for (const AiConversation& conv : m_aiConversations) {
-        if (conv.messages.isEmpty()) {
-            continue;
-        }
-        QJsonObject obj;
-        obj.insert(QStringLiteral("id"), conv.id);
-        obj.insert(QStringLiteral("title"), conv.title);
-        obj.insert(QStringLiteral("updatedAtMs"), conv.updatedAtMs);
-        obj.insert(QStringLiteral("archived"), conv.archived);
+        if (conv.messages.isEmpty()) { continue; }
         QJsonArray msgs;
         const int startIdx = qMax(0, conv.messages.size() - 40);
         for (int i = startIdx; i < conv.messages.size(); ++i) {
-            QJsonObject mo;
-            mo.insert(QStringLiteral("role"), conv.messages.at(i).role);
-            mo.insert(QStringLiteral("content"), conv.messages.at(i).content);
-            msgs.append(mo);
+            msgs.append(QJsonObject{{QStringLiteral("role"), conv.messages.at(i).role},
+                                    {QStringLiteral("content"), conv.messages.at(i).content}});
         }
-        obj.insert(QStringLiteral("messages"), msgs);
-        arr.append(obj);
+        arr.append(QJsonObject{{QStringLiteral("id"), conv.id}, {QStringLiteral("title"), conv.title},
+                               {QStringLiteral("updatedAtMs"), conv.updatedAtMs},
+                               {QStringLiteral("archived"), conv.archived},
+                               {QStringLiteral("messages"), msgs}});
     }
-    QJsonObject root;
-    root.insert(QStringLiteral("activeId"), m_activeAiSessionId);
-    root.insert(QStringLiteral("sessions"), arr);
     QFile f(filePath);
     if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        f.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
+        f.write(QJsonDocument(QJsonObject{{QStringLiteral("activeId"), m_activeAiSessionId},
+                                          {QStringLiteral("sessions"), arr}}).toJson(QJsonDocument::Compact));
     }
 }
 
 void AppController::onAiNewConversationRequested()
 {
     cancelAiRequest();
-    AiConversation fresh;
-    fresh.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    fresh.title = QStringLiteral("新对话");
-    fresh.updatedAtMs = QDateTime::currentMSecsSinceEpoch();
-    m_aiConversations.prepend(fresh);
-    if (m_aiConversations.size() > 30) {
-        m_aiConversations.resize(30);
-    }
-    m_activeAiSessionId = fresh.id;
+    m_activeAiSessionId.clear();
+    ensureActiveAiConversation();
     syncAiConversationsToWindow();
-    if (m_window) {
-        m_window->loadAiConversationMessages({});
-    }
+    if (m_window) { m_window->loadAiConversationMessages({}); }
 }
 
 void AppController::onAiSelectConversationRequested(const QString& sessionId)
@@ -2036,88 +1895,68 @@ QString AppController::executeAiToolCall(const QString& toolName,
         return QStringLiteral("{\"error\":\"当前未打开知识库\"}");
     }
 
+    auto toJson = [](const auto& doc) {
+        return QString::fromUtf8(QJsonDocument(doc).toJson(QJsonDocument::Compact));
+    };
+
     if (toolName == QLatin1String("search_notes")) {
         const QString q = args.value(QStringLiteral("query")).toString().trimmed();
-        const SearchQuerySpec spec = m_engine ? m_engine->parseSearchQuery(q) : SearchQuerySpec{q, {q}};
-        const QVector<SearchHit> hits = m_repo->searchNotesAdvanced(spec);
+        const auto hits = m_repo->searchNotesAdvanced(m_engine ? m_engine->parseSearchQuery(q)
+                                                               : SearchQuerySpec{q, {q}});
         QJsonArray arr;
-        const int limit = qMin<int>(12, hits.size());
-        for (int i = 0; i < limit; ++i) {
-            QJsonObject item;
-            item.insert(QStringLiteral("relPath"), hits.at(i).relPath);
-            item.insert(QStringLiteral("title"), hits.at(i).title);
-            item.insert(QStringLiteral("snippet"), hits.at(i).snippet);
-            arr.append(item);
+        for (int i = 0; i < qMin<int>(12, hits.size()); ++i) {
+            arr.append(QJsonObject{{QStringLiteral("relPath"), hits.at(i).relPath},
+                                   {QStringLiteral("title"), hits.at(i).title},
+                                   {QStringLiteral("snippet"), hits.at(i).snippet}});
         }
-        return QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact));
+        return toJson(arr);
     }
 
     if (toolName == QLatin1String("read_note")) {
         const QString relPath = sanitizeRelativeNotePath(args.value(QStringLiteral("relPath")).toString());
-        if (relPath.isEmpty()) {
-            return QStringLiteral("{\"error\":\"无效的笔记路径\"}");
-        }
+        if (relPath.isEmpty()) { return QStringLiteral("{\"error\":\"无效的笔记路径\"}"); }
         const auto doc = m_repo->readNote(relPath);
-        if (!doc.has_value()) {
-            return QStringLiteral("{\"error\":\"笔记不存在: %1\"}").arg(relPath);
-        }
-        return doc->content.left(6000);
+        return doc.has_value() ? doc->content.left(6000)
+                               : QStringLiteral("{\"error\":\"笔记不存在: %1\"}").arg(relPath);
     }
 
     if (toolName == QLatin1String("list_notes")) {
         const QString prefix = args.value(QStringLiteral("folderPrefix")).toString().trimmed();
-        const QVector<NoteMeta> all = m_repo->listAllNotes();
         QJsonArray paths;
-        for (const NoteMeta& meta : all) {
-            if (!prefix.isEmpty() && !meta.relPath.startsWith(prefix, Qt::CaseInsensitive)) {
-                continue;
-            }
-            paths.append(meta.relPath);
-            if (paths.size() >= 60) {
-                break;
+        for (const NoteMeta& meta : m_repo->listAllNotes()) {
+            if (prefix.isEmpty() || meta.relPath.startsWith(prefix, Qt::CaseInsensitive)) {
+                paths.append(meta.relPath);
+                if (paths.size() >= 60) { break; }
             }
         }
-        return QString::fromUtf8(QJsonDocument(paths).toJson(QJsonDocument::Compact));
+        return toJson(paths);
     }
 
     if (toolName == QLatin1String("get_backlinks")) {
         const QString relPath = sanitizeRelativeNotePath(args.value(QStringLiteral("relPath")).toString());
-        if (relPath.isEmpty()) {
-            return QStringLiteral("{\"error\":\"无效的笔记路径\"}");
-        }
-        const QVector<NoteLink> incoming = m_repo->getBacklinks(relPath);
+        if (relPath.isEmpty()) { return QStringLiteral("{\"error\":\"无效的笔记路径\"}"); }
         QJsonArray backlinks;
-        for (const NoteLink& link : incoming) {
-            QJsonObject obj;
-            obj.insert(QStringLiteral("sourcePath"), link.sourcePath);
-            obj.insert(QStringLiteral("context"), link.contextSnippet);
-            backlinks.append(obj);
-            if (backlinks.size() >= 25) {
-                break;
-            }
+        for (const NoteLink& link : m_repo->getBacklinks(relPath)) {
+            backlinks.append(QJsonObject{{QStringLiteral("sourcePath"), link.sourcePath},
+                                         {QStringLiteral("context"), link.contextSnippet}});
+            if (backlinks.size() >= 25) { break; }
         }
-        return QString::fromUtf8(QJsonDocument(backlinks).toJson(QJsonDocument::Compact));
+        return toJson(backlinks);
     }
 
     if (toolName == QLatin1String("list_properties")) {
         const QString key = args.value(QStringLiteral("key")).toString().trimmed();
         if (key.isEmpty()) {
-            const QVector<QPair<QString, int>> stats = m_repo->listPropertyKeyStats();
+            const auto stats = m_repo->listPropertyKeyStats();
             QJsonArray arr;
-            const int limit = qMin<int>(40, stats.size());
-            for (int i = 0; i < limit; ++i) {
-                QJsonObject item;
-                item.insert(QStringLiteral("key"), stats.at(i).first);
-                item.insert(QStringLiteral("count"), stats.at(i).second);
-                arr.append(item);
+            for (int i = 0; i < qMin<int>(40, stats.size()); ++i) {
+                arr.append(QJsonObject{{QStringLiteral("key"), stats.at(i).first},
+                                       {QStringLiteral("count"), stats.at(i).second}});
             }
-            return QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact));
+            return toJson(arr);
         }
-        const QStringList vals = m_repo->listPropertyValues(key, 50);
-        QJsonObject out;
-        out.insert(QStringLiteral("key"), key);
-        out.insert(QStringLiteral("values"), QJsonArray::fromStringList(vals));
-        return QString::fromUtf8(QJsonDocument(out).toJson(QJsonDocument::Compact));
+        return toJson(QJsonObject{{QStringLiteral("key"), key},
+                                  {QStringLiteral("values"), QJsonArray::fromStringList(m_repo->listPropertyValues(key, 50))}});
     }
 
     if (toolName == QLatin1String("query_base")) {
@@ -2137,49 +1976,34 @@ QString AppController::executeAiToolCall(const QString& toolName,
         if (res.columns.isEmpty() && res.availableViews.isEmpty()) {
             return QStringLiteral("{\"error\":\"未找到或无法解析数据库文件: %1\"}").arg(cleanBase);
         }
-        QJsonObject out;
-        out.insert(QStringLiteral("basePath"), res.basePath);
-        out.insert(QStringLiteral("viewName"), res.viewName);
-        out.insert(QStringLiteral("availableViews"), QJsonArray::fromStringList(res.availableViews));
-        out.insert(QStringLiteral("columns"), QJsonArray::fromStringList(res.columns));
-        out.insert(QStringLiteral("totalRows"), res.rows.size());
         QJsonArray rowsArr;
-        const int rowLimit = qMin<int>(30, res.rows.size());
-        for (int r = 0; r < rowLimit; ++r) {
-            QJsonObject rowObj;
+        for (int r = 0; r < qMin<int>(30, res.rows.size()); ++r) {
+            QJsonObject rowObj{{QStringLiteral("cells"), QJsonArray::fromStringList(res.rows.at(r))}};
             if (r < res.rowPaths.size() && !res.rowPaths.at(r).isEmpty()) {
                 rowObj.insert(QStringLiteral("path"), res.rowPaths.at(r));
             }
-            rowObj.insert(QStringLiteral("cells"), QJsonArray::fromStringList(res.rows.at(r)));
             rowsArr.append(rowObj);
         }
-        out.insert(QStringLiteral("rows"), rowsArr);
-        return QString::fromUtf8(QJsonDocument(out).toJson(QJsonDocument::Compact));
+        return toJson(QJsonObject{
+            {QStringLiteral("basePath"), res.basePath}, {QStringLiteral("viewName"), res.viewName},
+            {QStringLiteral("availableViews"), QJsonArray::fromStringList(res.availableViews)},
+            {QStringLiteral("columns"), QJsonArray::fromStringList(res.columns)},
+            {QStringLiteral("totalRows"), res.rows.size()}, {QStringLiteral("rows"), rowsArr}});
     }
 
     if (toolName == QLatin1String("propose_file_action")) {
         const QString typeStr = args.value(QStringLiteral("type")).toString().trimmed().toLower();
         const QString target = sanitizeRelativeNotePath(args.value(QStringLiteral("targetRelPath")).toString());
-        const QString content = args.value(QStringLiteral("content")).toString();
+        if (target.isEmpty()) { return QStringLiteral("{\"error\":\"无效的 targetRelPath\"}"); }
         const QString desc = args.value(QStringLiteral("description")).toString();
-        if (target.isEmpty()) {
-            return QStringLiteral("{\"error\":\"无效的 targetRelPath\"}");
-        }
-        AiFileAction act;
-        act.targetRelPath = target;
-        act.content = content;
-        act.description = desc.isEmpty() ? QStringLiteral("AI 建议修改 %1").arg(target) : desc;
-        if (typeStr == QLatin1String("replace")) {
-            act.type = AiActionType::ReplaceNote;
-        } else if (typeStr == QLatin1String("append")) {
-            act.type = AiActionType::AppendNote;
-        } else if (typeStr == QLatin1String("insert_links")) {
-            act.type = AiActionType::InsertLinks;
-        } else {
-            act.type = AiActionType::CreateNote;
-        }
+        AiActionType actType = AiActionType::CreateNote;
+        if (typeStr == QLatin1String("replace")) { actType = AiActionType::ReplaceNote; }
+        else if (typeStr == QLatin1String("append")) { actType = AiActionType::AppendNote; }
+        else if (typeStr == QLatin1String("insert_links")) { actType = AiActionType::InsertLinks; }
         if (proposedActions) {
-            proposedActions->push_back(act);
+            proposedActions->push_back(AiFileAction{
+                actType, target, args.value(QStringLiteral("content")).toString(),
+                desc.isEmpty() ? QStringLiteral("AI 建议修改 %1").arg(target) : desc});
         }
         return QStringLiteral("{\"status\":\"proposed\",\"target\":\"%1\"}").arg(target);
     }

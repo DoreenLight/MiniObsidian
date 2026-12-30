@@ -480,28 +480,16 @@ double parseDurationDays(const QString& raw)
     static const QRegularExpression re(
         QStringLiteral(R"(^\s*([+-]?\d+(?:\.\d+)?)\s*(ms|s|m|h|d|w|M|y)?\s*$)"));
     const auto m = re.match(raw);
-    if (!m.hasMatch()) {
-        return 0.0;
-    }
+    if (!m.hasMatch()) { return 0.0; }
     const double amount = m.captured(1).toDouble();
     const QString unit = m.captured(2);
-    if (unit == QStringLiteral("w")) {
-        return amount * 7.0;
-    }
-    if (unit == QStringLiteral("M")) {
-        return amount * 30.0;
-    }
-    if (unit == QStringLiteral("y")) {
-        return amount * 365.0;
-    }
-    if (unit == QStringLiteral("h")) {
-        return amount / 24.0;
-    }
-    if (unit == QStringLiteral("m")) {
-        return amount / 1440.0;
-    }
-    if (unit == QStringLiteral("s")) {
-        return amount / 86400.0;
+    struct UnitScale { const char* u; double mul; };
+    static constexpr UnitScale kUnits[] = {
+        {"w", 7.0}, {"M", 30.0}, {"y", 365.0},
+        {"h", 1.0 / 24.0}, {"m", 1.0 / 1440.0}, {"s", 1.0 / 86400.0},
+    };
+    for (const auto& entry : kUnits) {
+        if (unit == QLatin1String(entry.u)) { return amount * entry.mul; }
     }
     return amount;
 }
@@ -937,26 +925,15 @@ BaseValue evalTypedExpr(const QString& rawExpr, const EvalNoteContext& ctx, int 
 
     // 6. Function or trailing method call: fn(...) or <recv>.method(...)
     if (expr.endsWith(u')')) {
-        int parenDepth = 0;
-        bool inSingle = false;
-        bool inDouble = false;
-        int openParen = -1;
+        int parenDepth = 0, openParen = -1;
+        bool inSingle = false, inDouble = false;
         for (int i = expr.size() - 1; i >= 0; --i) {
             const QChar ch = expr.at(i);
-            if (ch == u'\'' && !inDouble) {
-                inSingle = !inSingle;
-            } else if (ch == u'"' && !inSingle) {
-                inDouble = !inDouble;
-            } else if (!inSingle && !inDouble) {
-                if (ch == u')') {
-                    ++parenDepth;
-                } else if (ch == u'(') {
-                    --parenDepth;
-                    if (parenDepth == 0) {
-                        openParen = i;
-                        break;
-                    }
-                }
+            if (ch == u'\'' && !inDouble) { inSingle = !inSingle; }
+            else if (ch == u'"' && !inSingle) { inDouble = !inDouble; }
+            else if (!inSingle && !inDouble) {
+                if (ch == u')') { ++parenDepth; }
+                else if (ch == u'(' && --parenDepth == 0) { openParen = i; break; }
             }
         }
         if (openParen > 0) {
@@ -1334,19 +1311,14 @@ bool evalSingleExpr(const QString& rawExpr, const EvalNoteContext& ctx, int dept
                 const QString val = evalTypedExpr(recv, ctx, depth + 1).asString();
                 if (method == QStringLiteral("startsWith")) {
                     QString prefixStr = arg0;
-                    if (prefixStr.endsWith(u'/')) {
-                        prefixStr.chop(1);
-                    }
+                    if (prefixStr.endsWith(u'/')) { prefixStr.chop(1); }
                     return finish(!prefixStr.isEmpty()
                                   && (val == prefixStr || val.startsWith(prefixStr + u'/')));
                 }
                 if (method == QStringLiteral("endsWith")) {
                     return finish(!arg0.isEmpty() && val.endsWith(arg0, Qt::CaseInsensitive));
                 }
-                if (method == QStringLiteral("contains")) {
-                    return finish(!arg0.isEmpty() && val.contains(arg0, Qt::CaseInsensitive));
-                }
-                if (method == QStringLiteral("containsAny")) {
+                if (method == QStringLiteral("contains") || method == QStringLiteral("containsAny")) {
                     for (const QString& rawA : args) {
                         const QString needle = evalTypedExpr(rawA, ctx, depth + 1).asString();
                         if (!needle.isEmpty() && val.contains(needle, Qt::CaseInsensitive)) {
@@ -1356,9 +1328,7 @@ bool evalSingleExpr(const QString& rawExpr, const EvalNoteContext& ctx, int dept
                     return finish(false);
                 }
                 if (method == QStringLiteral("containsAll")) {
-                    if (args.isEmpty()) {
-                        return finish(false);
-                    }
+                    if (args.isEmpty()) { return finish(false); }
                     for (const QString& rawA : args) {
                         const QString needle = evalTypedExpr(rawA, ctx, depth + 1).asString();
                         if (needle.isEmpty() || !val.contains(needle, Qt::CaseInsensitive)) {
@@ -1381,62 +1351,33 @@ bool evalSingleExpr(const QString& rawExpr, const EvalNoteContext& ctx, int dept
 
 bool evalFilterNode(const BaseFilterNode& node, const EvalNoteContext& ctx)
 {
-    switch (node.kind) {
-    case BaseFilterNode::Kind::Expr:
+    if (node.kind == BaseFilterNode::Kind::Expr) {
         return evalSingleExpr(node.expr, ctx, 0);
-    case BaseFilterNode::Kind::And:
-        for (const BaseFilterNode& child : node.children) {
-            if (!evalFilterNode(child, ctx)) {
-                return false;
-            }
-        }
-        return true;
-    case BaseFilterNode::Kind::Or:
-        if (node.children.isEmpty()) {
-            return true;
-        }
-        for (const BaseFilterNode& child : node.children) {
-            if (evalFilterNode(child, ctx)) {
-                return true;
-            }
-        }
-        return false;
-    case BaseFilterNode::Kind::Not:
-        for (const BaseFilterNode& child : node.children) {
-            if (evalFilterNode(child, ctx)) {
-                return false;
-            }
-        }
-        return true;
     }
-    return true;
+    const bool isAnd = (node.kind == BaseFilterNode::Kind::And);
+    const bool isOr = (node.kind == BaseFilterNode::Kind::Or);
+    for (const BaseFilterNode& child : node.children) {
+        const bool hit = evalFilterNode(child, ctx);
+        if (isAnd && !hit) { return false; }
+        if (isOr && hit) { return true; }
+        if (!isAnd && !isOr && hit) { return false; }
+    }
+    return isOr ? node.children.isEmpty() : true;
 }
 
 QString columnHeaderLabel(const QString& col)
 {
     const QString clean = stripNotePrefix(col.trimmed());
-    if (clean == QStringLiteral("file.name") || clean == QStringLiteral("file.basename")) {
-        return QStringLiteral("笔记");
+    struct ColMap { const char* key; const char* label; };
+    static constexpr ColMap kCols[] = {
+        {"file.name", "笔记"}, {"file.basename", "笔记"}, {"file.folder", "目录"},
+        {"file.path", "路径"}, {"file.tags", "标签"}, {"file.mtime", "修改时间"},
+        {"file.ctime", "创建时间"},
+    };
+    for (const auto& entry : kCols) {
+        if (clean == QLatin1String(entry.key)) { return QString::fromUtf8(entry.label); }
     }
-    if (clean == QStringLiteral("file.folder")) {
-        return QStringLiteral("目录");
-    }
-    if (clean == QStringLiteral("file.path")) {
-        return QStringLiteral("路径");
-    }
-    if (clean == QStringLiteral("file.tags")) {
-        return QStringLiteral("标签");
-    }
-    if (clean == QStringLiteral("file.mtime")) {
-        return QStringLiteral("修改时间");
-    }
-    if (clean == QStringLiteral("file.ctime")) {
-        return QStringLiteral("创建时间");
-    }
-    if (clean.startsWith(QStringLiteral("formula."))) {
-        return clean.mid(8);
-    }
-    return clean;
+    return clean.startsWith(QStringLiteral("formula.")) ? clean.mid(8) : clean;
 }
 
 QString cellDisplayValue(const QString& col, const EvalNoteContext& ctx)

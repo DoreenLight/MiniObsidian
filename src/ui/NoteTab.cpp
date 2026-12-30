@@ -1,4 +1,5 @@
 #include "ui/NoteTab.h"
+#include "contracts/Frontmatter.h"
 
 #include "ui/FuzzyMatch.h"
 #include "ui/Icons.h"
@@ -114,23 +115,7 @@ bool isBlankOrStubNote(const QString& content)
 
 QString extractFrontmatterHeader(const QString& raw)
 {
-    QString normalized = raw;
-    if (normalized.startsWith(QChar(0xFEFF))) {
-        normalized.remove(0, 1);
-    }
-    normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
-    normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
-    const QStringList lines = normalized.split(QLatin1Char('\n'));
-    if (lines.isEmpty() || lines.first().trimmed() != QLatin1String("---")) {
-        return {};
-    }
-    for (int i = 1; i < lines.size() && i < 512; ++i) {
-        const QString t = lines.at(i).trimmed();
-        if (t == QLatin1String("---") || t == QLatin1String("...")) {
-            return lines.mid(0, i + 1).join(QLatin1Char('\n')) + QStringLiteral("\n");
-        }
-    }
-    return {};
+    return parseFrontmatter(raw).headerText;
 }
 
 } // namespace
@@ -755,14 +740,14 @@ NoteTab::NoteTab(const NoteDocument& doc, const QString& previewMarkdown, QWidge
     }
 #endif
 
-    m_hoverTimer = new QTimer(this);
-    m_hoverTimer->setSingleShot(true);
-    m_hoverTimer->setInterval(300);
-
-    m_liveTimer = new QTimer(this);
-    m_liveTimer->setSingleShot(true);
-    m_liveTimer->setInterval(150);
-
+    auto makeSingleShot = [this](int ms) {
+        auto* t = new QTimer(this);
+        t->setSingleShot(true);
+        t->setInterval(ms);
+        return t;
+    };
+    m_hoverTimer = makeSingleShot(300);
+    m_liveTimer = makeSingleShot(150);
     m_flashTimer = new QTimer(this);
     m_flashTimer->setInterval(170);
 
@@ -982,23 +967,23 @@ void NoteTab::buildTopBar()
     layout->setContentsMargins(10, 2, 10, 2);
     layout->setSpacing(4);
 
-    m_backButton = new QToolButton(bar);
-    m_backButton->setObjectName(QStringLiteral("ModeToggle"));
+    auto makeBarBtn = [bar](const QString& objName, int iconSz, int boxSz, const QString& tip) {
+        auto* b = new QToolButton(bar);
+        b->setObjectName(objName);
+        b->setIconSize(QSize(iconSz, iconSz));
+        b->setFixedSize(boxSz, boxSz);
+        if (!tip.isEmpty()) { b->setToolTip(tip); }
+        b->setCursor(Qt::PointingHandCursor);
+        return b;
+    };
+
+    m_backButton = makeBarBtn(QStringLiteral("ModeToggle"), 14, 22, QStringLiteral("后退 (Alt+Left)"));
     m_backButton->setIcon(makeIcon(UiIcon::ArrowLeft));
-    m_backButton->setIconSize(QSize(14, 14));
-    m_backButton->setFixedSize(22, 22);
-    m_backButton->setToolTip(QStringLiteral("后退 (Alt+Left)"));
-    m_backButton->setCursor(Qt::PointingHandCursor);
     connect(m_backButton, &QToolButton::clicked, this, &NoteTab::navigateBackRequested);
     layout->addWidget(m_backButton);
 
-    m_forwardButton = new QToolButton(bar);
-    m_forwardButton->setObjectName(QStringLiteral("ModeToggle"));
+    m_forwardButton = makeBarBtn(QStringLiteral("ModeToggle"), 14, 22, QStringLiteral("前进 (Alt+Right)"));
     m_forwardButton->setIcon(makeIcon(UiIcon::ArrowRight));
-    m_forwardButton->setIconSize(QSize(14, 14));
-    m_forwardButton->setFixedSize(22, 22);
-    m_forwardButton->setToolTip(QStringLiteral("前进 (Alt+Right)"));
-    m_forwardButton->setCursor(Qt::PointingHandCursor);
     connect(m_forwardButton, &QToolButton::clicked, this, &NoteTab::navigateForwardRequested);
     layout->addWidget(m_forwardButton);
 
@@ -1013,58 +998,41 @@ void NoteTab::buildTopBar()
     layout->addWidget(m_badgeButton);
     layout->addStretch();
 
-    m_moreButton = new QToolButton(bar);
-    m_moreButton->setObjectName(QStringLiteral("ModeToggle"));
-    m_moreButton->setIconSize(QSize(16, 16));
-    m_moreButton->setFixedSize(24, 24);
-    m_moreButton->setToolTip(QStringLiteral("更多"));
+    m_moreButton = makeBarBtn(QStringLiteral("ModeToggle"), 16, 24, QStringLiteral("更多"));
     connect(m_moreButton, &QToolButton::clicked, this, [this]() {
         QMenu menu(this);
-        QAction* liveAct = menu.addAction(QStringLiteral("实时预览模式"));
-        liveAct->setCheckable(true);
-        liveAct->setChecked(m_mode == Mode::Edit
-                            && (!m_highlighter || m_highlighter->isLivePreviewEnabled()));
-        QAction* sourceAct = menu.addAction(QStringLiteral("源码模式"));
-        sourceAct->setCheckable(true);
-        sourceAct->setChecked(m_mode == Mode::Source
-                            || (m_mode == Mode::Edit && m_highlighter
-                                && !m_highlighter->isLivePreviewEnabled()));
-        QAction* readingAct = menu.addAction(QStringLiteral("阅读模式"));
-        readingAct->setCheckable(true);
-        readingAct->setChecked(m_mode == Mode::Preview);
+        auto addModeAct = [&](const QString& label, bool checked) {
+            QAction* a = menu.addAction(label);
+            a->setCheckable(true);
+            a->setChecked(checked);
+            return a;
+        };
+        const bool isLive = m_mode == Mode::Edit && (!m_highlighter || m_highlighter->isLivePreviewEnabled());
+        const bool isSource = m_mode == Mode::Source || (m_mode == Mode::Edit && m_highlighter && !m_highlighter->isLivePreviewEnabled());
+        QAction* liveAct = addModeAct(QStringLiteral("实时预览模式"), isLive);
+        QAction* sourceAct = addModeAct(QStringLiteral("源码模式"), isSource);
+        QAction* readingAct = addModeAct(QStringLiteral("阅读模式"), m_mode == Mode::Preview);
         menu.addSeparator();
         QAction* localGraph = menu.addAction(QStringLiteral("打开局部图谱"));
         QAction* rename = menu.addAction(QStringLiteral("重命名"));
         menu.addSeparator();
         QAction* remove = menu.addAction(QStringLiteral("删除笔记"));
         QAction* chosen = menu.exec(QCursor::pos());
-        if (!chosen) {
-            return;
-        }
-        if (chosen == liveAct) {
-            if (m_highlighter) {
-                m_highlighter->setLivePreviewEnabled(true);
+        if (!chosen) { return; }
+        if (chosen == liveAct || chosen == sourceAct || chosen == readingAct) {
+            if (m_highlighter && chosen != readingAct) {
+                m_highlighter->setLivePreviewEnabled(chosen == liveAct);
             }
-            m_mode = Mode::Edit;
-            applyMode();
-        } else if (chosen == sourceAct) {
-            if (m_highlighter) {
-                m_highlighter->setLivePreviewEnabled(false);
-            }
-            m_mode = Mode::Source;
-            applyMode();
-        } else if (chosen == readingAct) {
-            m_mode = Mode::Preview;
+            m_mode = (chosen == readingAct) ? Mode::Preview : (chosen == sourceAct ? Mode::Source : Mode::Edit);
             applyMode();
         } else if (chosen == localGraph) {
             emit localGraphRequested(m_relPath);
         } else if (chosen == rename) {
             bool confirmed = false;
-            const QString newTitle =
-                QInputDialog::getText(this, QStringLiteral("重命名"), QStringLiteral("标题"),
-                                      QLineEdit::Normal, m_title, &confirmed);
-            if (confirmed && !newTitle.trimmed().isEmpty() && newTitle.trimmed() != m_title) {
-                emit renameRequested(m_relPath, newTitle.trimmed());
+            const QString newTitle = QInputDialog::getText(this, QStringLiteral("重命名"), QStringLiteral("标题"),
+                                                           QLineEdit::Normal, m_title, &confirmed).trimmed();
+            if (confirmed && !newTitle.isEmpty() && newTitle != m_title) {
+                emit renameRequested(m_relPath, newTitle);
             }
         } else if (chosen == remove) {
             emit deleteRequested(m_relPath);
@@ -1072,23 +1040,14 @@ void NoteTab::buildTopBar()
     });
     layout->addWidget(m_moreButton);
 
-    m_splitButton = new QToolButton(bar);
-    m_splitButton->setObjectName(QStringLiteral("SplitToggle"));
+    m_splitButton = makeBarBtn(QStringLiteral("SplitToggle"), 15, 24, QStringLiteral("编辑与预览分栏对照"));
     m_splitButton->setCheckable(true);
     m_splitButton->setIcon(makeIcon(UiIcon::Split));
-    m_splitButton->setIconSize(QSize(15, 15));
     m_splitButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    m_splitButton->setToolTip(QStringLiteral("编辑与预览分栏对照"));
-    m_splitButton->setFixedSize(24, 24);
-    m_splitButton->setCursor(Qt::PointingHandCursor);
     layout->addWidget(m_splitButton);
 
-    m_modeButton = new QToolButton(bar);
-    m_modeButton->setObjectName(QStringLiteral("ModeToggle"));
-    m_modeButton->setIconSize(QSize(15, 15));
+    m_modeButton = makeBarBtn(QStringLiteral("ModeToggle"), 15, 24, {});
     m_modeButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    m_modeButton->setFixedSize(24, 24);
-    m_modeButton->setCursor(Qt::PointingHandCursor);
     layout->addWidget(m_modeButton);
 }
 
@@ -1117,12 +1076,16 @@ void NoteTab::buildFindBar()
     m_replaceToggle = makeButton(QStringLiteral("▸"), QStringLiteral("展开/收起替换（Ctrl+H）"));
     m_replaceToggle->setCheckable(true);
 
-    m_findEdit = new QLineEdit(m_findBar);
-    m_findEdit->setObjectName(QStringLiteral("FindInput"));
-    m_findEdit->setPlaceholderText(QStringLiteral("在笔记内查找"));
-    m_findEdit->setFixedHeight(22);
-    m_findEdit->setClearButtonEnabled(true);
-    m_findEdit->installEventFilter(this);
+    auto makeFindEdit = [this](QWidget* parent, const QString& placeholder) {
+        auto* edit = new QLineEdit(parent);
+        edit->setObjectName(QStringLiteral("FindInput"));
+        edit->setPlaceholderText(placeholder);
+        edit->setFixedHeight(22);
+        edit->setClearButtonEnabled(true);
+        edit->installEventFilter(this);
+        return edit;
+    };
+    m_findEdit = makeFindEdit(m_findBar, QStringLiteral("在笔记内查找"));
 
     m_findCount = new QLabel(m_findBar);
     m_findCount->setObjectName(QStringLiteral("FindCount"));
@@ -1146,24 +1109,18 @@ void NoteTab::buildFindBar()
     auto* replaceLayout = new QHBoxLayout(m_replaceRow);
     replaceLayout->setContentsMargins(26, 0, 0, 0);
     replaceLayout->setSpacing(4);
-    m_replaceEdit = new QLineEdit(m_replaceRow);
-    m_replaceEdit->setObjectName(QStringLiteral("FindInput"));
-    m_replaceEdit->setPlaceholderText(QStringLiteral("替换为…"));
-    m_replaceEdit->setFixedHeight(22);
-    m_replaceEdit->setClearButtonEnabled(true);
-    m_replaceEdit->installEventFilter(this);
+    m_replaceEdit = makeFindEdit(m_replaceRow, QStringLiteral("替换为…"));
 
-    auto* replaceOneBtn = new QToolButton(m_replaceRow);
-    replaceOneBtn->setObjectName(QStringLiteral("FindButton"));
-    replaceOneBtn->setText(QStringLiteral("替换"));
-    replaceOneBtn->setFixedHeight(22);
-    replaceOneBtn->setCursor(Qt::PointingHandCursor);
-
-    auto* replaceAllBtn = new QToolButton(m_replaceRow);
-    replaceAllBtn->setObjectName(QStringLiteral("FindButton"));
-    replaceAllBtn->setText(QStringLiteral("全部替换"));
-    replaceAllBtn->setFixedHeight(22);
-    replaceAllBtn->setCursor(Qt::PointingHandCursor);
+    auto makeRepBtn = [](QWidget* p, const QString& text) {
+        auto* b = new QToolButton(p);
+        b->setObjectName(QStringLiteral("FindButton"));
+        b->setText(text);
+        b->setFixedHeight(22);
+        b->setCursor(Qt::PointingHandCursor);
+        return b;
+    };
+    auto* replaceOneBtn = makeRepBtn(m_replaceRow, QStringLiteral("替换"));
+    auto* replaceAllBtn = makeRepBtn(m_replaceRow, QStringLiteral("全部替换"));
 
     replaceLayout->addWidget(m_replaceEdit, 1);
     replaceLayout->addWidget(replaceOneBtn);
@@ -1206,7 +1163,6 @@ void NoteTab::buildHoverCard()
 
     m_hoverTitle = new QLabel(m_hoverCard);
     m_hoverTitle->setObjectName(QStringLiteral("HoverTitle"));
-
     m_hoverBody = new QTextBrowser(m_hoverCard);
     m_hoverBody->setObjectName(QStringLiteral("HoverBody"));
     m_hoverBody->setFrameShape(QFrame::NoFrame);
@@ -1215,11 +1171,9 @@ void NoteTab::buildHoverCard()
     m_hoverBody->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_hoverBody->setFixedHeight(132);
     m_hoverBody->document()->setDocumentMargin(0);
-
     m_hoverTags = new QLabel(m_hoverCard);
     m_hoverTags->setObjectName(QStringLiteral("HoverTags"));
     m_hoverTags->setWordWrap(true);
-
     cardLayout->addWidget(m_hoverTitle);
     cardLayout->addWidget(m_hoverBody);
     cardLayout->addWidget(m_hoverTags);
@@ -1234,7 +1188,6 @@ void NoteTab::buildCompletionPopup()
     auto* layout = new QVBoxLayout(m_completionCard);
     layout->setContentsMargins(4, 4, 4, 4);
     layout->setSpacing(0);
-
     m_completionList = new QListWidget(m_completionCard);
     m_completionList->setObjectName(QStringLiteral("CompletionList"));
     m_completionList->setFrameShape(QFrame::NoFrame);
@@ -1243,10 +1196,7 @@ void NoteTab::buildCompletionPopup()
     m_completionList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     layout->addWidget(m_completionList);
     m_completionCard->hide();
-
-    connect(m_completionList, &QListWidget::itemClicked, this, [this](QListWidgetItem*) {
-        acceptCompletion();
-    });
+    connect(m_completionList, &QListWidget::itemClicked, this, [this](QListWidgetItem*) { acceptCompletion(); });
 }
 
 void NoteTab::updateBreadcrumb()
@@ -2676,90 +2626,10 @@ void splitYamlFrontmatter(const QString& raw,
                           QVector<QPair<QString, QString>>* entriesOut,
                           QString* bodyOut)
 {
-    entriesOut->clear();
-    QString text = raw;
-    text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
-    text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
-    if (!text.startsWith(QStringLiteral("---\n"))) {
-        if (bodyOut) {
-            *bodyOut = text;
-        }
-        return;
-    }
-
-    const QStringList lines = text.split(QLatin1Char('\n'));
-    int closeIdx = -1;
-    for (int i = 1; i < lines.size(); ++i) {
-        const QString trimmed = lines.at(i).trimmed();
-        if (trimmed == QStringLiteral("---") || trimmed == QStringLiteral("...")) {
-            closeIdx = i;
-            break;
-        }
-    }
-    if (closeIdx < 0) {
-        if (bodyOut) {
-            *bodyOut = text;
-        }
-        return;
-    }
-
-    auto unquoteItem = [](QString v) {
-        v = v.trimmed();
-        if (v.size() >= 2 && ((v.startsWith(u'"') && v.endsWith(u'"'))
-                              || (v.startsWith(u'\'') && v.endsWith(u'\'')))) {
-            return v.mid(1, v.size() - 2);
-        }
-        return v;
-    };
-
-    QString activeKey;
-    QStringList activeList;
-    auto flushActive = [&]() {
-        if (!activeKey.isEmpty()) {
-            entriesOut->append(qMakePair(activeKey, activeList.join(QStringLiteral(", "))));
-            activeKey.clear();
-            activeList.clear();
-        }
-    };
-
-    for (int i = 1; i < closeIdx; ++i) {
-        const QString& line = lines.at(i);
-        const QString trimmed = line.trimmed();
-        if (trimmed.isEmpty() || trimmed.startsWith(u'#')) {
-            continue;
-        }
-        if ((line.startsWith(u' ') || line.startsWith(u'\t') || trimmed.startsWith(QStringLiteral("- ")))
-            && trimmed.startsWith(QStringLiteral("- ")) && !activeKey.isEmpty()) {
-            activeList << unquoteItem(trimmed.mid(2));
-            continue;
-        }
-        flushActive();
-        const int colon = line.indexOf(u':');
-        if (colon <= 0) {
-            continue;
-        }
-        const QString key = line.left(colon).trimmed();
-        QString val = line.mid(colon + 1).trimmed();
-        if (val.isEmpty()) {
-            activeKey = key;
-            continue;
-        }
-        if (val.startsWith(u'[') && val.endsWith(u']')) {
-            const QString inner = val.mid(1, val.size() - 2).trimmed();
-            QStringList items;
-            for (const QString& part : inner.split(u',', Qt::SkipEmptyParts)) {
-                items << unquoteItem(part);
-            }
-            val = items.join(QStringLiteral(", "));
-        } else {
-            val = unquoteItem(val);
-        }
-        entriesOut->append(qMakePair(key, val));
-    }
-    flushActive();
-
+    const FrontmatterDoc doc = parseFrontmatter(raw);
+    *entriesOut = doc.entries;
     if (bodyOut) {
-        *bodyOut = lines.mid(closeIdx + 1).join(QLatin1Char('\n'));
+        *bodyOut = doc.body;
     }
 }
 
@@ -2834,9 +2704,7 @@ void NoteTab::buildPropertiesPanel()
     m_propsHeaderBtn->setText(QStringLiteral("▸ 属性 (0)"));
     connect(m_propsHeaderBtn, &QToolButton::clicked, this, [this]() {
         m_propsExpanded = !m_propsExpanded;
-        if (m_propsBody) {
-            m_propsBody->setVisible(m_propsExpanded);
-        }
+        if (m_propsBody) { m_propsBody->setVisible(m_propsExpanded); }
         m_propsHeaderBtn->setText(QStringLiteral("%1 属性 (%2)")
                                       .arg(m_propsExpanded ? QStringLiteral("▾") : QStringLiteral("▸"))
                                       .arg(m_currentProperties.size()));
@@ -2848,7 +2716,6 @@ void NoteTab::buildPropertiesPanel()
     auto* bodyLayout = new QVBoxLayout(m_propsBody);
     bodyLayout->setContentsMargins(16, 4, 16, 8);
     bodyLayout->setSpacing(4);
-
     m_propsRowsLayout = new QVBoxLayout();
     m_propsRowsLayout->setContentsMargins(0, 0, 0, 0);
     m_propsRowsLayout->setSpacing(4);
@@ -2863,20 +2730,13 @@ void NoteTab::buildPropertiesPanel()
         const QString key = QInputDialog::getText(
             this, QStringLiteral("添加 YAML 属性"), QStringLiteral("属性名:"),
             QLineEdit::Normal, QString(), &ok).trimmed();
-        if (!ok || key.isEmpty()) {
-            return;
-        }
+        if (!ok || key.isEmpty()) { return; }
         const QString val = QInputDialog::getText(
             this, QStringLiteral("添加 YAML 属性"),
-            QStringLiteral("属性 \"%1\" 的值:").arg(key),
-            QLineEdit::Normal, QString(), &ok);
-        if (!ok) {
-            return;
-        }
-        setPropertyValue(key, val);
+            QStringLiteral("属性 \"%1\" 的值:").arg(key), QLineEdit::Normal, QString(), &ok);
+        if (ok) { setPropertyValue(key, val); }
     });
     bodyLayout->addWidget(addBtn, 0, Qt::AlignLeft);
-
     m_propsBody->hide();
     vbox->addWidget(m_propsBody);
 }
@@ -2963,12 +2823,10 @@ void NoteTab::refreshPropertiesPanel()
         } else {
             auto* edit = new QLineEdit(val, rowWidget);
             edit->setObjectName(QStringLiteral("PropValueEdit"));
-            if (propType == QStringLiteral("date")) {
-                edit->setPlaceholderText(QStringLiteral("YYYY-MM-DD"));
-            } else if (propType == QStringLiteral("number")) {
-                edit->setPlaceholderText(QStringLiteral("数值"));
-            } else if (propType == QStringLiteral("multitext") || propType == QStringLiteral("tags")
-                       || propType == QStringLiteral("aliases")) {
+            if (propType == QStringLiteral("date")) { edit->setPlaceholderText(QStringLiteral("YYYY-MM-DD")); }
+            else if (propType == QStringLiteral("number")) { edit->setPlaceholderText(QStringLiteral("数值")); }
+            else if (propType == QStringLiteral("multitext") || propType == QStringLiteral("tags")
+                     || propType == QStringLiteral("aliases")) {
                 edit->setPlaceholderText(QStringLiteral("逗号分隔多个值"));
             }
             connect(edit, &QLineEdit::editingFinished, this, [this, i, edit]() {

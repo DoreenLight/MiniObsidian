@@ -1,5 +1,7 @@
 add_library(miniobsidian_contracts STATIC
     VaultModels.h
+    Frontmatter.h
+    Frontmatter.cpp
     INoteRepository.h
     IKnowledgeEngine.h
     IAiBackend.h

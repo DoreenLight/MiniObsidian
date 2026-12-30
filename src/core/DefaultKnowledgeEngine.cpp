@@ -1,4 +1,5 @@
 #include "core/DefaultKnowledgeEngine.h"
+#include "contracts/Frontmatter.h"
 
 #include <QFileInfo>
 #include <QHash>
@@ -34,102 +35,6 @@ QString normalizeMarkdown(QString text)
     text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
     text.replace(QChar(u'\r'), QChar(u'\n'));
     return text;
-}
-
-QString unquote(const QString& value)
-{
-    if (value.size() >= 2 &&
-        ((value.front() == QChar(u'"') && value.back() == QChar(u'"')) ||
-         (value.front() == QChar(u'\'') && value.back() == QChar(u'\'')))) {
-        return value.mid(1, value.size() - 2);
-    }
-    return value;
-}
-
-struct FrontmatterResult {
-    QMap<QString, QString> fields;
-    QString body;
-    bool found = false;
-};
-
-// Only a leading "---" fence closed by "---" or "..." is treated as YAML frontmatter.
-FrontmatterResult splitFrontmatter(const QString& markdown)
-{
-    FrontmatterResult result;
-    if (!markdown.startsWith(QStringLiteral("---"))) {
-        result.body = markdown;
-        return result;
-    }
-
-    const int firstNewline = markdown.indexOf(QChar(u'\n'));
-    const QString firstLine = firstNewline == -1 ? markdown : markdown.left(firstNewline);
-    if (firstLine.trimmed() != QStringLiteral("---")) {
-        result.body = markdown;
-        return result;
-    }
-
-    int pos = firstNewline == -1 ? markdown.size() : firstNewline + 1;
-    QStringList fmLines;
-    bool closed = false;
-    while (pos < markdown.size()) {
-        const int nl = markdown.indexOf(QChar(u'\n'), pos);
-        const int lineEnd = nl == -1 ? markdown.size() : nl;
-        const QString line = markdown.mid(pos, lineEnd - pos);
-        const QString trimmed = line.trimmed();
-        if (trimmed == QStringLiteral("---") || trimmed == QStringLiteral("...")) {
-            closed = true;
-            pos = nl == -1 ? markdown.size() : nl + 1;
-            break;
-        }
-        fmLines << line;
-        if (nl == -1) {
-            pos = markdown.size();
-            break;
-        }
-        pos = nl + 1;
-    }
-
-    if (!closed) {
-        result.body = markdown;
-        return result;
-    }
-
-    result.found = true;
-    result.body = markdown.mid(pos);
-
-    QString lastKey;
-    for (const QString& line : fmLines) {
-        const QString trimmed = line.trimmed();
-        if (trimmed.isEmpty() || trimmed.startsWith(QChar(u'#'))) {
-            continue;
-        }
-        if (trimmed.startsWith(QChar(u'-')) && !lastKey.isEmpty()) {
-            const QString item = unquote(trimmed.mid(1).trimmed());
-            if (!item.isEmpty()) {
-                const QString prev = result.fields.value(lastKey);
-                result.fields[lastKey] = prev.isEmpty() ? item : prev + QStringLiteral(", ") + item;
-            }
-            continue;
-        }
-        const int colon = trimmed.indexOf(QChar(u':'));
-        if (colon <= 0) {
-            lastKey.clear();
-            continue;
-        }
-        const QString key = trimmed.left(colon).trimmed();
-        QString value = unquote(trimmed.mid(colon + 1).trimmed());
-        if (value.startsWith(QChar(u'[')) && value.endsWith(QChar(u']'))) {
-            QStringList items = value.mid(1, value.size() - 2).split(QChar(u','), Qt::SkipEmptyParts);
-            for (QString& item : items) {
-                item = unquote(item.trimmed());
-            }
-            items.removeAll(QString());
-            value = items.join(QStringLiteral(", "));
-        }
-        result.fields[key] = value;
-        lastKey = key;
-    }
-    return result;
 }
 
 struct Span {
@@ -587,7 +492,7 @@ QStringList splitFrontmatterList(const QString& raw)
 {
     QStringList out;
     for (const QString& part : raw.split(QChar(u','), Qt::SkipEmptyParts)) {
-        const QString item = unquote(part.trimmed());
+        const QString item = unquoteYamlScalar(part);
         if (!item.isEmpty() && !out.contains(item)) {
             out << item;
         }
@@ -949,7 +854,7 @@ private:
 ParsedNote DefaultKnowledgeEngine::parseNote(const QString& relPath, const QString& rawMarkdown) const
 {
     const QString text = normalizeMarkdown(rawMarkdown);
-    const FrontmatterResult fm = splitFrontmatter(text);
+    const FrontmatterDoc fm = parseFrontmatter(text);
     const QString& body = fm.body;
 
     ParsedNote parsed;
@@ -968,7 +873,7 @@ ParsedNote DefaultKnowledgeEngine::parseNote(const QString& relPath, const QStri
     const QString frontmatterTags = fm.fields.value(QStringLiteral("tags"));
     if (!frontmatterTags.isEmpty()) {
         for (const QString& tag : frontmatterTags.split(QChar(u','), Qt::SkipEmptyParts)) {
-            addTag(unquote(tag.trimmed()));
+            addTag(unquoteYamlScalar(tag));
         }
     }
 
@@ -1047,7 +952,7 @@ QString DefaultKnowledgeEngine::toPreviewMarkdown(
     const std::function<QString(const QString&)>& resolveTarget) const
 {
     const QString text = normalizeMarkdown(rawMarkdown);
-    const FrontmatterResult fm = splitFrontmatter(text);
+    const FrontmatterDoc fm = parseFrontmatter(text);
     const QString& body = fm.body;
     const QVector<Span> spans = classifySpans(body);
     const QVector<WikiMatch> matches = findWikiLinks(body, spans,
@@ -1143,56 +1048,29 @@ TemplateRenderResult DefaultKnowledgeEngine::renderTemplateEx(const QString& tem
 
     static const QString kTemplaterBootstrap = QStringLiteral(R"JS(
 var tp = {
-    file: {
-        title: __title,
-        move: function(targetPath) {
-            __movedPath = (targetPath === undefined || targetPath === null) ? "" : String(targetPath);
-            return "";
-        }
-    },
+    file: { title: __title, move: function(p) { __movedPath = (p === undefined || p === null) ? "" : String(p); return ""; } },
     date: {
-        now: function(format, offset, reference, referenceFormat) {
+        now: function(format, offset, ref) {
             var fmt = (format && String(format).length > 0) ? String(format) : "YYYY-MM-DD";
-            var dt = new Date(__nowParts.y, __nowParts.M - 1, __nowParts.d,
-                              __nowParts.H, __nowParts.m, __nowParts.s);
-            if (reference !== undefined && reference !== null && String(reference).length > 0) {
-                var m = /(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?/
-                    .exec(String(reference));
-                if (m) {
-                    dt = new Date(
-                        parseInt(m[1], 10),
-                        parseInt(m[2], 10) - 1,
-                        parseInt(m[3], 10),
-                        m[4] ? parseInt(m[4], 10) : __nowParts.H,
-                        m[5] ? parseInt(m[5], 10) : __nowParts.m,
-                        m[6] ? parseInt(m[6], 10) : __nowParts.s
-                    );
-                }
+            var dt = new Date(__nowParts.y, __nowParts.M - 1, __nowParts.d, __nowParts.H, __nowParts.m, __nowParts.s);
+            if (ref !== undefined && ref !== null && String(ref).length > 0) {
+                var m = /(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?/.exec(String(ref));
+                if (m) dt = new Date(+m[1], +m[2] - 1, +m[3], m[4] ? +m[4] : __nowParts.H, m[5] ? +m[5] : __nowParts.m, m[6] ? +m[6] : __nowParts.s);
             }
             if (offset !== undefined && offset !== null && offset !== "") {
                 var n = Number(offset);
-                if (!isNaN(n) && isFinite(n)) {
-                    dt.setDate(dt.getDate() + Math.trunc(n));
-                }
+                if (!isNaN(n) && isFinite(n)) dt.setDate(dt.getDate() + Math.trunc(n));
             }
             function pad2(v) { return v < 10 ? ("0" + v) : String(v); }
             var map = {
-                YYYY: String(dt.getFullYear()),
-                YY: String(dt.getFullYear()).slice(-2),
-                MM: pad2(dt.getMonth() + 1),
-                M: String(dt.getMonth() + 1),
-                DD: pad2(dt.getDate()),
-                D: String(dt.getDate()),
-                HH: pad2(dt.getHours()),
-                H: String(dt.getHours()),
-                mm: pad2(dt.getMinutes()),
-                m: String(dt.getMinutes()),
-                ss: pad2(dt.getSeconds()),
-                s: String(dt.getSeconds())
+                YYYY: String(dt.getFullYear()), YY: String(dt.getFullYear()).slice(-2),
+                MM: pad2(dt.getMonth() + 1), M: String(dt.getMonth() + 1),
+                DD: pad2(dt.getDate()), D: String(dt.getDate()),
+                HH: pad2(dt.getHours()), H: String(dt.getHours()),
+                mm: pad2(dt.getMinutes()), m: String(dt.getMinutes()),
+                ss: pad2(dt.getSeconds()), s: String(dt.getSeconds())
             };
-            return fmt.replace(/YYYY|YY|MM|M|DD|D|HH|H|mm|m|ss|s/g, function(tok) {
-                return map[tok];
-            });
+            return fmt.replace(/YYYY|YY|MM|M|DD|D|HH|H|mm|m|ss|s/g, function(tok) { return map[tok]; });
         }
     }
 };
@@ -1297,6 +1175,55 @@ var tp = {
     return result;
 }
 
+static void refreshGraphDegrees(GraphData& graph)
+{
+    QHash<QString, QSet<QString>> neighbors;
+    for (const GraphEdge& edge : graph.edges) {
+        neighbors[edge.sourceId].insert(edge.targetId);
+        neighbors[edge.targetId].insert(edge.sourceId);
+    }
+    for (GraphNode& node : graph.nodes) {
+        node.degree = neighbors.value(node.id).size();
+    }
+}
+
+static QVector<int> buildDegreeOrder(const GraphData& graph)
+{
+    QVector<int> order(graph.nodes.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(), [&graph](int a, int b) {
+        if (graph.nodes[a].degree != graph.nodes[b].degree) {
+            return graph.nodes[a].degree > graph.nodes[b].degree;
+        }
+        return graph.nodes[a].id < graph.nodes[b].id;
+    });
+    return order;
+}
+
+template <typename Pred>
+static void filterGraphNodes(GraphData& graph, Pred keepNode, bool filterEdges = true)
+{
+    QVector<GraphNode> keptNodes;
+    QSet<QString> keptIds;
+    keptNodes.reserve(graph.nodes.size());
+    for (const GraphNode& node : graph.nodes) {
+        if (keepNode(node)) {
+            keptNodes.push_back(node);
+            if (filterEdges) { keptIds.insert(node.id); }
+        }
+    }
+    graph.nodes = std::move(keptNodes);
+    if (!filterEdges) { return; }
+    QVector<GraphEdge> keptEdges;
+    keptEdges.reserve(graph.edges.size());
+    for (const GraphEdge& edge : graph.edges) {
+        if (keptIds.contains(edge.sourceId) && keptIds.contains(edge.targetId)) {
+            keptEdges.push_back(edge);
+        }
+    }
+    graph.edges = std::move(keptEdges);
+}
+
 GraphData DefaultKnowledgeEngine::computeGraphLayout(const QVector<NoteMeta>& notes,
                                                        const QVector<NoteLink>& links,
                                                        const QString& centerRelPath,
@@ -1307,42 +1234,18 @@ GraphData DefaultKnowledgeEngine::computeGraphLayout(const QVector<NoteMeta>& no
     cropLocalSubgraph(graph, centerRelPath, maxHops);
 
     QHash<QString, int> indexOf;
-    for (int i = 0; i < graph.nodes.size(); ++i) {
-        indexOf.insert(graph.nodes[i].id, i);
-    }
-
-    QHash<QString, QSet<QString>> neighbors;
-    for (const GraphEdge& edge : graph.edges) {
-        neighbors[edge.sourceId].insert(edge.targetId);
-        neighbors[edge.targetId].insert(edge.sourceId);
-    }
-    for (GraphNode& node : graph.nodes) {
-        node.degree = neighbors.value(node.id).size();
-    }
+    for (int i = 0; i < graph.nodes.size(); ++i) { indexOf.insert(graph.nodes[i].id, i); }
+    refreshGraphDegrees(graph);
 
     const int count = graph.nodes.size();
-    if (count == 0) {
-        return graph;
-    }
+    if (count == 0) { return graph; }
     const double w = canvasSize.width() > 0.0 ? canvasSize.width() : 1000.0;
     const double h = canvasSize.height() > 0.0 ? canvasSize.height() : 700.0;
-    const double cx = w * 0.5;
-    const double cy = h * 0.5;
-    if (count == 1) {
-        graph.nodes[0].x = cx;
-        graph.nodes[0].y = cy;
-        return graph;
-    }
+    const double cx = w * 0.5, cy = h * 0.5;
+    if (count == 1) { graph.nodes[0].x = cx; graph.nodes[0].y = cy; return graph; }
 
     // Deterministic ring initialization: high-degree notes near the center.
-    QVector<int> order(count);
-    std::iota(order.begin(), order.end(), 0);
-    std::stable_sort(order.begin(), order.end(), [&graph](int a, int b) {
-        if (graph.nodes[a].degree != graph.nodes[b].degree) {
-            return graph.nodes[a].degree > graph.nodes[b].degree;
-        }
-        return graph.nodes[a].id < graph.nodes[b].id;
-    });
+    const QVector<int> order = buildDegreeOrder(graph);
 
     graph.nodes[order[0]].x = cx;
     graph.nodes[order[0]].y = cy;
@@ -1787,70 +1690,19 @@ GraphData DefaultKnowledgeEngine::computeGraphLayoutEx(const QVector<NoteMeta>& 
         }
     }
 
-    auto refreshDegrees = [&graph]() {
-        QHash<QString, QSet<QString>> neighbors;
-        for (const GraphEdge& edge : graph.edges) {
-            neighbors[edge.sourceId].insert(edge.targetId);
-            neighbors[edge.targetId].insert(edge.sourceId);
-        }
-        for (GraphNode& node : graph.nodes) {
-            node.degree = neighbors.value(node.id).size();
-        }
-    };
-
     // 1) Search filter on title / relPath / primary tag / YAML aliases.
     const QString needle = options.searchFilter.trimmed();
     if (!needle.isEmpty()) {
-        QVector<GraphNode> keptNodes;
-        QSet<QString> keptIds;
-        for (const GraphNode& node : graph.nodes) {
-            if (nodeMatchesSearchFilter(node, needle, aliasesByPath.value(node.relPath))) {
-                keptNodes.push_back(node);
-                keptIds.insert(node.id);
-            }
-        }
-        graph.nodes = keptNodes;
-        QVector<GraphEdge> keptEdges;
-        for (const GraphEdge& edge : graph.edges) {
-            if (keptIds.contains(edge.sourceId) && keptIds.contains(edge.targetId)) {
-                keptEdges.push_back(edge);
-            }
-        }
-        graph.edges = keptEdges;
+        filterGraphNodes(graph, [&](const GraphNode& node) {
+            return nodeMatchesSearchFilter(node, needle, aliasesByPath.value(node.relPath));
+        });
     }
-
-    // 2) Dangling toggle.
     if (!options.showDangling) {
-        QSet<QString> dropped;
-        QVector<GraphNode> keptNodes;
-        for (const GraphNode& node : graph.nodes) {
-            if (node.isDangling) {
-                dropped.insert(node.id);
-            } else {
-                keptNodes.push_back(node);
-            }
-        }
-        graph.nodes = keptNodes;
-        QVector<GraphEdge> keptEdges;
-        for (const GraphEdge& edge : graph.edges) {
-            if (!dropped.contains(edge.sourceId) && !dropped.contains(edge.targetId)) {
-                keptEdges.push_back(edge);
-            }
-        }
-        graph.edges = keptEdges;
+        filterGraphNodes(graph, [](const GraphNode& node) { return !node.isDangling; });
     }
-
-    refreshDegrees();
-
-    // 3) Orphan toggle.
+    refreshGraphDegrees(graph);
     if (!options.showOrphans) {
-        QVector<GraphNode> keptNodes;
-        for (const GraphNode& node : graph.nodes) {
-            if (node.degree > 0) {
-                keptNodes.push_back(node);
-            }
-        }
-        graph.nodes = keptNodes;
+        filterGraphNodes(graph, [](const GraphNode& node) { return node.degree > 0; }, false);
     }
 
     // 3.5) Optional virtual tag cluster nodes (tag:<name>)
@@ -1891,12 +1743,10 @@ GraphData DefaultKnowledgeEngine::computeGraphLayoutEx(const QVector<NoteMeta>& 
 
     // 4) Local 1..3-hop subgraph around centerRelPath.
     cropLocalSubgraph(graph, options.centerRelPath, options.maxHops);
-    refreshDegrees();
+    refreshGraphDegrees(graph);
 
     const int count = graph.nodes.size();
-    if (count == 0) {
-        return graph;
-    }
+    if (count == 0) { return graph; }
     QHash<QString, int> indexOf;
     for (int i = 0; i < count; ++i) {
         indexOf.insert(graph.nodes[i].id, i);
@@ -1927,14 +1777,7 @@ GraphData DefaultKnowledgeEngine::computeGraphLayoutEx(const QVector<NoteMeta>& 
     const bool localMode = !options.centerRelPath.isEmpty();
     const int pinned = localMode ? indexOf.value(options.centerRelPath, -1) : -1;
 
-    QVector<int> order(count);
-    std::iota(order.begin(), order.end(), 0);
-    std::stable_sort(order.begin(), order.end(), [&graph](int a, int b) {
-        if (graph.nodes[a].degree != graph.nodes[b].degree) {
-            return graph.nodes[a].degree > graph.nodes[b].degree;
-        }
-        return graph.nodes[a].id < graph.nodes[b].id;
-    });
+    QVector<int> order = buildDegreeOrder(graph);
 
     QVector<double> xs(count, 0.0);
     QVector<double> ys(count, 0.0);
@@ -2237,7 +2080,7 @@ QString DefaultKnowledgeEngine::toHoverPreviewMarkdown(
         return {};
     }
     const QString text = normalizeMarkdown(rawMarkdown);
-    const FrontmatterResult fm = splitFrontmatter(text);
+    const FrontmatterDoc fm = parseFrontmatter(text);
     const QString& body = fm.body;
     if (body.size() <= maxChars) {
         return toPreviewMarkdown(body, resolveTarget);

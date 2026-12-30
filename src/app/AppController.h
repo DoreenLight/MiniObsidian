@@ -34,16 +34,16 @@ public:
 
     void setAiBackend(std::unique_ptr<IAiBackend> backend);
     void setAiConfig(const AiConfig& config, bool persist = false);
-    AiConfig aiConfig() const;
+    AiConfig aiConfig() const { return m_aiConfig; }
     void cancelAiRequest();
 
-    void setSaveDebounceMs(int ms);
-    void setSearchDebounceMs(int ms);
-    void setGraphDebounceMs(int ms);
-    void setGraphFilterOptions(const GraphFilterOptions& options);
-    GraphFilterOptions graphFilterOptions() const;
+    void setSaveDebounceMs(int ms) { m_saveDebounceMs = qMax(0, ms); m_saveDebounceTimer.setInterval(m_saveDebounceMs); }
+    void setSearchDebounceMs(int ms) { m_searchDebounceMs = qMax(0, ms); m_searchDebounceTimer.setInterval(m_searchDebounceMs); }
+    void setGraphDebounceMs(int ms) { m_graphDebounceMs = qMax(0, ms); m_graphDebounceTimer.setInterval(m_graphDebounceMs); }
+    void setGraphFilterOptions(const GraphFilterOptions& options) { m_graphOptions = options; }
+    GraphFilterOptions graphFilterOptions() const { return m_graphOptions; }
     void requestGraphRefresh(bool immediate = true);
-    bool isGraphDirty() const;
+    bool isGraphDirty() const { return m_graphDirty; }
 
     void flushPendingSaves();
     QStringList syncVaultFromDisk(bool checkExternalBanner = true);
@@ -51,7 +51,7 @@ public:
     void restoreLastWorkspace();
     void saveWorkspaceState() const;
 
-    QString activeRelPath() const;
+    QString activeRelPath() const { return m_activeRelPath; }
     bool isNoteDirty(const QString& relPath) const;
     QString executeAiToolCall(const QString& toolName,
                               const QJsonObject& args,

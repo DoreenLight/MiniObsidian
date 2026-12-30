@@ -1,4 +1,5 @@
 #include "ui/MarkdownRenderer.h"
+#include "contracts/Frontmatter.h"
 
 #ifdef MINIOBSIDIAN_HAS_WEBENGINE
 #include "ui/WebNoteEditor.h"
@@ -45,16 +46,6 @@ QString sanitizeHref(const QString& rawUrl)
     return trimmed.toHtmlEscaped();
 }
 
-QString unquoteYaml(const QString& value)
-{
-    if (value.size() >= 2
-        && ((value.front() == QLatin1Char('"') && value.back() == QLatin1Char('"'))
-            || (value.front() == QLatin1Char('\'') && value.back() == QLatin1Char('\'')))) {
-        return value.mid(1, value.size() - 2);
-    }
-    return value;
-}
-
 struct ParsedFrontmatter {
     QVector<QPair<QString, QString>> fields;
     QStringList tags;
@@ -68,85 +59,28 @@ ParsedFrontmatter parseYamlFrontmatter(const QStringList& lines)
     if (lines.isEmpty() || lines.first().trimmed() != QLatin1String("---")) {
         return res;
     }
-    int endLine = -1;
-    for (int i = 1; i < lines.size() && i < 512; ++i) {
-        const QString t = lines.at(i).trimmed();
-        if (t == QLatin1String("---") || t == QLatin1String("...")) {
-            endLine = i;
-            break;
-        }
-    }
-    if (endLine <= 0) {
+    const FrontmatterDoc doc = parseFrontmatter(lines.mid(0, qMin<int>(lines.size(), 514)).join(QLatin1Char('\n')));
+    if (!doc.found) {
         return res;
     }
-
-    QString activeKey;
-    for (int i = 1; i < endLine; ++i) {
-        const QString trimmed = lines.at(i).trimmed();
-        if (trimmed.isEmpty() || trimmed.startsWith(QLatin1Char('#'))) {
+    for (const auto& entry : doc.entries) {
+        if (entry.second.isEmpty()) {
             continue;
         }
-        if (trimmed.startsWith(QLatin1Char('-')) && !activeKey.isEmpty()) {
-            const QString item = unquoteYaml(trimmed.mid(1).trimmed());
-            if (!item.isEmpty()) {
-                if (activeKey == QLatin1String("tags") || activeKey == QLatin1String("tag")) {
-                    res.tags.push_back(item);
-                } else if (activeKey == QLatin1String("aliases") || activeKey == QLatin1String("alias")) {
-                    res.aliases.push_back(item);
-                } else if (!res.fields.isEmpty()) {
-                    QString& prev = res.fields.last().second;
-                    prev = prev.isEmpty() ? item : (prev + QStringLiteral(", ") + item);
+        const QString lower = entry.first.toLower();
+        if (lower == QLatin1String("tags") || lower == QLatin1String("tag")
+            || lower == QLatin1String("aliases") || lower == QLatin1String("alias")) {
+            QStringList& target = (lower.startsWith(QLatin1String("tag"))) ? res.tags : res.aliases;
+            for (const QString& p : entry.second.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+                if (!p.trimmed().isEmpty()) {
+                    target.push_back(p.trimmed());
                 }
-            }
-            continue;
-        }
-        const int colon = trimmed.indexOf(QLatin1Char(':'));
-        if (colon <= 0) {
-            activeKey.clear();
-            continue;
-        }
-        const QString rawKey = trimmed.left(colon).trimmed();
-        activeKey = rawKey.toLower();
-        QString val = trimmed.mid(colon + 1).trimmed();
-        if (val.startsWith(QLatin1Char('[')) && val.endsWith(QLatin1Char(']'))) {
-            const QStringList parts = val.mid(1, val.size() - 2).split(QLatin1Char(','), Qt::SkipEmptyParts);
-            QStringList cleaned;
-            for (const QString& p : parts) {
-                const QString c = unquoteYaml(p.trimmed());
-                if (!c.isEmpty()) {
-                    cleaned.push_back(c);
-                }
-            }
-            if (activeKey == QLatin1String("tags") || activeKey == QLatin1String("tag")) {
-                res.tags.append(cleaned);
-            } else if (activeKey == QLatin1String("aliases") || activeKey == QLatin1String("alias")) {
-                res.aliases.append(cleaned);
-            } else if (!cleaned.isEmpty()) {
-                res.fields.push_back({rawKey, cleaned.join(QStringLiteral(", "))});
             }
         } else {
-            val = unquoteYaml(val);
-            if (!val.isEmpty()) {
-                if (activeKey == QLatin1String("tags") || activeKey == QLatin1String("tag")) {
-                    for (const QString& p : val.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
-                        if (!p.trimmed().isEmpty()) {
-                            res.tags.push_back(p.trimmed());
-                        }
-                    }
-                } else if (activeKey == QLatin1String("aliases") || activeKey == QLatin1String("alias")) {
-                    for (const QString& p : val.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
-                        if (!p.trimmed().isEmpty()) {
-                            res.aliases.push_back(p.trimmed());
-                        }
-                    }
-                } else {
-                    res.fields.push_back({rawKey, val});
-                }
-            }
+            res.fields.push_back(entry);
         }
     }
-
-    int start = endLine + 1;
+    int start = doc.closeLineIndex + 1;
     while (start < lines.size() && lines.at(start).trimmed().isEmpty()) {
         ++start;
     }
@@ -1402,30 +1336,21 @@ struct CalloutStyle {
 CalloutStyle resolveCalloutStyle(const QString& rawType, const ThemeColors& colors)
 {
     const QString key = rawType.trimmed().toLower();
-    if (key == QLatin1String("tip") || key == QLatin1String("hint")) {
-        return {QStringLiteral("提示"), QStringLiteral("#519d5c")};
+    struct MapEntry { const char* k; const char* title; const char* color; };
+    static constexpr MapEntry kMap[] = {
+        {"tip", "提示", "#519d5c"}, {"hint", "提示", "#519d5c"},
+        {"warning", "注意", "#e87d3e"}, {"caution", "注意", "#e87d3e"},
+        {"danger", "警告", "#d14d41"}, {"error", "警告", "#d14d41"},
+        {"info", "信息", "#6c99bb"}, {"note", "笔记", "#6c99bb"},
+    };
+    for (const auto& e : kMap) {
+        if (key == QLatin1String(e.k)) {
+            return {QString::fromUtf8(e.title), QString::fromLatin1(e.color)};
+        }
     }
-    if (key == QLatin1String("warning") || key == QLatin1String("caution")) {
-        return {QStringLiteral("注意"), QStringLiteral("#e87d3e")};
-    }
-    if (key == QLatin1String("danger") || key == QLatin1String("error")) {
-        return {QStringLiteral("警告"), QStringLiteral("#d14d41")};
-    }
-    if (key == QLatin1String("important")) {
-        return {QStringLiteral("重点"), colors.accent.name()};
-    }
-    if (key == QLatin1String("quote")) {
-        return {QStringLiteral("引用"), colors.muted.name()};
-    }
-    if (key == QLatin1String("example")) {
-        return {QStringLiteral("示例"), colors.link.name()};
-    }
-    if (key == QLatin1String("info")) {
-        return {QStringLiteral("信息"), QStringLiteral("#6c99bb")};
-    }
-    if (key == QLatin1String("note")) {
-        return {QStringLiteral("笔记"), QStringLiteral("#6c99bb")};
-    }
+    if (key == QLatin1String("important")) return {QStringLiteral("重点"), colors.accent.name()};
+    if (key == QLatin1String("quote"))     return {QStringLiteral("引用"), colors.muted.name()};
+    if (key == QLatin1String("example"))   return {QStringLiteral("示例"), colors.link.name()};
     return {rawType.trimmed(), QStringLiteral("#6c99bb")};
 }
 
@@ -1520,34 +1445,23 @@ QString renderBlocksToHtml(const QStringList& lines,
         // 2. Headings (# .. ######)
         const QRegularExpressionMatch hm = headingRe.match(trimmed);
         if (hm.hasMatch()) {
-            const int level = hm.captured(1).size();
-            const QString headingHtml = renderInlineMarkdown(hm.captured(2).trimmed(), st, ctx);
-            int fontSize = 15;
-            int mt = 14;
-            int mb = 6;
-            QString hColor = titleHex;
-            switch (level) {
-            case 1: fontSize = 27; mt = 4; mb = 15; break;
-            case 2: fontSize = 22; mt = 24; mb = 10; break;
-            case 3: fontSize = 19; mt = 20; mb = 9; break;
-            case 4: fontSize = 16; mt = 16; mb = 7; break;
-            case 5: fontSize = 15; mt = 12; mb = 5; break;
-            default: fontSize = 14; mt = 10; mb = 4; hColor = st.mutedColor; break;
-            }
-            if (insideContainer && mt > 10) {
-                mt = 8;
-            }
+            const int level = qBound(1, static_cast<int>(hm.captured(1).size()), 6);
+            static constexpr int kFontSizes[] = {27, 22, 19, 16, 15, 14};
+            static constexpr int kMarginTop[] = {4, 24, 20, 16, 12, 10};
+            static constexpr int kMarginBot[] = {15, 10, 9, 7, 5, 4};
+            int mt = kMarginTop[level - 1];
+            if (insideContainer && mt > 10) { mt = 8; }
             if (!insideContainer) {
                 html.append(QStringLiteral("<a name=\"heading-line-%1\"></a>").arg(i));
             }
             html.append(QStringLiteral(
                 "<p style=\"font-size:%1px; font-weight:700; color:%2; line-height:136%; "
                 "margin-top:%3px; margin-bottom:%4px;\">%5</p>")
-                            .arg(fontSize)
-                            .arg(hColor)
+                            .arg(kFontSizes[level - 1])
+                            .arg(level == 6 ? st.mutedColor : titleHex)
                             .arg(mt)
-                            .arg(mb)
-                            .arg(headingHtml));
+                            .arg(kMarginBot[level - 1])
+                            .arg(renderInlineMarkdown(hm.captured(2).trimmed(), st, ctx)));
             ++i;
             continue;
         }
@@ -1753,31 +1667,20 @@ QString renderBlocksToHtml(const QStringList& lines,
 
                 QString itemContent;
                 if (lm.isTask) {
-                    if (!insideContainer) {
-                        if (lm.checked) {
-                            itemContent = QStringLiteral(
-                                "<a href=\"task://line/%1\" style=\"color:%2; text-decoration:none; font-weight:700;\">☑</a>&nbsp;"
-                                "<span style=\"color:%3; text-decoration:line-through;\">%4</span>")
-                                              .arg(i)
-                                              .arg(colors.accent.name(), st.mutedColor,
-                                                   renderInlineMarkdown(lm.body, st, ctx));
-                        } else {
-                            itemContent = QStringLiteral(
-                                "<a href=\"task://line/%1\" style=\"color:%2; text-decoration:none;\">☐</a>&nbsp;%3")
-                                              .arg(i)
-                                              .arg(st.mutedColor, renderInlineMarkdown(lm.body, st, ctx));
-                        }
-                    } else if (lm.checked) {
-                        itemContent = QStringLiteral(
-                            "<span style=\"color:%1; font-weight:700;\">☑</span>&nbsp;"
-                            "<span style=\"color:%2; text-decoration:line-through;\">%3</span>")
-                                          .arg(colors.accent.name(), st.mutedColor,
-                                               renderInlineMarkdown(lm.body, st, ctx));
-                    } else {
-                        itemContent = QStringLiteral(
-                            "<span style=\"color:%1;\">☐</span>&nbsp;%2")
-                                          .arg(st.mutedColor, renderInlineMarkdown(lm.body, st, ctx));
-                    }
+                    const QString glyph = lm.checked ? QStringLiteral("☑") : QStringLiteral("☐");
+                    const QString markStyle = QStringLiteral("color:%1;%2%3")
+                        .arg(lm.checked ? colors.accent.name() : st.mutedColor,
+                             insideContainer ? QString() : QStringLiteral(" text-decoration:none;"),
+                             lm.checked ? QStringLiteral(" font-weight:700;") : QString());
+                    const QString mark = insideContainer
+                        ? QStringLiteral("<span style=\"%1\">%2</span>").arg(markStyle, glyph)
+                        : QStringLiteral("<a href=\"task://line/%1\" style=\"%2\">%3</a>")
+                              .arg(i).arg(markStyle, glyph);
+                    const QString renderedBody = renderInlineMarkdown(lm.body, st, ctx);
+                    itemContent = lm.checked
+                        ? QStringLiteral("%1&nbsp;<span style=\"color:%2; text-decoration:line-through;\">%3</span>")
+                              .arg(mark, st.mutedColor, renderedBody)
+                        : QStringLiteral("%1&nbsp;%2").arg(mark, renderedBody);
                 } else {
                     itemContent = renderInlineMarkdown(lm.body, st, ctx);
                 }
@@ -1965,23 +1868,22 @@ QString renderMarkdownToHtml(const QString& markdown,
     // Subtle Obsidian-style properties bar when frontmatter carries metadata
     if (!fm.tags.isEmpty() || !fm.aliases.isEmpty() || !fm.fields.isEmpty()) {
         QStringList chips;
+        auto makeChip = [](const QString& bg, const QString& fg, const QString& text) {
+            return QStringLiteral("<span style=\"background-color:%1; color:%2; font-size:12px;\">&nbsp;%3&nbsp;</span>")
+                .arg(bg, fg, text.toHtmlEscaped());
+        };
         for (const QString& tag : fm.tags) {
             const QString cleanTag = tag.startsWith(QLatin1Char('#')) ? tag.mid(1) : tag;
-            chips.push_back(QStringLiteral(
-                "<span style=\"background-color:%1; color:%2; font-size:12px;\">&nbsp;#%3&nbsp;</span>")
-                                .arg(st.tagBg, st.tagText, cleanTag.toHtmlEscaped()));
+            chips.push_back(makeChip(st.tagBg, st.tagText, QLatin1Char('#') + cleanTag));
         }
         for (const QString& alias : fm.aliases) {
-            chips.push_back(QStringLiteral(
-                "<span style=\"background-color:%1; color:%2; font-size:12px;\">&nbsp;%3&nbsp;</span>")
-                                .arg(st.codeBg, st.mutedColor, alias.toHtmlEscaped()));
+            chips.push_back(makeChip(st.codeBg, st.mutedColor, alias));
         }
         for (const auto& pair : fm.fields) {
-            chips.push_back(QStringLiteral(
-                "<span style=\"color:%1; font-size:12px;\">%2: </span>"
-                "<span style=\"background-color:%3; color:%4; font-size:12px;\">&nbsp;%5&nbsp;</span>")
-                                .arg(st.mutedColor, pair.first.toHtmlEscaped(),
-                                     st.codeBg, st.textColor, pair.second.toHtmlEscaped()));
+            chips.push_back(
+                QStringLiteral("<span style=\"color:%1; font-size:12px;\">%2: </span>")
+                    .arg(st.mutedColor, pair.first.toHtmlEscaped())
+                + makeChip(st.codeBg, st.textColor, pair.second));
         }
         if (!chips.isEmpty()) {
             bodyHtml.append(QStringLiteral(

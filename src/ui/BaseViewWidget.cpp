@@ -224,57 +224,45 @@ void BaseViewWidget::setupUi()
 
     header->addStretch(1);
 
-    m_tableModeBtn = new QToolButton(this);
-    m_tableModeBtn->setObjectName(QStringLiteral("BaseTableModeBtn"));
-    m_tableModeBtn->setText(QStringLiteral("表格"));
-    m_tableModeBtn->setCheckable(true);
-    m_tableModeBtn->setCursor(Qt::PointingHandCursor);
+    auto makeHdrBtn = [this](const QString& objName, const QString& text, bool checkable, const QString& tip) {
+        auto* btn = new QToolButton(this);
+        btn->setObjectName(objName);
+        if (!text.isEmpty()) { btn->setText(text); }
+        btn->setCheckable(checkable);
+        if (!tip.isEmpty()) { btn->setToolTip(tip); }
+        btn->setCursor(Qt::PointingHandCursor);
+        return btn;
+    };
+
+    m_tableModeBtn = makeHdrBtn(QStringLiteral("BaseTableModeBtn"), QStringLiteral("表格"), true, {});
     connect(m_tableModeBtn, &QToolButton::clicked, this, [this]() { setCardsMode(false); });
     header->addWidget(m_tableModeBtn);
 
-    m_cardsModeBtn = new QToolButton(this);
-    m_cardsModeBtn->setObjectName(QStringLiteral("BaseCardsModeBtn"));
-    m_cardsModeBtn->setText(QStringLiteral("卡片"));
-    m_cardsModeBtn->setCheckable(true);
-    m_cardsModeBtn->setCursor(Qt::PointingHandCursor);
+    m_cardsModeBtn = makeHdrBtn(QStringLiteral("BaseCardsModeBtn"), QStringLiteral("卡片"), true, {});
     connect(m_cardsModeBtn, &QToolButton::clicked, this, [this]() { setCardsMode(true); });
     header->addWidget(m_cardsModeBtn);
 
-    m_refreshBtn = new QToolButton(this);
-    m_refreshBtn->setObjectName(QStringLiteral("BaseRefreshBtn"));
+    m_refreshBtn = makeHdrBtn(QStringLiteral("BaseRefreshBtn"), {}, false, QStringLiteral("重新查询当前视图"));
     m_refreshBtn->setIcon(makeIcon(UiIcon::Reload, m_colors.muted));
     m_refreshBtn->setIconSize(QSize(14, 14));
     m_refreshBtn->setFixedSize(26, 26);
-    m_refreshBtn->setToolTip(QStringLiteral("重新查询当前视图"));
-    m_refreshBtn->setCursor(Qt::PointingHandCursor);
     connect(m_refreshBtn, &QToolButton::clicked, this, [this]() {
         if (!m_result.basePath.isEmpty()) {
             const QString viewName = m_viewCombo && !m_viewCombo->currentText().isEmpty()
-                ? m_viewCombo->currentText()
-                : m_result.viewName;
+                ? m_viewCombo->currentText() : m_result.viewName;
             emit viewRequested(m_result.basePath, viewName);
         }
     });
     header->addWidget(m_refreshBtn);
 
-    m_copyMdBtn = new QToolButton(this);
-    m_copyMdBtn->setObjectName(QStringLiteral("BaseCopyMdBtn"));
-    m_copyMdBtn->setText(QStringLiteral("复制MD"));
-    m_copyMdBtn->setToolTip(QStringLiteral("复制当前筛选结果为 Markdown 表格"));
-    m_copyMdBtn->setCursor(Qt::PointingHandCursor);
+    m_copyMdBtn = makeHdrBtn(QStringLiteral("BaseCopyMdBtn"), QStringLiteral("复制MD"), false,
+                             QStringLiteral("复制当前筛选结果为 Markdown 表格"));
     connect(m_copyMdBtn, &QToolButton::clicked, this, [this]() {
-        const QString md = filteredMarkdownTable();
-        if (QClipboard* cb = QApplication::clipboard()) {
-            cb->setText(md);
-        }
+        if (QClipboard* cb = QApplication::clipboard()) { cb->setText(filteredMarkdownTable()); }
         if (m_copyMdBtn) {
             m_copyMdBtn->setText(QStringLiteral("已复制"));
             QPointer<QToolButton> btn(m_copyMdBtn);
-            QTimer::singleShot(1200, this, [btn]() {
-                if (btn) {
-                    btn->setText(QStringLiteral("复制MD"));
-                }
-            });
+            QTimer::singleShot(1200, this, [btn]() { if (btn) { btn->setText(QStringLiteral("复制MD")); } });
         }
     });
     header->addWidget(m_copyMdBtn);
@@ -295,22 +283,14 @@ void BaseViewWidget::setupUi()
     m_table->verticalHeader()->setVisible(false);
     m_table->horizontalHeader()->setStretchLastSection(true);
     m_table->setSortingEnabled(true);
-    connect(m_table, &QTableWidget::cellActivated, this, [this](int row, int) {
+    auto openRow = [this](int row, int) {
         if (QTableWidgetItem* first = m_table->item(row, 0)) {
             const QString relPath = first->data(Qt::UserRole).toString();
-            if (!relPath.isEmpty()) {
-                emit noteSelected(relPath);
-            }
+            if (!relPath.isEmpty()) { emit noteSelected(relPath); }
         }
-    });
-    connect(m_table, &QTableWidget::cellClicked, this, [this](int row, int) {
-        if (QTableWidgetItem* first = m_table->item(row, 0)) {
-            const QString relPath = first->data(Qt::UserRole).toString();
-            if (!relPath.isEmpty()) {
-                emit noteSelected(relPath);
-            }
-        }
-    });
+    };
+    connect(m_table, &QTableWidget::cellActivated, this, openRow);
+    connect(m_table, &QTableWidget::cellClicked, this, openRow);
     m_stack->addWidget(m_table);
 
     m_cardsScroll = new QScrollArea(m_stack);
@@ -518,13 +498,9 @@ void BaseViewWidget::rebuildFilteredViews()
     }
 
     if (m_countLabel) {
-        if (needle.isEmpty()) {
-            m_countLabel->setText(QStringLiteral("%1 条记录").arg(m_result.rows.size()));
-        } else {
-            m_countLabel->setText(QStringLiteral("%1 / %2 条记录")
-                                      .arg(matchedIndices.size())
-                                      .arg(m_result.rows.size()));
-        }
+        m_countLabel->setText(needle.isEmpty()
+                                  ? QStringLiteral("%1 条记录").arg(m_result.rows.size())
+                                  : QStringLiteral("%1 / %2 条记录").arg(matchedIndices.size()).arg(m_result.rows.size()));
     }
 
     m_lastMatchedIndices = matchedIndices;
@@ -543,14 +519,9 @@ void BaseViewWidget::populateTable(const QVector<int>& rowIndices)
     m_table->setHorizontalHeaderLabels(m_result.columns);
 
     const QString rh = m_result.rowHeight.trimmed().toLower();
-    int targetRowHeight = 0;
-    if (rh == QLatin1String("tall")) {
-        targetRowHeight = 56;
-    } else if (rh == QLatin1String("medium")) {
-        targetRowHeight = 38;
-    } else if (rh == QLatin1String("short")) {
-        targetRowHeight = 28;
-    }
+    const int targetRowHeight = (rh == QLatin1String("tall")) ? 56
+        : (rh == QLatin1String("medium")) ? 38
+        : (rh == QLatin1String("short")) ? 28 : 0;
     m_table->setWordWrap(targetRowHeight > 0);
     m_table->verticalHeader()->setDefaultSectionSize(targetRowHeight > 0 ? targetRowHeight : 30);
 
@@ -627,43 +598,38 @@ void BaseViewWidget::rebuildCards(const QVector<int>& rowIndices)
             banner->setAttribute(Qt::WA_TransparentForMouseEvents, true);
             banner->setFixedSize(cardW - 2, bannerH);
             banner->setAlignment(Qt::AlignCenter);
+            auto setBannerFallback = [banner](const QString& bg, const QString& fg,
+                                              const QString& fontCss, const QString& txt) {
+                banner->setStyleSheet(
+                    QStringLiteral("background-color: %1; color: %2; %3 "
+                                   "border-top-left-radius: 7px; border-top-right-radius: 7px;")
+                        .arg(bg, fg, fontCss));
+                banner->setText(txt);
+            };
 
             const QColor parsedColor(imgToken);
+            const QString titleFirst = cleanDisplayText(rowData.value(0)).left(1);
             if (!imgToken.isEmpty() && parsedColor.isValid()) {
                 const int lum =
                     (parsedColor.red() * 299 + parsedColor.green() * 587 + parsedColor.blue() * 114) / 1000;
-                const QString fg = (lum > 150) ? QStringLiteral("#1f2328") : QStringLiteral("#ffffff");
-                banner->setStyleSheet(
-                    QStringLiteral("background-color: %1; color: %2; font-size: 18px; font-weight: 700; "
-                                   "border-top-left-radius: 7px; border-top-right-radius: 7px;")
-                        .arg(parsedColor.name(), fg));
-                const QString titleStr = cleanDisplayText(rowData.value(0));
-                if (!titleStr.isEmpty()) {
-                    banner->setText(titleStr.left(1));
-                }
+                setBannerFallback(parsedColor.name(),
+                                  lum > 150 ? QStringLiteral("#1f2328") : QStringLiteral("#ffffff"),
+                                  QStringLiteral("font-size: 18px; font-weight: 700;"), titleFirst);
             } else if (imgToken.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive)
                        || imgToken.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive)) {
-                banner->setStyleSheet(
-                    QStringLiteral("background-color: %1; color: %2; font-size: 12px; "
-                                   "border-top-left-radius: 7px; border-top-right-radius: 7px;")
-                        .arg(m_colors.panelBg.name(), m_colors.muted.name()));
-                banner->setText(QStringLiteral("封面"));
+                setBannerFallback(m_colors.panelBg.name(), m_colors.muted.name(),
+                                  QStringLiteral("font-size: 12px;"), QStringLiteral("封面"));
                 requestRemoteBanner(imgToken, banner, cardW - 2, bannerH, m_result.imageFit);
             } else {
                 const QString localPath = resolveLocalImage(imgToken, rowPath);
                 QPixmap pm;
-                if (!localPath.isEmpty()) {
-                    pm.load(localPath);
-                }
+                if (!localPath.isEmpty()) { pm.load(localPath); }
                 if (!pm.isNull()) {
                     applyBannerPixmap(banner, pm, cardW - 2, bannerH, m_result.imageFit);
                 } else {
-                    banner->setStyleSheet(
-                        QStringLiteral("background-color: %1; color: %2; font-size: 18px; font-weight: 600; "
-                                       "border-top-left-radius: 7px; border-top-right-radius: 7px;")
-                            .arg(m_colors.panelBg.name(), m_colors.muted.name()));
-                    const QString titleStr = cleanDisplayText(rowData.value(0));
-                    banner->setText(titleStr.isEmpty() ? QStringLiteral("📄") : titleStr.left(1));
+                    setBannerFallback(m_colors.panelBg.name(), m_colors.muted.name(),
+                                      QStringLiteral("font-size: 18px; font-weight: 600;"),
+                                      titleFirst.isEmpty() ? QStringLiteral("📄") : titleFirst);
                 }
             }
             cardVbox->addWidget(banner);

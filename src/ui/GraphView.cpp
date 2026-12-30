@@ -94,53 +94,22 @@ GraphNodeItem::GraphNodeItem(const GraphNode& node, const ThemeColors& colors)
     refreshStyle();
 }
 
-void GraphNodeItem::addEdge(GraphEdgeItem* edge)
-{
-    if (edge && !m_edges.contains(edge)) {
-        m_edges.append(edge);
-    }
-}
-
-void GraphNodeItem::setActivatedHandler(std::function<void()> handler)
-{
-    m_activatedHandler = std::move(handler);
-}
-
-void GraphNodeItem::setHoverHandler(std::function<void(bool)> handler)
-{
-    m_hoverHandler = std::move(handler);
-}
-
-void GraphNodeItem::setDragHandler(std::function<void(bool)> handler)
-{
-    m_dragHandler = std::move(handler);
-}
-
-void GraphNodeItem::setActive(bool active)
-{
-    if (m_active == active) {
-        return;
-    }
-    m_active = active;
-    update();
-}
+void GraphNodeItem::addEdge(GraphEdgeItem* edge) { if (edge && !m_edges.contains(edge)) { m_edges.append(edge); } }
+void GraphNodeItem::setActivatedHandler(std::function<void()> h) { m_activatedHandler = std::move(h); }
+void GraphNodeItem::setHoverHandler(std::function<void(bool)> h) { m_hoverHandler = std::move(h); }
+void GraphNodeItem::setDragHandler(std::function<void(bool)> h) { m_dragHandler = std::move(h); }
+void GraphNodeItem::setActive(bool active) { if (m_active != active) { m_active = active; update(); } }
 
 void GraphNodeItem::setLabelOpacity(qreal opacity)
 {
-    if (!m_label) {
-        return;
-    }
+    if (!m_label) { return; }
     m_label->setVisible(opacity > 0.02);
     m_label->setOpacity(qBound(0.0, opacity, 1.0));
 }
 
 void GraphNodeItem::setCustomColor(const QColor& color)
 {
-    if (m_customColor == color) {
-        return;
-    }
-    m_customColor = color;
-    refreshStyle();
+    if (m_customColor != color) { m_customColor = color; refreshStyle(); }
 }
 
 void GraphNodeItem::setNodeScale(qreal scale)
@@ -291,40 +260,15 @@ void GraphEdgeItem::updateGeometry()
     update();
 }
 
-void GraphEdgeItem::setShowArrow(bool show)
-{
-    if (m_showArrow == show) {
-        return;
-    }
-    m_showArrow = show;
-    update();
-}
-
+void GraphEdgeItem::setShowArrow(bool show) { if (m_showArrow != show) { m_showArrow = show; update(); } }
 void GraphEdgeItem::setThicknessScale(qreal scale)
 {
     const qreal clamped = qBound(0.4, scale, 3.5);
-    if (qFuzzyCompare(m_thicknessScale, clamped)) {
-        return;
-    }
-    m_thicknessScale = clamped;
-    update();
+    if (!qFuzzyCompare(m_thicknessScale, clamped)) { m_thicknessScale = clamped; update(); }
 }
-
-QString GraphEdgeItem::sourceId() const
-{
-    return m_source ? m_source->node().id : QString();
-}
-
-QString GraphEdgeItem::targetId() const
-{
-    return m_target ? m_target->node().id : QString();
-}
-
-void GraphEdgeItem::applyOpacity(qreal opacity)
-{
-    setOpacity(opacity);
-}
-
+QString GraphEdgeItem::sourceId() const { return m_source ? m_source->node().id : QString(); }
+QString GraphEdgeItem::targetId() const { return m_target ? m_target->node().id : QString(); }
+void GraphEdgeItem::applyOpacity(qreal opacity) { setOpacity(opacity); }
 QRectF GraphEdgeItem::boundingRect() const
 {
     return QRectF(m_line.p1(), m_line.p2()).normalized().adjusted(-6, -6, 6, 6);
@@ -492,6 +436,14 @@ void GraphView::buildOverlay()
         panelLayout->addWidget(lbl);
     };
 
+    auto addCheck = [&](const QString& text, bool checked) {
+        auto* cb = new QCheckBox(text, m_filterPanel);
+        cb->setObjectName(QStringLiteral("GraphToggle"));
+        cb->setChecked(checked);
+        panelLayout->addWidget(cb);
+        return cb;
+    };
+
     addSectionTitle(QStringLiteral("过滤"));
     m_filterEdit = new QLineEdit(m_filterPanel);
     m_filterEdit->setObjectName(QStringLiteral("GraphFilterInput"));
@@ -499,18 +451,9 @@ void GraphView::buildOverlay()
     m_filterEdit->setFixedHeight(22);
     panelLayout->addWidget(m_filterEdit);
 
-    m_orphanBox = new QCheckBox(QStringLiteral("孤立节点"), m_filterPanel);
-    m_orphanBox->setObjectName(QStringLiteral("GraphToggle"));
-    m_orphanBox->setChecked(true);
-    m_danglingBox = new QCheckBox(QStringLiteral("悬空引用"), m_filterPanel);
-    m_danglingBox->setObjectName(QStringLiteral("GraphToggle"));
-    m_danglingBox->setChecked(true);
-    m_tagsBox = new QCheckBox(QStringLiteral("显示标签节点"), m_filterPanel);
-    m_tagsBox->setObjectName(QStringLiteral("GraphToggle"));
-    m_tagsBox->setChecked(false);
-    panelLayout->addWidget(m_orphanBox);
-    panelLayout->addWidget(m_danglingBox);
-    panelLayout->addWidget(m_tagsBox);
+    m_orphanBox = addCheck(QStringLiteral("孤立节点"), true);
+    m_danglingBox = addCheck(QStringLiteral("悬空引用"), true);
+    m_tagsBox = addCheck(QStringLiteral("显示标签节点"), false);
 
     addSectionTitle(QStringLiteral("分组着色"));
     m_colorGroupList = new QListWidget(m_filterPanel);
@@ -519,21 +462,15 @@ void GraphView::buildOverlay()
     auto* groupBtns = new QHBoxLayout();
     groupBtns->setContentsMargins(0, 0, 0, 0);
     groupBtns->setSpacing(4);
-    auto* addGroupBtn = new QToolButton(m_filterPanel);
-    addGroupBtn->setObjectName(QStringLiteral("GraphPill"));
-    addGroupBtn->setText(QStringLiteral("+ 添加分组"));
-    auto* delGroupBtn = new QToolButton(m_filterPanel);
-    delGroupBtn->setObjectName(QStringLiteral("GraphPill"));
-    delGroupBtn->setText(QStringLiteral("移除"));
+    auto* addGroupBtn = makePill(m_filterPanel, QStringLiteral("+ 添加分组"), QString(), false);
+    auto* delGroupBtn = makePill(m_filterPanel, QStringLiteral("移除"), QString(), false);
     groupBtns->addWidget(addGroupBtn);
     groupBtns->addWidget(delGroupBtn);
     groupBtns->addStretch(1);
     panelLayout->addLayout(groupBtns);
 
     addSectionTitle(QStringLiteral("显示"));
-    m_arrowBox = new QCheckBox(QStringLiteral("显示方向箭头"), m_filterPanel);
-    m_arrowBox->setObjectName(QStringLiteral("GraphToggle"));
-    panelLayout->addWidget(m_arrowBox);
+    m_arrowBox = addCheck(QStringLiteral("显示方向箭头"), false);
 
     auto makeSliderRow = [&](const QString& label, int minVal, int maxVal, int initVal) {
         auto* row = new QHBoxLayout();
@@ -577,13 +514,11 @@ void GraphView::buildOverlay()
     outer->addWidget(m_loadingLabel);
 
     connect(m_filterEdit, &QLineEdit::textChanged, this, [this](const QString&) {
-        if (m_filterDebounce) {
-            m_filterDebounce->start();
-        }
+        if (m_filterDebounce) { m_filterDebounce->start(); }
     });
-    connect(m_orphanBox, &QCheckBox::toggled, this, [this](bool) { updateOptionsFromOverlay(); });
-    connect(m_danglingBox, &QCheckBox::toggled, this, [this](bool) { updateOptionsFromOverlay(); });
-    connect(m_tagsBox, &QCheckBox::toggled, this, [this](bool) { updateOptionsFromOverlay(); });
+    for (QCheckBox* cb : {m_orphanBox, m_danglingBox, m_tagsBox}) {
+        connect(cb, &QCheckBox::toggled, this, [this](bool) { updateOptionsFromOverlay(); });
+    }
 
     connect(addGroupBtn, &QToolButton::clicked, this, [this]() {
         bool ok = false;
@@ -616,44 +551,29 @@ void GraphView::buildOverlay()
     });
 
     connect(m_arrowBox, &QCheckBox::toggled, this, [this](bool checked) {
-        m_showArrow = checked;
-        applyVisualOptionsInPlace();
-        saveGraphConfig();
+        m_showArrow = checked; applyVisualOptionsInPlace(); saveGraphConfig();
     });
-    connect(m_nodeSizeSlider, &QSlider::valueChanged, this, [this](int val) {
-        m_options.nodeSizeScale = val / 100.0;
-        applyVisualOptionsInPlace();
-        saveGraphConfig();
-    });
-    connect(m_linkThicknessSlider, &QSlider::valueChanged, this, [this](int val) {
-        m_options.linkThickness = val / 100.0;
-        applyVisualOptionsInPlace();
-        saveGraphConfig();
-    });
+    auto bindVisualSlider = [&](QSlider* s, double& targetField) {
+        connect(s, &QSlider::valueChanged, this, [this, &targetField](int val) {
+            targetField = val / 100.0; applyVisualOptionsInPlace(); saveGraphConfig();
+        });
+    };
+    bindVisualSlider(m_nodeSizeSlider, m_options.nodeSizeScale);
+    bindVisualSlider(m_linkThicknessSlider, m_options.linkThickness);
     connect(m_textFadeSlider, &QSlider::valueChanged, this, [this](int val) {
-        m_options.textFadeThreshold = val / 100.0;
-        updateLabelLod();
-        saveGraphConfig();
+        m_options.textFadeThreshold = val / 100.0; updateLabelLod(); saveGraphConfig();
     });
 
     auto onForceChanged = [this](int) {
-        if (m_centerSlider) {
-            m_options.centerStrength = m_centerSlider->value() / 100.0;
-        }
-        if (m_repelSlider) {
-            m_options.repelStrength = m_repelSlider->value() / 100.0;
-        }
-        if (m_linkDistSlider) {
-            m_options.linkDistance = m_linkDistSlider->value() / 100.0;
-        }
+        if (m_centerSlider) { m_options.centerStrength = m_centerSlider->value() / 100.0; }
+        if (m_repelSlider) { m_options.repelStrength = m_repelSlider->value() / 100.0; }
+        if (m_linkDistSlider) { m_options.linkDistance = m_linkDistSlider->value() / 100.0; }
         saveGraphConfig();
-        if (m_filterDebounce) {
-            m_filterDebounce->start();
-        }
+        if (m_filterDebounce) { m_filterDebounce->start(); }
     };
-    connect(m_centerSlider, &QSlider::valueChanged, this, onForceChanged);
-    connect(m_repelSlider, &QSlider::valueChanged, this, onForceChanged);
-    connect(m_linkDistSlider, &QSlider::valueChanged, this, onForceChanged);
+    for (QSlider* s : {m_centerSlider, m_repelSlider, m_linkDistSlider}) {
+        connect(s, &QSlider::valueChanged, this, onForceChanged);
+    }
 
     m_overlay->adjustSize();
     layoutOverlay();
@@ -981,10 +901,8 @@ void GraphView::saveGraphConfig() const
     obj.insert(QStringLiteral("linkDistance"), m_options.linkDistance);
     QJsonArray groups;
     for (const GraphColorGroup& g : m_options.colorGroups) {
-        QJsonObject go;
-        go.insert(QStringLiteral("query"), g.query);
-        go.insert(QStringLiteral("colorHex"), g.colorHex);
-        groups.append(go);
+        groups.append(QJsonObject{{QStringLiteral("query"), g.query},
+                                  {QStringLiteral("colorHex"), g.colorHex}});
     }
     obj.insert(QStringLiteral("colorGroups"), groups);
 

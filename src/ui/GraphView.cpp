@@ -560,6 +560,14 @@ void GraphView::buildOverlay()
     m_repelSlider = makeSliderRow(QStringLiteral("斥力"), 30, 300, 100);
     m_linkDistSlider = makeSliderRow(QStringLiteral("连线长度"), 40, 250, 100);
 
+    auto* resetBtn = new QToolButton(m_filterPanel);
+    resetBtn->setObjectName(QStringLiteral("GraphResetButton"));
+    resetBtn->setText(QStringLiteral("重置默认"));
+    resetBtn->setToolTip(QStringLiteral("恢复默认图谱过滤、显示、配色分组与受力参数"));
+    resetBtn->setCursor(Qt::PointingHandCursor);
+    connect(resetBtn, &QToolButton::clicked, this, &GraphView::resetOptionsToDefaults);
+    panelLayout->addWidget(resetBtn, 0, Qt::AlignRight);
+
     m_filterPanel->hide();
     outer->addWidget(m_filterPanel);
 
@@ -774,16 +782,46 @@ void GraphView::applyVisualOptionsInPlace()
     updateLabelLod();
 }
 
+void GraphView::resetOptionsToDefaults()
+{
+    const QString center = m_options.centerRelPath;
+    m_options = GraphFilterOptions{};
+    m_options.centerRelPath = m_localMode ? center : QString();
+    m_showArrow = false;
+    syncOverlay();
+    applyVisualOptionsInPlace();
+    saveGraphConfig();
+    if (receivers(SIGNAL(graphOptionsChanged(miniobsidian::GraphFilterOptions))) == 0) {
+        rebuild();
+    }
+    emit graphOptionsChanged(m_options);
+}
+
 QColor GraphView::resolveNodeColor(const GraphNode& node) const
 {
+    auto stripQuotes = [](QString s) {
+        s = s.trimmed();
+        if (s.size() >= 2
+            && ((s.front() == u'"' && s.back() == u'"')
+                || (s.front() == u'\'' && s.back() == u'\''))) {
+            s = s.mid(1, s.size() - 2).trimmed();
+        }
+        return s;
+    };
+
     for (const GraphColorGroup& group : m_options.colorGroups) {
         const QString q = group.query.trimmed();
         if (q.isEmpty() || group.colorHex.trimmed().isEmpty()) {
             continue;
         }
         bool matched = false;
-        if (q.startsWith(QLatin1Char('#'))) {
-            const QString tag = q.mid(1).trimmed();
+        if (q.startsWith(QLatin1Char('#'))
+            || q.startsWith(QStringLiteral("tag:"), Qt::CaseInsensitive)) {
+            QString tag = q.startsWith(QLatin1Char('#')) ? q.mid(1) : q.mid(4);
+            tag = stripQuotes(tag);
+            if (tag.startsWith(QLatin1Char('#'))) {
+                tag = tag.mid(1).trimmed();
+            }
             if (!tag.isEmpty()) {
                 matched = (node.primaryTag.compare(tag, Qt::CaseInsensitive) == 0);
                 if (!matched) {
@@ -796,7 +834,7 @@ QColor GraphView::resolveNodeColor(const GraphNode& node) const
                 }
             }
         } else if (q.startsWith(QStringLiteral("path:"), Qt::CaseInsensitive)) {
-            const QString prefix = q.mid(5).trimmed();
+            const QString prefix = stripQuotes(q.mid(5));
             matched = (!prefix.isEmpty()
                        && node.relPath.startsWith(prefix, Qt::CaseInsensitive));
         } else {

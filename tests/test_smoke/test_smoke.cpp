@@ -3349,6 +3349,70 @@ private slots:
         QCoreApplication::processEvents();
         QCOMPARE(controller.activeRelPath(), QStringLiteral("AI新建.md"));
     }
+
+    void testPhaseGGraphResetColorQueryAndStatusSync()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString vault = dir.path();
+
+        auto writeVaultFile = [&](const QString& relPath, const QByteArray& bytes) {
+            const QString abs = vault + QLatin1Char('/') + relPath;
+            QVERIFY(QDir().mkpath(QFileInfo(abs).absolutePath()));
+            QFile f(abs);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write(bytes);
+        };
+
+        writeVaultFile(QStringLiteral("docs/指南.md"),
+                       QByteArray("# 指南\n#核心\n正文词一 词二 词三\n"));
+        writeVaultFile(QStringLiteral(".obsidian/graph.json"),
+                       QByteArray("{\"showTags\":true,\"repelStrength\":2.2,"
+                                  "\"colorGroups\":[{\"query\":\"tag:#核心\",\"color\":{\"rgb\":16711680}},"
+                                  "{\"query\":\"path:\\\"docs/\\\"\",\"color\":{\"rgb\":255}}]}"));
+
+        miniobsidian::MainWindow window;
+        auto repo = std::make_unique<miniobsidian::SqliteNoteRepository>();
+        auto engine = std::make_unique<miniobsidian::DefaultKnowledgeEngine>();
+        miniobsidian::AppController controller(std::move(repo), std::move(engine), &window);
+        emit window.openVaultRequested(vault);
+        QCoreApplication::processEvents();
+
+        auto* syncLabel = window.findChild<QLabel*>(QStringLiteral("StatusSyncLabel"));
+        auto* statusLabel = window.findChild<QLabel*>(QStringLiteral("StatusLabel"));
+        QVERIFY(syncLabel != nullptr);
+        QVERIFY(statusLabel != nullptr);
+        QVERIFY(syncLabel->text().startsWith(QStringLiteral("已同步 · ")));
+
+        emit window.noteSelected(QStringLiteral("docs/指南.md"));
+        QCoreApplication::processEvents();
+        QVERIFY(statusLabel->toolTip().contains(QStringLiteral("分钟阅读")));
+
+        miniobsidian::GraphView graphView;
+        graphView.setVaultRoot(vault);
+        QCOMPARE(graphView.options().colorGroups.size(), 2);
+        QVERIFY(graphView.options().showTags);
+        QVERIFY(graphView.options().repelStrength > 1.5);
+
+        miniobsidian::GraphData gData;
+        miniobsidian::GraphNode nDoc;
+        nDoc.id = QStringLiteral("docs/指南.md");
+        nDoc.title = QStringLiteral("指南");
+        nDoc.relPath = QStringLiteral("docs/指南.md");
+        nDoc.primaryTag = QStringLiteral("核心");
+        nDoc.tags = {QStringLiteral("核心")};
+        gData.nodes.append(nDoc);
+        graphView.setGraphData(gData);
+
+        auto* resetBtn = graphView.findChild<QToolButton*>(QStringLiteral("GraphResetButton"));
+        QVERIFY(resetBtn != nullptr);
+        resetBtn->click();
+        QCoreApplication::processEvents();
+
+        QVERIFY(!graphView.options().showTags);
+        QVERIFY(graphView.options().colorGroups.isEmpty());
+        QVERIFY(qAbs(graphView.options().repelStrength - 1.0) < 0.01);
+    }
 };
 
 QTEST_MAIN(TestSmoke)

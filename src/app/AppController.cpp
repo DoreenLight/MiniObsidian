@@ -2793,6 +2793,9 @@ void AppController::refreshVaultViews(bool structureChanged, bool immediateGraph
     const QVector<TagStat> tags = m_repo->listTagStats();
     m_window->setTagStats(tags);
     m_window->setPropertyKeyStats(m_repo->listPropertyKeyStats());
+    m_window->setVaultSyncStatus(
+        QStringLiteral("已同步 · %1")
+            .arg(QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss"))));
     refreshOpenBaseViews();
 
     scheduleAsyncGraphRecompute(immediateGraph ? 0 : m_graphDebounceMs);

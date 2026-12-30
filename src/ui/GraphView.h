@@ -121,6 +121,7 @@ public:
     void setLocalMode(bool local);
     void setOptions(const GraphFilterOptions& options);
     void setVaultRoot(const QString& vaultRoot);
+    void resetOptionsToDefaults();
     GraphFilterOptions options() const { return m_options; }
     void setLoading(bool loading);
 

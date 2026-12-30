@@ -119,6 +119,7 @@ public slots:
     void setEmbedContent(const QString& fromRelPath, const QString& key, const QString& markdown);
     void invalidateOpenNoteEmbeds(const QString& suffixFilter = {});
     void setGraphLoading(bool loading);
+    void setVaultSyncStatus(const QString& statusText);
     void setAttachments(const QStringList& attachmentRelPaths);
     void openBaseTableTab(const miniobsidian::BaseTableResult& result);
     QVector<QPair<QString, QString>> openBaseViews() const;
@@ -449,6 +450,7 @@ private:
     GraphData m_graphData;
     GraphFilterOptions m_graphOptions;
     QString m_vaultRoot;
+    QString m_vaultSyncStatus;
     QString m_activeRelPath;
     QString m_tagFilter;
     QString m_aiStreamText;

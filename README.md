@@ -6,7 +6,18 @@
 [![Release](https://img.shields.io/github/v/release/DoreenLight/MiniObsidian?color=7c3aed)](https://github.com/DoreenLight/MiniObsidian/releases)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-单机版 Obsidian 风格知识库系统（Qt 6.8 + CMake + SQLite FTS5），支持本地 Markdown Vault 管理、双向链接与悬空节点、力导向知识图谱、中英文全文检索、明暗双主题切换，以及类似 Claudian 的 HTTP API / 本地 CLI 双后端 AI 知识库协作者。
+单机版 Obsidian 风格知识库桌面系统（Qt 6.8 + C++17 + CMake + SQLite FTS5 + Qt WebEngine / CodeMirror 6），完整还原暖纸 Typewriter 工作台体验，并深度兼容本地 Obsidian 主库生态。
+
+---
+
+## 核心特性（v3.0）
+
+- **Typewriter 暖纸工作台与双分屏**：无边框融合多标签页、固定标签页与水平/垂直递归分屏；右侧栏支持独立上下双分屏（右上可搜索树形大纲/反链/出链/标签，右下日历 ⇄ Claudian AI）。
+- **CodeMirror 6 离线 Live Preview 引擎**：基于 Qt WebEngine 打包 CodeMirror 6 + KaTeX + Mermaid + Highlight.js，并保留 MinGW QWidget 纯原生兜底；文档顶部一体滚动呈现 **Inline Title**（直接重命名）、可视化 **笔记属性表单**（读写 `.obsidian/types.json` 与无损 YAML）及 **3 日日记轮播导航卡**。
+- **日记与周期笔记系统**：`JournalCalendarWidget` 实时标出已有日记日期、周数与悬浮提示，点击任意日期按 Templater 沙箱（`QJSEngine`）+ 目标日期模板创建或打开日记，与正文 3 日轮播双向联动。
+- **SQLite 属性索引与 `.base` 递归查询引擎**：支持 `[属性:值]`、`[属性:=精确]`、`[属性:>=数值或日期]`、`[属性:empty]`、`-[属性:排除]` 检索；支持多层 `and`/`or`/`not`、`formulas`、`duration`/`date`/`number`/`if`、`file.hasLink`、卡片/表格双视图、`columnSize`/`rowHeight`、列筛选、Markdown 一键复制，以及编辑保存后的标签页和内嵌视图实时刷新。
+- **Claudian Pro AI 协作者**：可折叠 `SESSIONS` 时间分组侧栏与归档持久化、上下文占用环、审阅卡片/代我审批模式、AI 修改写入后快捷跳转 Chip；HTTP API 支持 `search_notes` / `list_properties` / `query_base` / `read_note` / `list_notes` / `get_backlinks` / `propose_file_action` 跨库 Agent Tool-Use；CLI 后端支持 `stream-json` 过程可视化。
+- **知识图谱与 Obsidian 生态互通**：Barnes-Hut 四叉树力导向布局、Tag 聚类节点、`.obsidian/graph.json` 配色分组（`#标签` / `tag:#标签` / `path:"目录"`）与「重置默认」、`.obsidian/bookmarks.json` 互通（含 `.base` 视图收藏）及 `.obsidian/hotkeys.json` 快捷键映射。
 
 ---
 
@@ -30,28 +41,28 @@ flowchart LR
 | 成员 | GitHub | 角色 | 负责目录 |
 | :--- | :--- | :--- | :--- |
 | 肖子翎 | `@DoreenLight` | 集成负责人 | 架构与 `src/contracts/` 冻结、`src/app/`（总装 + Claudian 双后端） |
-| 王婷 | `@JujUbeeeeR` | 界面组 | `src/ui/`（四区布局、编辑预览、图谱画布、双主题、Claudian 面板） |
-| 黄曲月 | `@hqy-1` | 核心组 | `src/core/`（双链/标签解析、Note Refactor、模板、图谱布局、AI 协议） |
-| 焦怡煖 | `@Jiao-Yixuan18` | 数据 / 测试组 | `src/data/`、`tests/`（SQLite + FTS5 索引、文件扫描、测试库、缺陷表） |
+| 王婷 | `@JujUbeeeeR` | 界面组 | `src/ui/`、`editor-web/`（多栏布局、WebEngine 渲染、图谱画布、月历、Claudian Pro） |
+| 黄曲月 | `@hqy-1` | 核心组 | `src/core/`（双链/标签/属性检索解析、Templater 沙箱、图谱布局、AI 协议） |
+| 焦怡煖 | `@Jiao-Yixuan18` | 数据 / 测试组 | `src/data/`、`tests/`（SQLite FTS5 + 属性索引、`.base` 引擎、单元测试与冒烟集） |
 
 ---
 
-## 快速构建与运行（Windows 11 + Qt 6.8 + MinGW 13.1.0）
+## 快速构建与运行（Windows 11 + Qt 6.8）
 
-脚本会自动探测本机 Qt 6.8 路径，锁定配套 MinGW 13.1.0，并在需要时自动部署运行时 DLL：
+因 Qt 6.8 `moc.exe` 对 Windows 中文路径敏感，`scripts/build.ps1` 会自动建立纯英文 NTFS 目录联接；**如需启用 WebEngine 完整特性请使用 MSVC 2022 工具链，两种工具链请勿并发运行**：
 
 ```powershell
-# 仅编译
-powershell -ExecutionPolicy Bypass -File scripts/build.ps1
+# 1. 完整特性版（MSVC 2022 + Qt WebEngine + CodeMirror 6 + 打包运行时 + 运行全部 CTest）
+powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -Toolchain MSVC -EnableWebEngine -Deploy -Test
 
-# 编译并运行全部 QtTest 单元测试
-powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -Test
+# 启动 MSVC 版桌面端
+Start-Process .\build-msvc\src\app\MiniObsidian.exe
 
-# 编译、打包独立运行时并启动桌面端（推荐直接选择 tests/sample_vault 体验）
-powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -Deploy -Run
+# 2. 轻量兜底版（MinGW 13.1.0 + QWidget 预览，编译 + 部署 + 全部 CTest）
+powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -Deploy -Test
 ```
 
-> **路径提示**：因 Qt 6.8 `moc.exe` 对 Windows 中文目录存在编码问题，`scripts/build.ps1` 会自动通过纯英文 NTFS 目录联接处理中文路径；如需在 Qt Creator 内直接打开工程，建议克隆到纯英文路径（如 `D:\MiniObsidian`）。
+> 若修改了 `editor-web/src/` 前端代码，请先进入 `editor-web` 目录执行 `npm run build` 重新生成 `resources/editor/editor.bundle.js`。
 
 ---
 
@@ -59,7 +70,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -Deploy -Run
 
 - 协作指南与提交流程：[CONTRIBUTING.md](CONTRIBUTING.md) · 许可证：[LICENSE](LICENSE)
 - 团队与 AI 协作铁律：[AGENTS.md](AGENTS.md) · 目录负责人：[CODEOWNERS](.github/CODEOWNERS)
-- 模块施工图：[数据/测试组 SPEC_DATA.md](docs/SPEC_DATA.md) · [核心组 SPEC_CORE.md](docs/SPEC_CORE.md) · [界面组 SPEC_UI.md](docs/SPEC_UI.md)
+- 模块施工图：[数据/测试组 SPEC_DATA.md](docs/SPEC_DATA.md) · [核心组 SPEC_CORE.md](docs/SPEC_CORE.md) · [界面组 SPEC_UI.md](docs/SPEC_UI.md) · [v3.0 路线图](docs/V3_ROADMAP.md)
 - 集成与质量台账：[组装清单 ASSEMBLY_LOG.md](docs/ASSEMBLY_LOG.md) · [联调缺陷表 DEFECTS.md](docs/DEFECTS.md)
 
 ---
@@ -69,4 +80,4 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -Deploy -Run
 - ✅ **M0（骨架与契约冻结）**：工程结构、`src/contracts/`、跨机一键构建、FTS5 中文检索烟雾测试
 - ✅ **M1（`v0.1` 核心闭环）**：Vault 读写 + 编辑预览 + `[[双链]]` 跳转新建 + 反向链接 + 图谱展示点击 + 全文检索
 - ✅ **M2（`v0.2` 轻插件与体验打磨）**：祖先目录计数、改名自动更新全库双链、标签批量重命名、Note Refactor、大纲、悬停预览、明暗双主题与快捷键、Claudian 双后端与协议底层
-- ⏳ **M3（`v1.0` Claudian 界面联调与最终验收）**：Claudian 对话面板与动作确认卡片、全流程回归验收、缺陷表归零
+- ✅ **M3 / `v3.0`（Phase A–G 全量交付）**：Typewriter 暖纸双分屏、WebEngine CodeMirror 6 + Inline Title/Properties/3日轮播 + 交互式月历、Claudian Pro + 跨库工具调用、SQLite 属性检索 + 递归 `.base` 实时刷新与导出、图谱分组与状态栏实时同步

@@ -4932,6 +4932,12 @@ void MainWindow::refreshOutline()
     m_outlinePanel->setEntries(tab->outline());
 }
 
+void MainWindow::setVaultSyncStatus(const QString& statusText)
+{
+    m_vaultSyncStatus = statusText.trimmed();
+    updateStatusBar();
+}
+
 void MainWindow::updateStatusBar()
 {
     if (m_statusBacklinksBtn) {
@@ -4942,10 +4948,20 @@ void MainWindow::updateStatusBar()
     }
     if (m_statusLabel) {
         m_statusLabel->setText(QStringLiteral("%1 个词  %2 个字符").arg(m_wordCount).arg(m_charCount));
+        const int mins = m_wordCount > 0 ? qMax(1, (m_wordCount + 299) / 300) : 0;
+        m_statusLabel->setToolTip(
+            mins > 0
+                ? QStringLiteral("预计 %1 分钟阅读 · 出链 %2 · 反链 %3")
+                      .arg(mins)
+                      .arg(m_outgoingCount)
+                      .arg(m_incomingCount)
+                : QStringLiteral("字数与链接统计"));
     }
     if (m_statusSyncLabel) {
-        m_statusSyncLabel->setText(m_vaultRoot.isEmpty() ? QStringLiteral("未打开库")
-                                                         : QStringLiteral("已同步"));
+        m_statusSyncLabel->setText(m_vaultRoot.isEmpty()
+                                       ? QStringLiteral("未打开库")
+                                       : (m_vaultSyncStatus.isEmpty() ? QStringLiteral("已同步")
+                                                                      : m_vaultSyncStatus));
     }
 }
 

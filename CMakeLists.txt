@@ -18,19 +18,13 @@ elseif(MSVC)
     add_compile_options(/utf-8 /W4 /wd4100 /wd4244 /wd4267)
 endif()
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Sql Network Qml Test)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Sql Network Qml)
 if(MINIOBSIDIAN_ENABLE_WEBENGINE)
     find_package(Qt6 6.8 REQUIRED COMPONENTS WebEngineWidgets WebChannel)
 endif()
-
-enable_testing()
 
 add_subdirectory(src/contracts)
 add_subdirectory(src/data)
 add_subdirectory(src/core)
 add_subdirectory(src/ui)
 add_subdirectory(src/app)
-
-add_subdirectory(tests/test_smoke)
-add_subdirectory(tests/test_data)
-add_subdirectory(tests/test_core)

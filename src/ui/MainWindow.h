@@ -136,6 +136,8 @@ public slots:
     void openRandomNote();
     void setEditorZoom(double scale);
     double editorZoom() const { return m_editorZoom; }
+    void setReadableLineLength(bool enabled);
+    bool readableLineLength() const { return m_readableLineLength; }
 
 signals:
     void openVaultRequested(const QString& vaultRootPath);
@@ -489,6 +491,7 @@ private:
     int m_wordCount = 0;
     int m_propCount = 0;
     double m_editorZoom = 1.0;
+    bool m_readableLineLength = true;
     HotkeyManager m_hotkeys;
     QVector<QShortcut*> m_dynamicShortcuts;
     ThemeColors m_colors = ThemeColors::lightTheme();

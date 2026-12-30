@@ -224,6 +224,82 @@ function propIconSvg(type) {
   }
 }
 
+const PROP_TYPE_OPTIONS = [
+  { id: "text", label: "文本" },
+  { id: "multitext", label: "列表" },
+  { id: "number", label: "数字" },
+  { id: "checkbox", label: "复选框" },
+  { id: "date", label: "日期" }
+];
+
+function propTypeLabel(type) {
+  return PROP_TYPE_OPTIONS.find((o) => o.id === type)?.label || "文本";
+}
+
+let activeTypeMenu = null;
+let cleanupTypeMenuListeners = null;
+
+function closePropertyTypeMenu() {
+  if (cleanupTypeMenuListeners) {
+    cleanupTypeMenuListeners();
+    cleanupTypeMenuListeners = null;
+  }
+  if (activeTypeMenu) {
+    activeTypeMenu.remove();
+    activeTypeMenu = null;
+  }
+}
+
+function openPropertyTypeMenu(anchorEl, currentType, onSelect) {
+  closePropertyTypeMenu();
+  const menu = document.createElement("div");
+  menu.className = "mo-prop-type-menu";
+  for (const opt of PROP_TYPE_OPTIONS) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = opt.id === currentType ? "mo-prop-type-option is-active" : "mo-prop-type-option";
+    btn.innerHTML = `<span class="mo-prop-type-opt-icon">${propIconSvg(opt.id)}</span><span class="mo-prop-type-opt-label">${opt.label}</span>`;
+    btn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closePropertyTypeMenu();
+      onSelect?.(opt.id);
+    });
+    menu.appendChild(btn);
+  }
+  document.body.appendChild(menu);
+  activeTypeMenu = menu;
+
+  const rect = anchorEl.getBoundingClientRect();
+  const menuRect = menu.getBoundingClientRect();
+  const left = Math.min(window.innerWidth - menuRect.width - 8, Math.max(8, rect.left));
+  const top = rect.bottom + menuRect.height + 6 <= window.innerHeight
+    ? rect.bottom + 4
+    : Math.max(8, rect.top - menuRect.height - 4);
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+
+  const onDown = (ev) => {
+    if (!menu.contains(ev.target) && !anchorEl.contains(ev.target)) {
+      closePropertyTypeMenu();
+    }
+  };
+  const onKey = (ev) => {
+    if (ev.key === "Escape") {
+      closePropertyTypeMenu();
+    }
+  };
+  const scroller = document.getElementById("doc-scroll");
+  document.addEventListener("mousedown", onDown, true);
+  document.addEventListener("keydown", onKey, true);
+  scroller?.addEventListener("scroll", closePropertyTypeMenu, { passive: true });
+  cleanupTypeMenuListeners = () => {
+    document.removeEventListener("mousedown", onDown, true);
+    document.removeEventListener("keydown", onKey, true);
+    scroller?.removeEventListener("scroll", closePropertyTypeMenu);
+  };
+}
+
 let propsExpanded = true;
 let addingPropOpen = false;
 
@@ -236,10 +312,12 @@ export function renderDocHeader({
   propertyTypes,
   onRename,
   onFrontmatterChange,
-  onJournalDateClick
+  onJournalDateClick,
+  onPropertyTypeChange
 }) {
   if (!container) return;
   if (!relPath || mode === "source") {
+    closePropertyTypeMenu();
     container.hidden = true;
     container.innerHTML = "";
     return;
@@ -250,6 +328,7 @@ export function renderDocHeader({
     return;
   }
 
+  closePropertyTypeMenu();
   container.hidden = false;
   const parsed = splitFrontmatter(content);
   const props = parsed.props;
@@ -320,7 +399,47 @@ export function renderDocHeader({
 
     const keyCol = document.createElement("div");
     keyCol.className = "mo-prop-key";
-    keyCol.innerHTML = `<span class="mo-prop-icon">${propIconSvg(type)}</span><span class="mo-prop-key-text">${escapeHtml(prop.key)}</span>`;
+    const typeBtn = document.createElement("button");
+    typeBtn.type = "button";
+    typeBtn.className = "mo-prop-icon-btn";
+    typeBtn.innerHTML = propIconSvg(type);
+    typeBtn.title = mode === "reading"
+      ? `属性类型：${propTypeLabel(type)}`
+      : `属性类型：${propTypeLabel(type)}（点击切换）`;
+    typeBtn.disabled = mode === "reading";
+    if (mode !== "reading") {
+      typeBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        openPropertyTypeMenu(typeBtn, type, (nextType) => {
+          if (nextType === type) return;
+          propertyTypes[prop.key] = nextType;
+          onPropertyTypeChange?.(prop.key, nextType);
+          const nextProps = props.map((p, i) => {
+            if (i !== idx) return p;
+            if (nextType === "multitext") {
+              const items = Array.isArray(p.items) && p.items.length
+                ? p.items
+                : String(p.value || "").split(",").map((x) => x.trim()).filter(Boolean);
+              return { ...p, isList: true, items, value: items.join(", ") };
+            }
+            if (nextType === "checkbox") {
+              const raw = String(p.value || "").trim().toLowerCase();
+              const val = (raw === "true" || raw === "1" || raw === "yes") ? "true" : "false";
+              return { ...p, isList: false, value: val, items: [val] };
+            }
+            const val = p.isList && Array.isArray(p.items) ? p.items.join(", ") : String(p.value || "");
+            return { ...p, isList: false, value: val, items: val ? [val] : [] };
+          });
+          commitProps(nextProps);
+        });
+      });
+    }
+    const keyTextEl = document.createElement("span");
+    keyTextEl.className = "mo-prop-key-text";
+    keyTextEl.textContent = prop.key;
+    keyCol.appendChild(typeBtn);
+    keyCol.appendChild(keyTextEl);
 
     const valCol = document.createElement("div");
     valCol.className = "mo-prop-val";

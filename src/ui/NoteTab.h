@@ -114,6 +114,8 @@ public:
     void setHotkeys(const HotkeyManager& hotkeys);
     void setZoomScale(double scale);
     double zoomScale() const { return m_zoomScale; }
+    void setReadableLineLength(bool enabled);
+    bool readableLineLength() const { return m_readableLineLength; }
     void goToLine(int lineNumber, const QString& highlightTerm = QString());
     QVector<OutlineEntry> outline() const;
 
@@ -131,6 +133,8 @@ public:
     void toggleSplitMode();
     bool handlePasteImage(const QImage& image);
     void setPropertyValue(const QString& key, const QString& value);
+    void setPropertyType(const QString& key, const QString& type);
+    void reloadPropertyTypes();
 
 signals:
     void saveRequested(const QString& relPath, const QString& content);
@@ -160,6 +164,7 @@ signals:
     void zoomChanged(double scale);
     void folderBreadcrumbClicked(const QString& folderRelPath);
     void cursorLineChanged(int lineNumber);
+    void propertyTypesChanged();
     void navigateBackRequested();
     void navigateForwardRequested();
     void journalDateRequested(const QDate& date);
@@ -181,7 +186,7 @@ private:
     void buildFindBar();
     void buildPropertiesPanel();
     void flushPendingWebSync();
-    void refreshPropertiesPanel();
+    void refreshPropertiesPanel(bool forceRebuild = false);
     void loadPropertyTypes(const QString& vaultRoot);
     void rewriteFrontmatterProperties(const QVector<QPair<QString, QString>>& entries);
     void buildHoverCard();
@@ -290,6 +295,7 @@ private:
     QString m_pendingWebText;
     HotkeyManager m_hotkeys;
     double m_zoomScale = 1.0;
+    bool m_readableLineLength = true;
     int m_tabSize = 4;
 
     // Collapsible YAML properties panel

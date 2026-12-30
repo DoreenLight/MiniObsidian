@@ -217,8 +217,16 @@ void OutlinePanel::setActiveLine(int lineNumber)
         }
     }
     if (best) {
-        const QSignalBlocker blocker(m_tree);
-        m_tree->setCurrentItem(best);
+        for (QTreeWidgetItem* p = best->parent(); p != nullptr; p = p->parent()) {
+            if (!p->isExpanded()) {
+                m_tree->expandItem(p);
+            }
+        }
+        if (m_tree->currentItem() != best) {
+            const QSignalBlocker blocker(m_tree);
+            m_tree->setCurrentItem(best);
+        }
+        m_tree->scrollToItem(best);
     }
 }
 

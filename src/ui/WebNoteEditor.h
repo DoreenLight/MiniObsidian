@@ -40,6 +40,7 @@ public:
     void setTheme(const ThemeColors& colors);
     void setCustomCss(const QString& css);
     void setZoom(double scale);
+    void setReadableLineLength(bool enabled);
     void goToLine(int lineNumber, const QString& highlightTerm = {});
     void setKnownTitles(const QSet<QString>& titles);
     void setCompletionItems(const QJsonArray& items);
@@ -66,6 +67,8 @@ signals:
     void zoomChanged(double scale);
     void renameRequested(const QString& newTitle);
     void journalDateClicked(const QString& isoDate);
+    void activeLineChanged(int lineNumber);
+    void propertyTypeChanged(const QString& key, const QString& type);
     void contextMenuRequested(const QString& selectedText,
                               int selStart,
                               int selLength,
@@ -92,6 +95,7 @@ private:
     ThemeColors m_colors = ThemeColors::lightTheme();
     QString m_customCss;
     double m_zoom = 1.0;
+    bool m_readableLineLength = true;
     QSet<QString> m_knownTitles;
     QJsonArray m_completionItems;
     QJsonObject m_propertyTypes;

@@ -9,7 +9,7 @@ import {
   keymap
 } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
-import { foldGutter, indentOnInput } from "@codemirror/language";
+import { foldGutter, foldService, indentOnInput } from "@codemirror/language";
 import { markdown } from "@codemirror/lang-markdown";
 import { openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import hljs from "highlight.js";
@@ -29,8 +29,11 @@ let completionItems = [];
 let headingCache = {};
 let propertyTypes = {};
 let headerSyncTimer = null;
+let scrollOutlineTimer = null;
 let isComposing = false;
 let suppressEmit = false;
+let readableLineLength = true;
+let lastEmittedActiveLine = -1;
 let lightboxScale = 1;
 
 // [[ completion state
@@ -51,6 +54,89 @@ const embedCache = new Map();
 const embedRequestedKeys = new Set();
 
 mermaid.initialize({ startOnLoad: false, securityLevel: "strict" });
+
+function emitActiveLine(lineNum) {
+  const clamped = Math.max(0, Math.floor(Number(lineNum) || 0));
+  if (clamped === lastEmittedActiveLine) return;
+  lastEmittedActiveLine = clamped;
+  host?.onActiveLineChanged?.(clamped);
+}
+
+const markdownHeadingFoldService = foldService.of((state, lineStart) => {
+  const line = state.doc.lineAt(lineStart);
+  const hm = /^(#{1,6})\s+\S/.exec(line.text);
+  if (!hm) return null;
+  const level = hm[1].length;
+
+  let inFm = false;
+  let inFence = false;
+  let fenceChar = "";
+  let fenceLen = 0;
+  for (let ln = 1; ln <= line.number; ln++) {
+    const t = state.doc.line(ln).text.trim();
+    if (ln === 1 && t === "---") {
+      inFm = true;
+      continue;
+    }
+    if (inFm) {
+      if (t === "---" || t === "...") inFm = false;
+      continue;
+    }
+    const fm = /^(`{3,}|~{3,})/.exec(t);
+    if (fm) {
+      if (!inFence) {
+        inFence = true;
+        fenceChar = fm[1][0];
+        fenceLen = fm[1].length;
+      } else if (t.length >= fenceLen && t === fenceChar.repeat(t.length)) {
+        inFence = false;
+      }
+    }
+  }
+  if (inFm || inFence) return null;
+
+  let endLn = line.number;
+  for (let ln = line.number + 1; ln <= state.doc.lines; ln++) {
+    const txt = state.doc.line(ln).text;
+    const t = txt.trim();
+    const fm = /^(`{3,}|~{3,})/.exec(t);
+    if (fm) {
+      if (!inFence) {
+        inFence = true;
+        fenceChar = fm[1][0];
+        fenceLen = fm[1].length;
+      } else if (t.length >= fenceLen && t === fenceChar.repeat(t.length)) {
+        inFence = false;
+      }
+      endLn = ln;
+      continue;
+    }
+    if (!inFence) {
+      const nextH = /^(#{1,6})\s+\S/.exec(txt);
+      if (nextH && nextH[1].length <= level) {
+        break;
+      }
+    }
+    endLn = ln;
+  }
+
+  while (endLn > line.number && state.doc.line(endLn).text.trim() === "") {
+    endLn--;
+  }
+  if (endLn <= line.number) return null;
+  return { from: line.to, to: state.doc.line(endLn).to };
+});
+
+function buildFoldMarkerDom(open) {
+  const span = document.createElement("span");
+  span.className = "mo-fold-marker";
+  span.setAttribute("data-folded", open ? "false" : "true");
+  span.title = open ? "折叠" : "展开";
+  span.innerHTML = open
+    ? '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 6 8 10 12 6"/></svg>'
+    : '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 4 10 8 6 12"/></svg>';
+  return span;
+}
 
 const setEmbedRefreshEffect = StateEffect.define();
 const setFlashLineEffect = StateEffect.define();
@@ -1183,7 +1269,13 @@ function renderMarkdownBodyHtml(mdText, depth = 0) {
     const hm = /^(#{1,6})\s+(.+)$/.exec(trimmed);
     if (hm) {
       const lvl = hm[1].length;
-      parts.push(`<h${lvl}>${renderInlineReading(hm[2])}</h${lvl}>`);
+      if (depth === 0) {
+        parts.push(
+          `<h${lvl} class="mo-heading" data-level="${lvl}" data-line="${i}"><button type="button" class="mo-heading-fold" title="折叠/展开标题" aria-label="折叠/展开标题"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 6 8 10 12 6"/></svg></button><span class="mo-heading-text">${renderInlineReading(hm[2])}</span></h${lvl}>`
+        );
+      } else {
+        parts.push(`<h${lvl}>${renderInlineReading(hm[2])}</h${lvl}>`);
+      }
       i++;
       continue;
     }
@@ -1243,10 +1335,31 @@ function renderMarkdownBodyHtml(mdText, depth = 0) {
   return parts.join("\n");
 }
 
+function syncReadingHeadingVisibility() {
+  const pane = document.getElementById("reading-pane");
+  if (!pane) return;
+  let collapsedLevel = Infinity;
+  for (const el of Array.from(pane.children)) {
+    if (el.classList.contains("mo-heading")) {
+      const lvl = Number(el.getAttribute("data-level")) || 6;
+      if (lvl <= collapsedLevel) {
+        collapsedLevel = Infinity;
+      }
+      el.hidden = collapsedLevel !== Infinity;
+      if (!el.hidden && el.classList.contains("is-collapsed")) {
+        collapsedLevel = lvl;
+      }
+    } else {
+      el.hidden = collapsedLevel !== Infinity;
+    }
+  }
+}
+
 async function renderReadingPane() {
   const pane = document.getElementById("reading-pane");
   if (!pane || currentMode !== "reading") return;
   pane.innerHTML = renderMarkdownBodyHtml(currentContent, 0);
+  syncReadingHeadingVisibility();
   try {
     await mermaid.run({ nodes: pane.querySelectorAll(".mermaid") });
   } catch {}
@@ -1688,7 +1801,8 @@ function initEditor() {
         drawSelection(),
         highlightActiveLine(),
         indentOnInput(),
-        foldGutter(),
+        markdownHeadingFoldService,
+        foldGutter({ markerDOM: buildFoldMarkerDom }),
         markdown(),
         search(),
         flashLineField,
@@ -1709,6 +1823,10 @@ function initEditor() {
               host?.onContentChanged?.(currentContent);
               maybeShowCompletion();
             }
+          }
+          if (update.selectionSet && !suppressEmit && currentMode !== "reading") {
+            const ln = update.state.doc.lineAt(update.state.selection.main.head).number - 1;
+            emitActiveLine(ln);
           }
         })
       ]
@@ -1817,6 +1935,12 @@ function refreshDocHeader() {
       if (isoDate) {
         host?.onJournalDateClicked?.(isoDate);
       }
+    },
+    onPropertyTypeChange: (key, nextType) => {
+      if (key && nextType) {
+        propertyTypes = { ...propertyTypes, [key]: nextType };
+        host?.onPropertyTypeChanged?.(key, nextType);
+      }
     }
   });
 }
@@ -1863,6 +1987,7 @@ window.miniObsidianBridge = {
     if (relPath !== currentRelPath) {
       embedCache.clear();
       embedRequestedKeys.clear();
+      lastEmittedActiveLine = -1;
       document.getElementById("doc-scroll")?.scrollTo(0, 0);
     }
     currentRelPath = relPath || "";
@@ -1887,7 +2012,8 @@ window.miniObsidianBridge = {
   },
   setTheme(theme) {
     if (!theme) return;
-    document.body.className = theme.dark ? "theme-dark" : "theme-light";
+    document.body.classList.toggle("theme-dark", Boolean(theme.dark));
+    document.body.classList.toggle("theme-light", !theme.dark);
     const root = document.documentElement.style;
     const map = {
       editorBg: "--bg-primary",
@@ -1918,6 +2044,10 @@ window.miniObsidianBridge = {
   setZoom(scale) {
     setZoomScale(scale || 1, false);
   },
+  setReadableLineLength(enabled) {
+    readableLineLength = enabled !== false;
+    document.body.classList.toggle("mo-full-width", !readableLineLength);
+  },
   insertText(text) {
     if (!view || !text) return;
     const sel = view.state.selection.main;
@@ -1933,7 +2063,42 @@ window.miniObsidianBridge = {
     openReplacePanel();
   },
   goToLine(lineNumber, highlightTerm) {
-    if (!view || lineNumber < 0) return;
+    if (lineNumber < 0) return;
+    if (currentMode === "reading") {
+      const headings = Array.from(document.querySelectorAll("#reading-pane > .mo-heading[data-line]"));
+      let targetEl = null;
+      for (const h of headings) {
+        const hl = parseInt(h.getAttribute("data-line") || "-1", 10);
+        if (hl === lineNumber) {
+          targetEl = h;
+          break;
+        }
+        if (hl >= 0 && hl <= lineNumber) {
+          targetEl = h;
+        }
+      }
+      if (targetEl) {
+        if (targetEl.hidden) {
+          const targetIdx = headings.indexOf(targetEl);
+          let curLevel = Number(targetEl.getAttribute("data-level")) || 6;
+          for (let idx = targetIdx - 1; idx >= 0; idx--) {
+            const anc = headings[idx];
+            const ancLvl = Number(anc.getAttribute("data-level")) || 6;
+            if (ancLvl < curLevel) {
+              anc.classList.remove("is-collapsed");
+              curLevel = ancLvl;
+            }
+          }
+          syncReadingHeadingVisibility();
+        }
+        targetEl.scrollIntoView({ behavior: "smooth", block: "start" });
+        targetEl.classList.add("mo-flash-line");
+        setTimeout(() => targetEl.classList.remove("mo-flash-line"), 900);
+        emitActiveLine(lineNumber);
+      }
+      return;
+    }
+    if (!view) return;
     const ln = Math.min(view.state.doc.lines, lineNumber + 1);
     const line = view.state.doc.line(ln);
     let anchor = line.from;
@@ -1951,6 +2116,7 @@ window.miniObsidianBridge = {
       scrollIntoView: true,
       effects: setFlashLineEffect.of(Decoration.set([Decoration.line({ class: "mo-flash-line" }).range(line.from)]))
     });
+    emitActiveLine(ln - 1);
   },
   setEmbedContent(key, markdown) {
     if (!key) return;
@@ -2037,7 +2203,45 @@ document.addEventListener("DOMContentLoaded", () => {
     );
   });
   const rd = document.getElementById("reading-pane");
+  document.getElementById("doc-scroll")?.addEventListener("scroll", () => {
+    clearTimeout(scrollOutlineTimer);
+    scrollOutlineTimer = setTimeout(() => {
+      const scroller = document.getElementById("doc-scroll");
+      if (!scroller) return;
+      const scrollRect = scroller.getBoundingClientRect();
+      if (currentMode === "reading") {
+        const headings = Array.from(document.querySelectorAll("#reading-pane > .mo-heading[data-line]"))
+          .filter((el) => !el.hidden);
+        if (headings.length === 0) return;
+        let bestLine = parseInt(headings[0].getAttribute("data-line") || "0", 10);
+        for (const h of headings) {
+          if (h.getBoundingClientRect().top <= scrollRect.top + 88) {
+            bestLine = parseInt(h.getAttribute("data-line") || "0", 10);
+          } else {
+            break;
+          }
+        }
+        emitActiveLine(bestLine);
+      } else if (view) {
+        const offset = Math.max(0, scrollRect.top - view.contentDOM.getBoundingClientRect().top + 32);
+        const blk = view.lineBlockAtHeight(offset);
+        emitActiveLine(view.state.doc.lineAt(blk.from).number - 1);
+      }
+    }, 90);
+  }, { passive: true });
+
   rd.addEventListener("click", (ev) => {
+    const foldBtn = ev.target.closest(".mo-heading-fold");
+    if (foldBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const h = foldBtn.closest(".mo-heading");
+      if (h) {
+        h.classList.toggle("is-collapsed");
+        syncReadingHeadingVisibility();
+      }
+      return;
+    }
     const svgToggleBtn = ev.target.closest(".mo-svg-toggle-btn");
     if (svgToggleBtn) {
       const card = svgToggleBtn.closest(".mo-svg-card");

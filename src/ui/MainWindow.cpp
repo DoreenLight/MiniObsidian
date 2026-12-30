@@ -2629,8 +2629,10 @@ void MainWindow::restoreWindowLayout()
     const QStringList pinned = settings.value(QStringLiteral("pinnedTabs")).toStringList();
     m_pinnedTabs = QSet<QString>(pinned.cbegin(), pinned.cend());
     m_editorZoom = qBound(0.6, settings.value(QStringLiteral("editorZoom"), 1.0).toDouble(), 2.2);
+    m_readableLineLength = settings.value(QStringLiteral("readableLineLength"), true).toBool();
     settings.endGroup();
     setEditorZoom(m_editorZoom);
+    setReadableLineLength(m_readableLineLength);
 }
 
 void MainWindow::saveWindowLayout() const
@@ -2646,6 +2648,7 @@ void MainWindow::saveWindowLayout() const
     if (m_aiSessionsPanel) { settings.setValue(QStringLiteral("aiSessionsRailVisible"), !m_aiSessionsPanel->isHidden()); }
     settings.setValue(QStringLiteral("pinnedTabs"), QStringList(m_pinnedTabs.cbegin(), m_pinnedTabs.cend()));
     settings.setValue(QStringLiteral("editorZoom"), m_editorZoom);
+    settings.setValue(QStringLiteral("readableLineLength"), m_readableLineLength);
     settings.endGroup();
     settings.sync();
 }
@@ -2658,6 +2661,19 @@ void MainWindow::setEditorZoom(double scale)
         QSettings settings(QStringLiteral("MiniObsidianTeam"), QStringLiteral("MiniObsidian"));
         settings.beginGroup(QStringLiteral("Workspace"));
         settings.setValue(QStringLiteral("editorZoom"), m_editorZoom);
+        settings.endGroup();
+        settings.sync();
+    }
+}
+
+void MainWindow::setReadableLineLength(bool enabled)
+{
+    m_readableLineLength = enabled;
+    for (NoteTab* tab : allOpenNoteTabs()) { tab->setReadableLineLength(m_readableLineLength); }
+    if (isUiLayoutPersistEnabled()) {
+        QSettings settings(QStringLiteral("MiniObsidianTeam"), QStringLiteral("MiniObsidian"));
+        settings.beginGroup(QStringLiteral("Workspace"));
+        settings.setValue(QStringLiteral("readableLineLength"), m_readableLineLength);
         settings.endGroup();
         settings.sync();
     }
@@ -3022,6 +3038,10 @@ void MainWindow::openSettingsMenu()
     menu.addAction(QStringLiteral("Claudian AI 设置与连接测试…"), this, &MainWindow::openAiSettings);
     menu.addAction(QStringLiteral("选择或导入主题…"), this, &MainWindow::openThemeMenu);
     menu.addAction(QStringLiteral("切换明 / 暗色主题\tCtrl+Shift+B"), this, &MainWindow::toggleTheme);
+    QAction* readableAct = menu.addAction(QStringLiteral("缩减行宽（760px 可读宽度）"));
+    readableAct->setCheckable(true);
+    readableAct->setChecked(m_readableLineLength);
+    connect(readableAct, &QAction::toggled, this, &MainWindow::setReadableLineLength);
     menu.addSeparator();
     menu.addAction(QStringLiteral("切换或打开知识库目录…"), this, &MainWindow::chooseVaultDirectory);
     menu.exec(QCursor::pos());
@@ -4806,6 +4826,8 @@ void MainWindow::openCommandPalette()
          [this]() { setEditorZoom(m_editorZoom - 0.1); }},
         {QStringLiteral("重置正文缩放"), QStringLiteral("Ctrl+0"),
          [this]() { setEditorZoom(1.0); }},
+        {QStringLiteral("切换可读行宽（760px / 全宽）"), QString(),
+         [this]() { setReadableLineLength(!m_readableLineLength); }},
         {QStringLiteral("选择或导入主题…"), QString(), [this]() { openThemeMenu(); }},
         {QStringLiteral("打开 Claudian 面板"), QString(), [this]() {
              if (m_rightPanel) {
@@ -5380,8 +5402,16 @@ NoteTab* MainWindow::createNoteTabWidget(const NoteDocument& doc,
     tab->setTheme(m_colors);
     tab->setHotkeys(m_hotkeys);
     tab->setZoomScale(m_editorZoom);
+    tab->setReadableLineLength(m_readableLineLength);
     syncTabCompletion(tab);
     connect(tab, &NoteTab::zoomChanged, this, &MainWindow::setEditorZoom);
+    connect(tab, &NoteTab::propertyTypesChanged, this, [this, tab]() {
+        for (NoteTab* other : allOpenNoteTabs()) {
+            if (other != tab) {
+                other->reloadPropertyTypes();
+            }
+        }
+    });
 
     connect(tab, &NoteTab::saveRequested, this, &MainWindow::noteSaveRequested);
     connect(tab, &NoteTab::wikilinkClicked, this, &MainWindow::wikilinkClicked);

@@ -678,6 +678,13 @@ NoteTab::NoteTab(const NoteDocument& doc, const QString& previewMarkdown, QWidge
                 emit journalDateRequested(dt);
             }
         });
+        connect(m_webEditor, &WebNoteEditor::activeLineChanged, this, [this](int lineNumber) {
+            emit cursorLineChanged(lineNumber);
+        });
+        connect(m_webEditor, &WebNoteEditor::propertyTypeChanged, this,
+                [this](const QString& key, const QString& type) {
+                    setPropertyType(key, type);
+                });
         connect(m_webEditor, &WebNoteEditor::contextMenuRequested, this,
                 [this](const QString& selectedText,
                        int selStart,
@@ -921,6 +928,18 @@ void NoteTab::setZoomScale(double scale)
         pf.setPointSizeF(11.5 * clamped);
         m_preview->document()->setDefaultFont(pf);
     }
+}
+
+void NoteTab::setReadableLineLength(bool enabled)
+{
+    m_readableLineLength = enabled;
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+    if (m_webEditor) {
+        m_webEditor->setReadableLineLength(enabled);
+    }
+#endif
+    updateEditorMargins();
+    updatePreviewMargins();
 }
 
 NoteTab::~NoteTab()
@@ -1652,9 +1671,9 @@ void NoteTab::updateEditorMargins()
         return;
     }
     const int avail = m_editor->width();
-    const int hPad = (m_mode == Mode::Split)
-        ? qMax(20, (avail - 680) / 2)
-        : qMax(42, (avail - 740) / 2);
+    const int hPad = m_readableLineLength
+        ? ((m_mode == Mode::Split) ? qMax(20, (avail - 680) / 2) : qMax(42, (avail - 740) / 2))
+        : ((m_mode == Mode::Split) ? 20 : 28);
     m_editor->setEditorMargins(hPad, 18, hPad, 24);
 }
 
@@ -1718,9 +1737,9 @@ void NoteTab::updatePreviewMargins()
         return;
     }
     const int avail = m_preview->viewport() ? m_preview->viewport()->width() : m_preview->width();
-    const int hPad = (m_mode == Mode::Split)
-        ? qMax(24, (avail - 680) / 2)
-        : qMax(42, (avail - 740) / 2);
+    const int hPad = m_readableLineLength
+        ? ((m_mode == Mode::Split) ? qMax(24, (avail - 680) / 2) : qMax(42, (avail - 740) / 2))
+        : ((m_mode == Mode::Split) ? 20 : 28);
     QTextFrameFormat rootFmt = m_preview->document()->rootFrame()->frameFormat();
     rootFmt.setLeftMargin(hPad);
     rootFmt.setRightMargin(hPad);
@@ -1743,10 +1762,12 @@ void NoteTab::refreshPreview()
         }
     }
     const int avail = (m_preview && m_preview->viewport()) ? m_preview->viewport()->width() : 760;
-    const int hPad = (m_mode == Mode::Split)
-        ? qMax(24, (avail - 680) / 2)
-        : qMax(42, (avail - 740) / 2);
-    const int maxImgW = qBound(260, avail - hPad * 2 - 28, 720);
+    const int hPad = m_readableLineLength
+        ? ((m_mode == Mode::Split) ? qMax(24, (avail - 680) / 2) : qMax(42, (avail - 740) / 2))
+        : ((m_mode == Mode::Split) ? 20 : 28);
+    const int maxImgW = m_readableLineLength
+        ? qBound(260, avail - hPad * 2 - 28, 720)
+        : qMax(260, avail - hPad * 2 - 28);
     const int scrollVal = m_preview->verticalScrollBar() ? m_preview->verticalScrollBar()->value() : 0;
     m_preview->setHtml(renderMarkdownToHtml(rawMarkdown, m_title, m_colors,
                                             m_vaultRoot, m_relPath, maxImgW));
@@ -2791,7 +2812,7 @@ void NoteTab::loadPropertyTypes(const QString& vaultRoot)
 #endif
 }
 
-void NoteTab::refreshPropertiesPanel()
+void NoteTab::refreshPropertiesPanel(bool forceRebuild)
 {
     if (!m_editor || !m_propsHeaderBtn || !m_propsRowsLayout || !m_propsBody) {
         return;
@@ -2800,7 +2821,7 @@ void NoteTab::refreshPropertiesPanel()
     QString body;
     splitYamlFrontmatter(m_editor->toPlainText(), &parsed, &body);
 
-    const bool unchanged = (parsed == m_currentProperties && m_propsRowsLayout->count() > 0);
+    const bool unchanged = (!forceRebuild && parsed == m_currentProperties && m_propsRowsLayout->count() > 0);
     m_currentProperties = parsed;
     m_propsHeaderBtn->setText(QStringLiteral("%1 属性 (%2)")
                                   .arg(m_propsExpanded ? QStringLiteral("▾") : QStringLiteral("▸"))
@@ -2817,6 +2838,16 @@ void NoteTab::refreshPropertiesPanel()
         delete item;
     }
 
+    auto glyphForPropType = [](const QString& t) -> QString {
+        if (t == QLatin1String("multitext") || t == QLatin1String("tags") || t == QLatin1String("aliases")) {
+            return QStringLiteral("☰");
+        }
+        if (t == QLatin1String("number")) { return QStringLiteral("#"); }
+        if (t == QLatin1String("checkbox")) { return QStringLiteral("☑"); }
+        if (t == QLatin1String("date")) { return QStringLiteral("◷"); }
+        return QStringLiteral("≡");
+    };
+
     for (int i = 0; i < m_currentProperties.size(); ++i) {
         const QString key = m_currentProperties.at(i).first;
         const QString val = m_currentProperties.at(i).second;
@@ -2826,6 +2857,41 @@ void NoteTab::refreshPropertiesPanel()
         auto* rowLayout = new QHBoxLayout(rowWidget);
         rowLayout->setContentsMargins(0, 0, 0, 0);
         rowLayout->setSpacing(6);
+
+        auto* typeBtn = new QToolButton(rowWidget);
+        typeBtn->setObjectName(QStringLiteral("PropTypeBtn"));
+        typeBtn->setText(glyphForPropType(propType));
+        typeBtn->setAutoRaise(true);
+        typeBtn->setFixedSize(22, 22);
+        typeBtn->setCursor(Qt::PointingHandCursor);
+        typeBtn->setToolTip(QStringLiteral("属性类型：%1（点击切换）").arg(propType));
+        connect(typeBtn, &QToolButton::clicked, this, [this, key, propType, typeBtn]() {
+            QMenu menu(typeBtn);
+            const QList<QPair<QString, QString>> options = {
+                {QStringLiteral("text"), QStringLiteral("≡ 文本")},
+                {QStringLiteral("multitext"), QStringLiteral("☰ 列表")},
+                {QStringLiteral("number"), QStringLiteral("# 数字")},
+                {QStringLiteral("checkbox"), QStringLiteral("☑ 复选框")},
+                {QStringLiteral("date"), QStringLiteral("◷ 日期")},
+            };
+            QAction* chosen = nullptr;
+            QHash<QAction*, QString> actionMap;
+            for (const auto& opt : options) {
+                QAction* act = menu.addAction(opt.second);
+                act->setCheckable(true);
+                act->setChecked(propType == opt.first);
+                actionMap.insert(act, opt.first);
+            }
+            chosen = menu.exec(typeBtn->mapToGlobal(QPoint(0, typeBtn->height())));
+            if (chosen && actionMap.contains(chosen)) {
+                const QString nextType = actionMap.value(chosen);
+                if (nextType != propType) {
+                    setPropertyType(key, nextType);
+                    rewriteFrontmatterProperties(m_currentProperties);
+                }
+            }
+        });
+        rowLayout->addWidget(typeBtn);
 
         auto* keyLbl = new QLabel(key, rowWidget);
         keyLbl->setObjectName(QStringLiteral("PropKeyLabel"));
@@ -2944,6 +3010,64 @@ void NoteTab::setPropertyValue(const QString& key, const QString& value)
     m_currentProperties = entries;
     rewriteFrontmatterProperties(entries);
     refreshPropertiesPanel();
+}
+
+void NoteTab::setPropertyType(const QString& key, const QString& type)
+{
+    const QString cleanKey = key.trimmed();
+    const QString cleanType = type.trimmed().toLower();
+    if (cleanKey.isEmpty()) {
+        return;
+    }
+    static const QSet<QString> allowed = {
+        QStringLiteral("text"), QStringLiteral("multitext"), QStringLiteral("number"),
+        QStringLiteral("checkbox"), QStringLiteral("date")
+    };
+    if (!allowed.contains(cleanType)) {
+        return;
+    }
+    m_propertyTypes.insert(cleanKey, cleanType);
+
+    if (!m_vaultRoot.trimmed().isEmpty()) {
+        const QString obsDir = QDir(m_vaultRoot).filePath(QStringLiteral(".obsidian"));
+        QDir().mkpath(obsDir);
+        const QString typesPath = QDir(obsDir).filePath(QStringLiteral("types.json"));
+        QJsonObject rootObj;
+        {
+            QFile rf(typesPath);
+            if (rf.open(QIODevice::ReadOnly)) {
+                const QJsonDocument doc = QJsonDocument::fromJson(rf.readAll());
+                if (doc.isObject()) {
+                    rootObj = doc.object();
+                }
+            }
+        }
+        QJsonObject typesObj = rootObj.value(QStringLiteral("types")).toObject();
+        typesObj.insert(cleanKey, cleanType);
+        rootObj.insert(QStringLiteral("types"), typesObj);
+        QFile wf(typesPath);
+        if (wf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            wf.write(QJsonDocument(rootObj).toJson(QJsonDocument::Indented));
+        }
+    }
+
+#ifdef MINIOBSIDIAN_HAS_WEBENGINE
+    if (m_webEditor) {
+        QJsonObject pushObj;
+        for (auto it = m_propertyTypes.constBegin(); it != m_propertyTypes.constEnd(); ++it) {
+            pushObj.insert(it.key(), it.value());
+        }
+        m_webEditor->setPropertyTypes(pushObj);
+    }
+#endif
+    refreshPropertiesPanel(true);
+    emit propertyTypesChanged();
+}
+
+void NoteTab::reloadPropertyTypes()
+{
+    loadPropertyTypes(m_vaultRoot);
+    refreshPropertiesPanel(true);
 }
 
 bool NoteTab::eventFilter(QObject* watched, QEvent* event)

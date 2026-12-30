@@ -387,6 +387,20 @@ public:
         }
     }
 
+    Q_INVOKABLE void onActiveLineChanged(int lineNumber)
+    {
+        if (m_owner) {
+            emit m_owner->activeLineChanged(lineNumber);
+        }
+    }
+
+    Q_INVOKABLE void onPropertyTypeChanged(const QString& key, const QString& type)
+    {
+        if (m_owner) {
+            emit m_owner->propertyTypeChanged(key, type);
+        }
+    }
+
     Q_INVOKABLE void onContextMenuRequested(const QString& selectedText,
                                             int selStart,
                                             int selLength,
@@ -556,6 +570,15 @@ void WebNoteEditor::setZoom(double scale)
     }
 }
 
+void WebNoteEditor::setReadableLineLength(bool enabled)
+{
+    m_readableLineLength = enabled;
+    if (m_ready) {
+        runJs(QStringLiteral("window.miniObsidianBridge?.setReadableLineLength(%1);")
+                  .arg(enabled ? QStringLiteral("true") : QStringLiteral("false")));
+    }
+}
+
 void WebNoteEditor::goToLine(int lineNumber, const QString& highlightTerm)
 {
     if (m_ready) {
@@ -668,6 +691,7 @@ void WebNoteEditor::syncAllToPage()
     setTheme(m_colors);
     setCustomCss(m_customCss);
     setZoom(m_zoom);
+    setReadableLineLength(m_readableLineLength);
     setKnownTitles(m_knownTitles);
     setCompletionItems(m_completionItems);
     if (!m_propertyTypes.isEmpty()) {

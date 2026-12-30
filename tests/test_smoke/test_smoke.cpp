@@ -1888,6 +1888,16 @@ private slots:
         QVERIFY(updatedDoc.has_value());
         QVERIFY(updatedDoc->content.contains(QStringLiteral("# 设计文档")));
 
+        tab->setPropertyType(QStringLiteral("状态"), QStringLiteral("date"));
+        {
+            QFile tfRead(vault + QStringLiteral("/.obsidian/types.json"));
+            QVERIFY(tfRead.open(QIODevice::ReadOnly));
+            const QJsonDocument td = QJsonDocument::fromJson(tfRead.readAll());
+            QCOMPARE(td.object().value(QStringLiteral("types")).toObject().value(QStringLiteral("状态")).toString(),
+                     QStringLiteral("date"));
+        }
+        tab->reloadPropertyTypes();
+
         // 2. Bookmarks persist cleanly in .obsidian/bookmarks.json
         window.toggleBookmarkForNote(QStringLiteral("项目/设计文档.md"));
         QVERIFY(window.isNoteBookmarked(QStringLiteral("项目/设计文档.md")));
@@ -2330,9 +2340,10 @@ private slots:
         QVERIFY(!customCss.contains(QStringLiteral("should-not-load")));
         QVERIFY(!customCss.contains(QStringLiteral("escaped")));
 
-        // 2. Editor zoom persistence & NoteTab font scaling
+        // 2. Editor zoom & readable line length persistence & NoteTab scaling
         QSettings backup(QStringLiteral("MiniObsidianTeam"), QStringLiteral("MiniObsidian"));
         const QVariant prevZoom = backup.value(QStringLiteral("Workspace/editorZoom"));
+        const QVariant prevReadable = backup.value(QStringLiteral("Workspace/readableLineLength"));
 
         qputenv("MINIOBSIDIAN_FORCE_SESSION_STORE", "1");
         {
@@ -2341,6 +2352,9 @@ private slots:
             QVERIFY(qAbs(win1.editorZoom() - 1.4) < 0.01);
             win1.setEditorZoom(5.0);
             QVERIFY(qAbs(win1.editorZoom() - 2.2) < 0.01);
+            QVERIFY(win1.readableLineLength());
+            win1.setReadableLineLength(false);
+            QVERIFY(!win1.readableLineLength());
 
             bool hasResetShortcut = false;
             for (QShortcut* sc : win1.findChildren<QShortcut*>()) {
@@ -2355,6 +2369,7 @@ private slots:
             miniobsidian::MainWindow win2;
             win2.restoreWindowLayout();
             QVERIFY(qAbs(win2.editorZoom() - 2.2) < 0.01);
+            QVERIFY(!win2.readableLineLength());
 
             miniobsidian::NoteDocument doc;
             doc.meta.relPath = QStringLiteral("zoom.md");
@@ -2363,6 +2378,10 @@ private slots:
             miniobsidian::NoteTab tab(doc, QStringLiteral("# Zoom"));
             tab.setZoomScale(1.5);
             QVERIFY(qAbs(tab.zoomScale() - 1.5) < 0.01);
+            tab.setReadableLineLength(false);
+            QVERIFY(!tab.readableLineLength());
+            tab.setReadableLineLength(true);
+            QVERIFY(tab.readableLineLength());
             auto* ed = tab.findChild<QPlainTextEdit*>(QStringLiteral("NoteEditor"));
             QVERIFY(ed != nullptr);
             QVERIFY(ed->font().pointSizeF() > 15.0);
@@ -2371,6 +2390,11 @@ private slots:
             backup.setValue(QStringLiteral("Workspace/editorZoom"), prevZoom);
         } else {
             backup.remove(QStringLiteral("Workspace/editorZoom"));
+        }
+        if (prevReadable.isValid()) {
+            backup.setValue(QStringLiteral("Workspace/readableLineLength"), prevReadable);
+        } else {
+            backup.remove(QStringLiteral("Workspace/readableLineLength"));
         }
         backup.sync();
         qunsetenv("MINIOBSIDIAN_FORCE_SESSION_STORE");

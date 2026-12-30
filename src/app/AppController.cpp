@@ -1,7 +1,6 @@
 #include "app/AiConfigStore.h"
 #include "app/AppController.h"
 #include "app/HttpApiAiBackend.h"
-#include "app/LocalCliAiBackend.h"
 #include "data/BaseQueryEngine.h"
 #include "data/SqliteNoteRepository.h"
 #include "ui/MainWindow.h"
@@ -138,7 +137,6 @@ AppController::AppController(std::unique_ptr<INoteRepository> repo,
     , m_repo(std::move(repo))
     , m_engine(std::move(engine))
     , m_httpBackend(std::make_unique<HttpApiAiBackend>(m_engine.get(), this))
-    , m_cliBackend(std::make_unique<LocalCliAiBackend>(this))
     , m_window(window)
     , m_aiConfig(AiConfigStore::load())
     , m_graphGeneration(std::make_shared<std::atomic<quint64>>(0))
@@ -198,7 +196,6 @@ AppController::AppController(std::unique_ptr<INoteRepository> repo,
         });
     }
     connectAiBackendSignals(m_httpBackend.get());
-    connectAiBackendSignals(m_cliBackend.get());
     loadAiConversations();
     syncAiConversationsToWindow();
 }
@@ -335,14 +332,6 @@ void AppController::connectAiBackendSignals(IAiBackend* backend)
                     }
                 });
     }
-    if (auto* cli = qobject_cast<LocalCliAiBackend*>(backend)) {
-        connect(cli, &LocalCliAiBackend::thinkingChunkReceived,
-                this, [this](const QString& delta) {
-                    if (m_window) {
-                        m_window->appendAiThinkingChunk(delta);
-                    }
-                });
-    }
 
     connect(backend, &IAiBackend::toolEventReceived,
             this, [this](const AiToolEvent& ev) {
@@ -433,20 +422,12 @@ void AppController::connectAiBackendSignals(IAiBackend* backend)
                         }
                     }
                 }
-                if (backend->backendType() == AiBackendType::LocalCli) {
-                    syncVaultFromDisk(true);
-                }
             });
 }
 
 IAiBackend* AppController::activeAiBackend() const
 {
-    if (m_customBackend) {
-        return m_customBackend.get();
-    }
-    return (m_aiConfig.backendType == AiBackendType::LocalCli)
-        ? m_cliBackend.get()
-        : m_httpBackend.get();
+    return m_customBackend ? m_customBackend.get() : m_httpBackend.get();
 }
 
 void AppController::setAiBackend(std::unique_ptr<IAiBackend> backend)
@@ -1942,9 +1923,6 @@ void AppController::onAiNewConversationRequested()
         m_aiConversations.resize(30);
     }
     m_activeAiSessionId = fresh.id;
-    if (auto* cli = qobject_cast<LocalCliAiBackend*>(m_cliBackend.get())) {
-        cli->setConversationSession(m_activeAiSessionId);
-    }
     syncAiConversationsToWindow();
     if (m_window) {
         m_window->loadAiConversationMessages({});
@@ -1957,9 +1935,6 @@ void AppController::onAiSelectConversationRequested(const QString& sessionId)
     for (const AiConversation& conv : m_aiConversations) {
         if (conv.id == sessionId) {
             m_activeAiSessionId = sessionId;
-            if (auto* cli = qobject_cast<LocalCliAiBackend*>(m_cliBackend.get())) {
-                cli->setConversationSession(m_activeAiSessionId);
-            }
             syncAiConversationsToWindow();
             if (m_window) {
                 m_window->loadAiConversationMessages(conv.messages);
@@ -2218,9 +2193,6 @@ void AppController::onAiRegenerateRequested()
         return;
     }
     AiConversation& conv = ensureActiveAiConversation();
-    if (auto* cli = qobject_cast<LocalCliAiBackend*>(m_cliBackend.get())) {
-        cli->invalidateSession(m_activeAiSessionId);
-    }
     if (!conv.messages.isEmpty() && conv.messages.last().role == QLatin1String("assistant")) {
         conv.messages.removeLast();
     }
@@ -2338,11 +2310,6 @@ void AppController::onAiSendWithContextRequested(const QString& prompt,
     saveAiConversations();
     syncAiConversationsToWindow();
 
-    if (backend == m_cliBackend.get()) {
-        if (auto* cli = qobject_cast<LocalCliAiBackend*>(m_cliBackend.get())) {
-            cli->setConversationSession(conv.id);
-        }
-    }
     backend->sendRequest(request, m_aiConfig);
 }
 
@@ -2362,14 +2329,9 @@ void AppController::onAiTestConnectionRequested(const AiConfig& config)
 {
     cancelAiConnectionTest();
 
-    std::unique_ptr<IAiBackend> backend;
-    if (config.backendType == AiBackendType::LocalCli) {
-        backend = std::make_unique<LocalCliAiBackend>(this);
-    } else {
-        auto http = std::make_unique<HttpApiAiBackend>(nullptr, this);
-        http->setTransferTimeoutMs(18000);
-        backend = std::move(http);
-    }
+    auto http = std::make_unique<HttpApiAiBackend>(nullptr, this);
+    http->setTransferTimeoutMs(18000);
+    std::unique_ptr<IAiBackend> backend = std::move(http);
 
     IAiBackend* rawBackend = backend.get();
     m_testBackend = std::move(backend);
@@ -2412,7 +2374,7 @@ void AppController::onAiTestConnectionRequested(const AiConfig& config)
     AiRequest testReq;
     testReq.userPrompt = QStringLiteral("Reply with OK only.");
     m_testElapsedTimer.restart();
-    m_testTimeoutTimer.start(config.backendType == AiBackendType::LocalCli ? 25000 : 20000);
+    m_testTimeoutTimer.start(20000);
     rawBackend->sendRequest(testReq, config);
 }
 

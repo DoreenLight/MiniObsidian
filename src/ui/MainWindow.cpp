@@ -214,9 +214,9 @@ QToolButton#BacklinkBadge:hover { background-color: @selection@; }
 QToolButton#StatusBacklinksButton { background: transparent; border: none; border-radius: 4px; color: @muted@; font-size: 11px; padding: 1px 6px; }
 QToolButton#StatusBacklinksButton:hover { background-color: @hover@; color: @text@; }
 #AiTopBar { background: transparent; }
-QComboBox#AiModeCombo, QComboBox#AiApprovalCombo { background-color: @surface@; border: 1px solid @border@; border-radius: 5px; padding: 1px 6px; color: @text@; font-size: 11px; }
-QComboBox#AiModeCombo::drop-down, QComboBox#AiApprovalCombo::drop-down { width: 0px; border: none; }
-QComboBox#AiModeCombo QAbstractItemView, QComboBox#AiApprovalCombo QAbstractItemView { background-color: @menuBg@; border: 1px solid @border@; color: @text@; selection-background-color: @hover@; outline: 0; }
+QComboBox#AiApprovalCombo { background-color: @surface@; border: 1px solid @border@; border-radius: 5px; padding: 1px 6px; color: @text@; font-size: 11px; }
+QComboBox#AiApprovalCombo::drop-down { width: 0px; border: none; }
+QComboBox#AiApprovalCombo QAbstractItemView { background-color: @menuBg@; border: 1px solid @border@; color: @text@; selection-background-color: @hover@; outline: 0; }
 )";
 
 const char* kStyleTemplatePart2 = R"(
@@ -1983,25 +1983,6 @@ QWidget* MainWindow::createAiPage()
         menu.exec(QCursor::pos());
     });
 
-    m_aiModeCombo = new QComboBox(topBar);
-    m_aiModeCombo->setObjectName(QStringLiteral("AiModeCombo"));
-    m_aiModeCombo->addItem(QStringLiteral("API"));
-    m_aiModeCombo->addItem(QStringLiteral("CLI"));
-    m_aiModeCombo->setFixedHeight(21);
-    m_aiModeCombo->setMinimumWidth(48);
-    m_aiModeCombo->setToolTip(QStringLiteral("在 HTTP API 与本地 CLI 之间切换"));
-    connect(m_aiModeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
-            this, [this](int index) {
-                const AiBackendType type =
-                    index == 1 ? AiBackendType::LocalCli : AiBackendType::HttpApi;
-                if (m_aiConfig.backendType == type) {
-                    return;
-                }
-                m_aiConfig.backendType = type;
-                emit aiConfigChanged(m_aiConfig);
-                applyAiConfigToWidgets();
-            });
-
     m_aiUndoButton = new QToolButton(topBar);
     m_aiUndoButton->setObjectName(QStringLiteral("IconButton"));
     m_aiUndoButton->setIconSize(QSize(14, 14));
@@ -2034,7 +2015,6 @@ QWidget* MainWindow::createAiPage()
     topLayout->addWidget(m_aiNewChatButton);
     topLayout->addWidget(m_aiHistoryButton);
     topLayout->addStretch();
-    topLayout->addWidget(m_aiModeCombo);
     topLayout->addWidget(m_aiUndoButton);
     topLayout->addWidget(m_aiGearButton);
     topLayout->addWidget(m_aiSessionsToggleBtn);
@@ -5772,28 +5752,16 @@ void MainWindow::hideExternalChangedBanner(const QString& relPath)
 
 void MainWindow::applyAiConfigToWidgets()
 {
-    if (m_aiModeCombo) {
-        const QSignalBlocker blocker(m_aiModeCombo);
-        m_aiModeCombo->setCurrentIndex(
-            m_aiConfig.backendType == AiBackendType::LocalCli ? 1 : 0);
-    }
     if (m_aiApprovalCombo) {
         const QSignalBlocker blocker(m_aiApprovalCombo);
         m_aiApprovalCombo->setCurrentIndex(m_aiConfig.autoApply ? 1 : 0);
     }
     if (m_aiModelBadge) {
-        QString label;
-        if (m_aiConfig.backendType == AiBackendType::LocalCli) {
-            const QString exe = m_aiConfig.cliExecutable.trimmed();
-            label = QStringLiteral("CLI: %1").arg(
-                exe.isEmpty() ? QStringLiteral("claude") : QFileInfo(exe).completeBaseName());
-        } else {
-            QString model = m_aiConfig.apiModel.trimmed();
-            if (const int slash = model.lastIndexOf(QLatin1Char('/')); slash >= 0) {
-                model = model.mid(slash + 1);
-            }
-            label = model.isEmpty() ? QStringLiteral("未设模型") : model;
+        QString model = m_aiConfig.apiModel.trimmed();
+        if (const int slash = model.lastIndexOf(QLatin1Char('/')); slash >= 0) {
+            model = model.mid(slash + 1);
         }
+        QString label = model.isEmpty() ? QStringLiteral("未设模型") : model;
         if (label.size() > 20) {
             label = label.left(20) + QStringLiteral("…");
         }
@@ -5846,16 +5814,9 @@ void MainWindow::openAiSettings()
             }
             return edit;
         };
-        m_aiSettingsModeCombo = new QComboBox(dialog);
-        m_aiSettingsModeCombo->addItem(QStringLiteral("HTTP API（OpenAI 兼容）"),
-                                       static_cast<int>(AiBackendType::HttpApi));
-        m_aiSettingsModeCombo->addItem(QStringLiteral("本地 CLI（Claude / Codex）"),
-                                       static_cast<int>(AiBackendType::LocalCli));
         m_aiBaseUrlEdit = makeField(QStringLiteral("https://api.openai.com/v1"), false);
         m_aiApiKeyEdit = makeField(QStringLiteral("sk-…"), true);
         m_aiModelEdit = makeField(QStringLiteral("gpt-4o-mini"), false);
-        m_aiCliPathEdit = makeField(QStringLiteral("claude / codex"), false);
-        m_aiArgsEdit = makeField(QStringLiteral("-p {prompt} 或 exec --skip-git-repo-check -"), false);
 
         auto* keyRow = new QWidget(dialog);
         auto* keyLayout = new QHBoxLayout(keyRow);
@@ -5874,53 +5835,9 @@ void MainWindow::openAiSettings()
         keyLayout->addWidget(m_aiApiKeyEdit, 1);
         keyLayout->addWidget(toggleKeyBtn);
 
-        auto* presetRow = new QWidget(dialog);
-        auto* presetLayout = new QHBoxLayout(presetRow);
-        presetLayout->setContentsMargins(0, 0, 0, 0);
-        presetLayout->setSpacing(4);
-        auto* claudePreset = new QToolButton(presetRow);
-        claudePreset->setObjectName(QStringLiteral("AiChip"));
-        claudePreset->setText(QStringLiteral("Claude CLI"));
-        claudePreset->setFixedHeight(20);
-        claudePreset->setCursor(Qt::PointingHandCursor);
-        connect(claudePreset, &QToolButton::clicked, this, [this]() {
-            m_aiSettingsModeCombo->setCurrentIndex(1);
-            m_aiCliPathEdit->setText(QStringLiteral("claude"));
-            m_aiArgsEdit->setText(QStringLiteral("-p {prompt}"));
-        });
-        auto* claudeStdinPreset = new QToolButton(presetRow);
-        claudeStdinPreset->setObjectName(QStringLiteral("AiChip"));
-        claudeStdinPreset->setText(QStringLiteral("Claude (Stdin)"));
-        claudeStdinPreset->setToolTip(QStringLiteral("通过标准输入传递长提示词，避免 Windows cmd.exe 参数长度与换行限制"));
-        claudeStdinPreset->setFixedHeight(20);
-        claudeStdinPreset->setCursor(Qt::PointingHandCursor);
-        connect(claudeStdinPreset, &QToolButton::clicked, this, [this]() {
-            m_aiSettingsModeCombo->setCurrentIndex(1);
-            m_aiCliPathEdit->setText(QStringLiteral("claude"));
-            m_aiArgsEdit->setText(QStringLiteral("-p {stdin}"));
-        });
-        auto* codexPreset = new QToolButton(presetRow);
-        codexPreset->setObjectName(QStringLiteral("AiChip"));
-        codexPreset->setText(QStringLiteral("Codex CLI"));
-        codexPreset->setFixedHeight(20);
-        codexPreset->setCursor(Qt::PointingHandCursor);
-        connect(codexPreset, &QToolButton::clicked, this, [this]() {
-            m_aiSettingsModeCombo->setCurrentIndex(1);
-            m_aiCliPathEdit->setText(QStringLiteral("codex"));
-            m_aiArgsEdit->setText(QStringLiteral("exec --skip-git-repo-check -"));
-        });
-        presetLayout->addWidget(claudePreset);
-        presetLayout->addWidget(claudeStdinPreset);
-        presetLayout->addWidget(codexPreset);
-        presetLayout->addStretch();
-
-        form->addRow(QStringLiteral("后端模式"), m_aiSettingsModeCombo);
         form->addRow(QStringLiteral("Base URL"), m_aiBaseUrlEdit);
         form->addRow(QStringLiteral("API Key"), keyRow);
         form->addRow(QStringLiteral("Model"), m_aiModelEdit);
-        form->addRow(QStringLiteral("CLI 路径"), m_aiCliPathEdit);
-        form->addRow(QStringLiteral("参数模板"), m_aiArgsEdit);
-        form->addRow(QString(), presetRow);
         layout->addLayout(form);
 
         m_aiTestStatusLabel = new QLabel(dialog);
@@ -5956,15 +5873,10 @@ void MainWindow::openAiSettings()
 
         auto collectDraftConfig = [this]() {
             AiConfig draft = m_aiConfig;
-            if (m_aiSettingsModeCombo) {
-                draft.backendType = static_cast<AiBackendType>(
-                    m_aiSettingsModeCombo->currentData().toInt());
-            }
+            draft.backendType = AiBackendType::HttpApi;
             draft.apiBaseUrl = m_aiBaseUrlEdit->text().trimmed();
             draft.apiKey = m_aiApiKeyEdit->text().trimmed();
             draft.apiModel = m_aiModelEdit->text().trimmed();
-            draft.cliExecutable = m_aiCliPathEdit->text().trimmed();
-            draft.cliArgsTemplate = m_aiArgsEdit->text().trimmed();
             return draft;
         };
 
@@ -5994,15 +5906,9 @@ void MainWindow::openAiSettings()
         m_aiSettingsDialog = dialog;
     }
 
-    if (m_aiSettingsModeCombo) {
-        m_aiSettingsModeCombo->setCurrentIndex(
-            m_aiConfig.backendType == AiBackendType::LocalCli ? 1 : 0);
-    }
     m_aiBaseUrlEdit->setText(m_aiConfig.apiBaseUrl);
     m_aiApiKeyEdit->setText(m_aiConfig.apiKey);
     m_aiModelEdit->setText(m_aiConfig.apiModel);
-    m_aiCliPathEdit->setText(m_aiConfig.cliExecutable);
-    m_aiArgsEdit->setText(m_aiConfig.cliArgsTemplate);
     if (m_aiTestButton) {
         m_aiTestButton->setEnabled(true);
         m_aiTestButton->setText(QStringLiteral("测试连接"));

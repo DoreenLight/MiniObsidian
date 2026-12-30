@@ -189,7 +189,6 @@ private:
     std::unique_ptr<INoteRepository> m_repo;
     std::shared_ptr<IKnowledgeEngine> m_engine;
     std::unique_ptr<IAiBackend> m_httpBackend;
-    std::unique_ptr<IAiBackend> m_cliBackend;
     std::unique_ptr<IAiBackend> m_customBackend;
     std::unique_ptr<IAiBackend> m_testBackend;
     QTimer m_testTimeoutTimer;

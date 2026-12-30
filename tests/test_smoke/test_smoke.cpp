@@ -1,7 +1,6 @@
 #include "app/AiConfigStore.h"
 #include "app/AppController.h"
 #include "app/HttpApiAiBackend.h"
-#include "app/LocalCliAiBackend.h"
 #include "contracts/IAiBackend.h"
 #include "core/DefaultKnowledgeEngine.h"
 #include "data/SqliteNoteRepository.h"
@@ -770,105 +769,19 @@ private slots:
         QVERIFY(tempDir.isValid());
         QSettings testSettings(tempDir.filePath(QStringLiteral("ai.ini")), QSettings::IniFormat);
         miniobsidian::AiConfig cfg;
-        cfg.backendType = miniobsidian::AiBackendType::LocalCli;
+        cfg.backendType = miniobsidian::AiBackendType::HttpApi;
         cfg.apiBaseUrl = QStringLiteral("https://example.com/v1");
         cfg.apiKey = QStringLiteral("sk-test-123");
         cfg.apiModel = QStringLiteral("deepseek-chat");
-        cfg.cliExecutable = QStringLiteral("codex");
-        cfg.cliArgsTemplate = QStringLiteral("exec {prompt}");
         cfg.autoApply = true;
         miniobsidian::AiConfigStore::save(testSettings, cfg);
 
         const miniobsidian::AiConfig loaded = miniobsidian::AiConfigStore::load(testSettings);
-        QCOMPARE(loaded.backendType, miniobsidian::AiBackendType::LocalCli);
+        QCOMPARE(loaded.backendType, miniobsidian::AiBackendType::HttpApi);
         QCOMPARE(loaded.apiBaseUrl, cfg.apiBaseUrl);
         QCOMPARE(loaded.apiKey, cfg.apiKey);
         QCOMPARE(loaded.apiModel, cfg.apiModel);
-        QCOMPARE(loaded.cliExecutable, cfg.cliExecutable);
-        QCOMPARE(loaded.cliArgsTemplate, cfg.cliArgsTemplate);
         QCOMPARE(loaded.autoApply, true);
-    }
-
-    void testLocalCliBackendAndLiveVaultRefresh()
-    {
-        // 1. Launch spec wrapping checks (.cmd, .ps1, .exe)
-        miniobsidian::AiConfig cmdCfg;
-        cmdCfg.cliExecutable = QStringLiteral("C:/tools/agent.cmd");
-        cmdCfg.cliArgsTemplate = QStringLiteral("exec {prompt}");
-        const auto cmdSpec = miniobsidian::LocalCliAiBackend::buildLaunchSpec(cmdCfg, QStringLiteral("分析双链"));
-        QCOMPARE(cmdSpec.program, QStringLiteral("cmd.exe"));
-        QCOMPARE(cmdSpec.arguments, QStringList({QStringLiteral("/c"), QStringLiteral("C:/tools/agent.cmd"), QStringLiteral("exec"), QStringLiteral("分析双链")}));
-
-        miniobsidian::AiConfig exeCfg;
-        exeCfg.cliExecutable = QStringLiteral("C:/tools/claude.exe");
-        exeCfg.cliArgsTemplate = QStringLiteral("-p {prompt}");
-        const auto exeSpec = miniobsidian::LocalCliAiBackend::buildLaunchSpec(exeCfg, QStringLiteral("总结笔记"));
-        QCOMPARE(exeSpec.program, QStringLiteral("C:/tools/claude.exe"));
-        QCOMPARE(exeSpec.arguments, QStringList({QStringLiteral("-p"), QStringLiteral("总结笔记")}));
-
-        // 2. Real LocalCliAiBackend running a .ps1 helper in a temp Vault -> live SQLite refresh
-        QTemporaryDir tempDir;
-        QVERIFY(tempDir.isValid());
-        const QString vaultPath = tempDir.filePath(QStringLiteral("vault"));
-        QVERIFY(QDir().mkpath(vaultPath));
-        QVERIFY(QDir().mkpath(vaultPath + QStringLiteral("/_templates")));
-
-        {
-            QFile f(vaultPath + QStringLiteral("/_templates/日记.md"));
-            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
-            f.write("# {{title}}\n\n日期: {{date}}\n");
-            f.close();
-        }
-        {
-            QFile f(vaultPath + QStringLiteral("/_templates/LF.md"));
-            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
-            f.write("# {{title}}\n\n自定义模板LF正文\n");
-            f.close();
-        }
-
-        const QString scriptPath = tempDir.filePath(QStringLiteral("mock_cli.ps1"));
-        {
-            QFile f(scriptPath);
-            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
-            f.write("\xEF\xBB\xBF"
-                    "param([string]$p)\n"
-                    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n"
-                    "Set-Content -LiteralPath 'CLI新建笔记.md' -Value \"# CLI 新建笔记`n`n已根据请求生成。\" -Encoding UTF8\n"
-                    "Write-Output 'CLI_DONE'\n");
-            f.close();
-        }
-
-        auto repoPtr = std::make_unique<miniobsidian::SqliteNoteRepository>();
-        auto* rawRepo = repoPtr.get();
-        auto enginePtr = std::make_unique<miniobsidian::DefaultKnowledgeEngine>();
-        miniobsidian::MainWindow window;
-        miniobsidian::AppController controller(std::move(repoPtr), std::move(enginePtr), &window);
-
-        miniobsidian::AiConfig cliCfg;
-        cliCfg.backendType = miniobsidian::AiBackendType::LocalCli;
-        cliCfg.cliExecutable = scriptPath;
-        cliCfg.cliArgsTemplate = QStringLiteral("{prompt}");
-        controller.setAiConfig(cliCfg, false);
-
-        QSignalSpy syncedSpy(&controller, &miniobsidian::AppController::vaultSynced);
-        QSignalSpy errorSpy(&controller, &miniobsidian::AppController::errorOccurred);
-
-        emit window.openVaultRequested(vaultPath);
-        QVERIFY(rawRepo->isOpen());
-
-        emit window.aiSendRequested(QStringLiteral("生成一篇测试笔记"), false);
-        QTRY_VERIFY_WITH_TIMEOUT(rawRepo->readNote(QStringLiteral("CLI新建笔记.md")).has_value(), 5000);
-        QTRY_VERIFY_WITH_TIMEOUT(syncedSpy.count() >= 1, 5000);
-        QCOMPARE(errorSpy.count(), 0);
-
-        bool foundInIndex = false;
-        for (const auto& meta : rawRepo->listAllNotes()) {
-            if (meta.relPath == QStringLiteral("CLI新建笔记.md")) {
-                foundInIndex = true;
-                break;
-            }
-        }
-        QVERIFY(foundInIndex);
     }
 
     void testM3DefectsAndWiringRegression()
@@ -1227,35 +1140,7 @@ private slots:
 
     void testClaudianErrorGuardsAndStdinMode()
     {
-        // 1. CLI launch spec: codex auto-injects --skip-git-repo-check and uses stdin;
-        // claude -p {prompt} does not
-        miniobsidian::AiConfig codexCfg;
-        codexCfg.cliExecutable = QStringLiteral("C:/tools/codex.exe");
-        codexCfg.cliArgsTemplate = QStringLiteral("exec -");
-        const auto codexSpec = miniobsidian::LocalCliAiBackend::buildLaunchSpec(
-            codexCfg, QStringLiteral("第一行\n第二行"));
-        QVERIFY(codexSpec.useStdin);
-        QCOMPARE(codexSpec.arguments,
-                 QStringList({QStringLiteral("exec"),
-                              QStringLiteral("--skip-git-repo-check"),
-                              QStringLiteral("-")}));
-
-        miniobsidian::AiConfig codexEmptyCfg;
-        codexEmptyCfg.cliExecutable = QStringLiteral("codex");
-        const auto codexDefaultSpec = miniobsidian::LocalCliAiBackend::buildLaunchSpec(
-            codexEmptyCfg, QStringLiteral("检查"));
-        QVERIFY(codexDefaultSpec.useStdin);
-        QVERIFY(codexDefaultSpec.arguments.contains(QStringLiteral("--skip-git-repo-check")));
-
-        miniobsidian::AiConfig claudeCfg;
-        claudeCfg.cliExecutable = QStringLiteral("C:/tools/claude.exe");
-        claudeCfg.cliArgsTemplate = QStringLiteral("-p {prompt}");
-        const auto claudeSpec = miniobsidian::LocalCliAiBackend::buildLaunchSpec(
-            claudeCfg, QStringLiteral("总结"));
-        QVERIFY(!claudeSpec.useStdin);
-        QCOMPARE(claudeSpec.arguments, QStringList({QStringLiteral("-p"), QStringLiteral("总结")}));
-
-        // 2. HttpApiAiBackend session ID + SSE reasoning/content parsing + URL-in-key guard
+        // HttpApiAiBackend session ID + SSE reasoning/content parsing + URL-in-key guard
         miniobsidian::DefaultKnowledgeEngine engine;
         miniobsidian::HttpApiAiBackend httpBackend(&engine);
         QVERIFY(!httpBackend.sessionId().isEmpty());
@@ -1705,75 +1590,10 @@ private slots:
 
     void testP2CliAnsiSessionAppJsonAndNoteEmbeds()
     {
-        // 1. Streaming ANSI stripping across split chunks, OSC titles, and bare CR overwrites
-        QString carry;
-        const QString p1 = miniobsidian::LocalCliAiBackend::stripAnsiStreaming(
-            QStringLiteral("Hello \x1b[32mGreen\x1b["), carry);
-        const QString p2 = miniobsidian::LocalCliAiBackend::stripAnsiStreaming(
-            QStringLiteral("0m\x1b]0;WinTitle\x07!\r\nspinner\rDone\n"), carry);
-        QCOMPARE(p1 + p2, QStringLiteral("Hello Green!\nDone\n"));
-        QVERIFY(carry.isEmpty());
-        QCOMPARE(miniobsidian::LocalCliAiBackend::stripAnsi(
-                     QStringLiteral("\x1b[1;31mERR\x1b[0m\r\nok")),
-                 QStringLiteral("ERR\nok"));
-
-        // 2. LocalCliAiBackend session launch spec & history continuity
-        miniobsidian::AiConfig claudeCfg;
-        claudeCfg.cliExecutable = QStringLiteral("claude.exe");
-        claudeCfg.cliArgsTemplate = QStringLiteral("-p {prompt}");
-        const auto firstSpec = miniobsidian::LocalCliAiBackend::buildLaunchSpec(
-            claudeCfg, QStringLiteral("hi"), QStringLiteral("sess-42"), false);
-        QCOMPARE(firstSpec.arguments,
-                 QStringList({QStringLiteral("--session-id"), QStringLiteral("sess-42"),
-                              QStringLiteral("-p"), QStringLiteral("hi")}));
-        const auto resumeSpec = miniobsidian::LocalCliAiBackend::buildLaunchSpec(
-            claudeCfg, QStringLiteral("next"), QStringLiteral("sess-42"), true);
-        QCOMPARE(resumeSpec.arguments,
-                 QStringList({QStringLiteral("--resume"), QStringLiteral("sess-42"),
-                              QStringLiteral("-p"), QStringLiteral("next")}));
-
-        miniobsidian::AiRequest histReq;
-        histReq.userPrompt = QStringLiteral("继续");
-        histReq.activeNote.meta.relPath = QStringLiteral("当前.md");
-        histReq.history.push_back(miniobsidian::AiMessage{QStringLiteral("user"), QStringLiteral("上一问")});
-        histReq.history.push_back(miniobsidian::AiMessage{QStringLiteral("assistant"), QStringLiteral("上一答")});
-        const QString withHistory = miniobsidian::LocalCliAiBackend::buildVaultAwarePrompt(histReq, true);
-        const QString withoutHistory = miniobsidian::LocalCliAiBackend::buildVaultAwarePrompt(histReq, false);
-        QVERIFY(withHistory.contains(QStringLiteral("[对话历史]")));
-        QVERIFY(withHistory.contains(QStringLiteral("用户: 上一问")));
-        QVERIFY(!withoutHistory.contains(QStringLiteral("[对话历史]")));
-
-        // 3. Live LocalCliAiBackend emits clean text from ANSI-colored stdout
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        const QString scriptPath = dir.filePath(QStringLiteral("ansi_cli.ps1"));
-        {
-            QFile f(scriptPath);
-            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
-            f.write("\xEF\xBB\xBF"
-                    "param([string]$p)\n"
-                    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n"
-                    "$e = [char]27\n"
-                    "Write-Output (\"${e}[36mANSI_OK${e}[0m\")\n");
-        }
-        miniobsidian::LocalCliAiBackend cliBackend;
-        QSignalSpy finishedSpy(&cliBackend, &miniobsidian::IAiBackend::finished);
-        QSignalSpy errorSpy(&cliBackend, &miniobsidian::IAiBackend::errorOccurred);
-        miniobsidian::AiConfig runCfg;
-        runCfg.backendType = miniobsidian::AiBackendType::LocalCli;
-        runCfg.cliExecutable = scriptPath;
-        runCfg.cliArgsTemplate = QStringLiteral("-p {prompt}");
-        miniobsidian::AiRequest runReq;
-        runReq.userPrompt = QStringLiteral("ping");
-        runReq.vaultRootPath = dir.path();
-        cliBackend.sendRequest(runReq, runCfg);
-        QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 1, 10000);
-        QCOMPARE(errorSpy.count(), 0);
-        const QString finalOut = finishedSpy.first().first().toString().trimmed();
-        QCOMPARE(finalOut, QStringLiteral("ANSI_OK"));
-        QVERIFY(!finalOut.contains(QLatin1Char('\x1b')));
 
-        // 4. .obsidian/app.json compatibility + note transclusion embeds
+        // .obsidian/app.json compatibility + note transclusion embeds
         const QString vault = dir.filePath(QStringLiteral("vault"));
         QVERIFY(QDir().mkpath(vault + QStringLiteral("/.obsidian")));
         QVERIFY(QDir().mkpath(vault + QStringLiteral("/临时存放")));
@@ -2205,33 +2025,7 @@ private slots:
 
     void testPhase4ClaudianAndGraph()
     {
-        // 1. LocalCliAiBackend stream-json parsing & launch flags
-        miniobsidian::AiConfig cliCfg;
-        cliCfg.cliExecutable = QStringLiteral("claude.exe");
-        cliCfg.cliArgsTemplate = QStringLiteral("-p {prompt}");
-        const auto sjSpec = miniobsidian::LocalCliAiBackend::buildLaunchSpec(
-            cliCfg, QStringLiteral("查询全库"), QStringLiteral("s-1"), false, true);
-        QVERIFY(sjSpec.streamJson);
-        QVERIFY(sjSpec.arguments.contains(QStringLiteral("--output-format")));
-        QVERIFY(sjSpec.arguments.contains(QStringLiteral("stream-json")));
-
-        const auto thinkDelta = miniobsidian::LocalCliAiBackend::parseStreamJsonLine(
-            R"({"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"先检索笔记"}})");
-        QCOMPARE(thinkDelta.thinkingDelta, QStringLiteral("先检索笔记"));
-
-        const auto toolStart = miniobsidian::LocalCliAiBackend::parseStreamJsonLine(
-            R"({"type":"assistant","message":{"content":[{"type":"tool_use","id":"call_1","name":"Grep","input":{"pattern":"图谱"}}]}})");
-        QCOMPARE(toolStart.toolEvents.size(), 1);
-        QCOMPARE(toolStart.toolEvents.first().toolName, QStringLiteral("Grep"));
-        QVERIFY(!toolStart.toolEvents.first().finished);
-
-        const auto toolDone = miniobsidian::LocalCliAiBackend::parseStreamJsonLine(
-            R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call_1","content":"命中 3 处","is_error":false}]}})");
-        QCOMPARE(toolDone.toolEvents.size(), 1);
-        QVERIFY(toolDone.toolEvents.first().finished);
-        QVERIFY(toolDone.toolEvents.first().ok);
-
-        // 2. Per-vault Claudian session isolation & tool card rendering + GraphView .obsidian/graph.json
+        // Per-vault Claudian session isolation & tool card rendering + GraphView .obsidian/graph.json
         QTemporaryDir dirA;
         QTemporaryDir dirB;
         QVERIFY(dirA.isValid() && dirB.isValid());

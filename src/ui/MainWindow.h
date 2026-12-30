@@ -396,7 +396,6 @@ private:
     AiSessionsPanel* m_aiSessionsPanel = nullptr;
     QToolButton* m_aiSessionsToggleBtn = nullptr;
     AiContextRing* m_aiContextRing = nullptr;
-    QComboBox* m_aiModeCombo = nullptr;
     QComboBox* m_aiApprovalCombo = nullptr;
     QCheckBox* m_aiLinkedBox = nullptr;
     QToolButton* m_aiGearButton = nullptr;
@@ -412,12 +411,9 @@ private:
     QTextEdit* m_aiInput = nullptr;
     QFrame* m_aiStreamBubble = nullptr;
     QDialog* m_aiSettingsDialog = nullptr;
-    QComboBox* m_aiSettingsModeCombo = nullptr;
     QLineEdit* m_aiBaseUrlEdit = nullptr;
     QLineEdit* m_aiApiKeyEdit = nullptr;
     QLineEdit* m_aiModelEdit = nullptr;
-    QLineEdit* m_aiCliPathEdit = nullptr;
-    QLineEdit* m_aiArgsEdit = nullptr;
     QToolButton* m_aiTestButton = nullptr;
     QLabel* m_aiTestStatusLabel = nullptr;
     QVector<QToolButton*> m_aiChips;

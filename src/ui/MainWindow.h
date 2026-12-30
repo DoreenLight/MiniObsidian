@@ -21,12 +21,14 @@ class QCheckBox;
 class QComboBox;
 class QDialog;
 class QFrame;
+class QHoverEvent;
 class QJsonObject;
 class QLabel;
 class QLineEdit;
 class QListWidget;
 class QMenu;
 class QPoint;
+class QResizeEvent;
 class QScrollArea;
 class QShortcut;
 class QSplitter;
@@ -201,9 +203,17 @@ signals:
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
+    void changeEvent(QEvent* event) override;
+    void showEvent(QShowEvent* event) override;
+    bool nativeEvent(const QByteArray& eventType, void* message, qintptr* result) override;
 
 private:
     void setupUi();
+    void buildWindowControls();
+    void syncWindowControlsGeometry();
+    void updateMaximizeIcon();
+    void updateTabCloseVisibility(QTabWidget* tabs);
     void applyTheme();
     void toggleTheme();
     void openThemeMenu();
@@ -377,6 +387,15 @@ private:
     QVector<QToolButton*> m_rightBottomButtons;
     QWidget* m_leftSidebar = nullptr;
     QWidget* m_rightPanel = nullptr;
+    QFrame* m_windowRoot = nullptr;
+    QWidget* m_rightTopBar = nullptr;
+    QPointer<QWidget> m_primaryTabCorner;
+    QWidget* m_windowControls = nullptr;
+    QToolButton* m_winMinBtn = nullptr;
+    QToolButton* m_winMaxBtn = nullptr;
+    QToolButton* m_winCloseBtn = nullptr;
+    QPointer<QTabBar> m_hoveredTabBar;
+    int m_hoveredTabIndex = -1;
     QWidget* m_welcomePage = nullptr;
     QWidget* m_graphPage = nullptr;
     GraphView* m_graphView = nullptr;

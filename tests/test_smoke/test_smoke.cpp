@@ -2497,7 +2497,8 @@ private slots:
             QCOMPARE(p1->count(), 1);
             QCOMPARE(p2->count(), 1);
             QCOMPARE(p3->count(), 1);
-            QVERIFY(p1->tabText(0).startsWith(QStringLiteral("📌 ")));
+            QWidget* pinBtn = p1->tabBar()->tabButton(0, QTabBar::RightSide);
+            QVERIFY(pinBtn != nullptr && pinBtn->objectName() == QStringLiteral("TabPin"));
 
             // Closing last tab in non-primary panes collapses them back down automatically.
             emit p3->tabCloseRequested(0);

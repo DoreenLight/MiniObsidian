@@ -37,8 +37,10 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QFrame>
+#include <QGraphicsDropShadowEffect>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QHoverEvent>
 #include <QInputDialog>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -53,17 +55,20 @@
 #include <QPlainTextEdit>
 #include <QRandomGenerator>
 #include <QRegularExpression>
+#include <QResizeEvent>
 #include <QScreen>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSettings>
 #include <QShortcut>
+#include <QShowEvent>
 #include <QSignalBlocker>
 #include <QSize>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStandardPaths>
 #include <QStatusBar>
+#include <QStyle>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTableWidget>
@@ -81,6 +86,16 @@
 #include <QtMath>
 #include <algorithm>
 #include <functional>
+
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 namespace miniobsidian {
 
@@ -189,10 +204,12 @@ QTreeWidget::item:selected, QListWidget::item:selected { background-color: @sele
 QLineEdit#SearchInput, QLineEdit#QuickSwitcherInput { background-color: @surface@; border: 1px solid @border@; border-radius: 4px; padding: 4px 8px; color: @text@; selection-background-color: @selection@; }
 QLineEdit#OutlineSearchInput { background-color: @editor@; border: 1px solid @border@; border-radius: 6px; padding: 3px 9px; color: @text@; font-size: 12px; selection-background-color: @selection@; }
 QLineEdit#SearchInput:focus, QLineEdit#QuickSwitcherInput:focus, QLineEdit#OutlineSearchInput:focus { border-color: @link@; }
+#QuickModalCard { background-color: @panel@; border: 1px solid @border@; border-radius: 10px; }
+QLabel#QuickShortcutPill { background-color: @surface@; border: 1px solid @border@; border-radius: 4px; color: @muted@; font-size: 11px; padding: 1px 6px; }
 #WorkspaceArea, QTabWidget#CenterTabs, QTabWidget#SecondaryTabs { background-color: @panel@; }
 QTabWidget::pane { border: none; background-color: @editor@; }
 QTabWidget::tab-bar { left: 6px; }
-QTabBar::tab { background: transparent; color: @muted@; padding: 5px 10px; margin-top: 4px; margin-right: 2px; border: 1px solid transparent; border-bottom: none; border-top-left-radius: 6px; border-top-right-radius: 6px; }
+QTabBar::tab { background: transparent; color: @muted@; min-width: 72px; max-width: 185px; height: 28px; padding: 0 8px; margin-top: 6px; margin-right: 2px; border: 1px solid transparent; border-bottom: none; border-top-left-radius: 7px; border-top-right-radius: 7px; }
 QTabBar::tab:hover { color: @text@; background-color: @hover@; }
 QTabBar::tab:selected { background-color: @editor@; color: @title@; border-color: @border@; }
 QPlainTextEdit#NoteEditor { background-color: @editor@; border: none; color: @text@; font-size: 15px; padding: 22px 44px; selection-background-color: @selection@; }
@@ -200,8 +217,14 @@ QTextBrowser#NotePreview { background-color: @editor@; border: none; color: @tex
 QToolButton#ModeToggle, QToolButton#SplitToggle { background: transparent; border: none; border-radius: 4px; color: @muted@; font-size: 11px; padding: 0 6px; }
 QToolButton#ModeToggle:hover, QToolButton#SplitToggle:hover { background-color: @hover@; color: @text@; }
 QToolButton#SplitToggle:checked { background-color: @hover@; color: @link@; }
-QToolButton#TabClose { background: transparent; border: none; border-radius: 4px; }
-QToolButton#TabClose:hover { background-color: @hover@; }
+QToolButton#TabClose, QToolButton#TabPin { background: transparent; border: none; border-radius: 4px; }
+QToolButton#TabClose:hover, QToolButton#TabPin:hover { background-color: @hover@; }
+#WindowRoot[maximized="false"] { border: 1px solid @border@; }
+#WindowRoot[maximized="true"] { border: none; }
+#WindowControls { background: transparent; }
+QToolButton#WinMinBtn, QToolButton#WinMaxBtn, QToolButton#WinCloseBtn { background: transparent; border: none; border-radius: 0px; }
+QToolButton#WinMinBtn:hover, QToolButton#WinMaxBtn:hover { background-color: @hover@; }
+QToolButton#WinCloseBtn:hover { background-color: #e81123; }
 #EditorToolbar { background-color: @editor@; }
 #Breadcrumb { color: @muted@; font-size: 11px; }
 QToolButton#BacklinkBadge { background-color: @badgeBg@; color: @badgeText@; border: none; border-radius: 7px; font-size: 11px; padding: 0 6px; }
@@ -747,22 +770,60 @@ QToolButton* makeTreeActionBtn(QWidget* page, UiIcon icon, const QString& tip,
     return makeIconBtn(page, QStringLiteral("IconButton"), icon, 15, 22, tip, tracker);
 }
 
+class QuickDialogDismissFilter final : public QObject {
+public:
+    explicit QuickDialogDismissFilter(QDialog* dlg) : QObject(dlg), m_dlg(dlg) {}
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (watched == m_dlg && event->type() == QEvent::WindowDeactivate) {
+            m_dlg->reject();
+        }
+        return false;
+    }
+private:
+    QDialog* m_dlg = nullptr;
+};
+
 void setupQuickListDialog(QDialog& dialog, const QString& title, int w, int h,
                           const QString& placeholder, QLineEdit*& input, QListWidget*& list,
                           const std::function<void()>& populate, QWidget* extra = nullptr)
 {
     dialog.setWindowTitle(title);
-    dialog.resize(w, h);
-    auto* layout = new QVBoxLayout(&dialog);
-    layout->setContentsMargins(14, 14, 14, 14);
+    dialog.setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
+    dialog.setAttribute(Qt::WA_TranslucentBackground, true);
+    dialog.installEventFilter(new QuickDialogDismissFilter(&dialog));
+    dialog.resize(w + 28, h + 28);
+
+    auto* outer = new QVBoxLayout(&dialog);
+    outer->setContentsMargins(14, 14, 14, 14);
+    outer->setSpacing(0);
+
+    auto* card = new QFrame(&dialog);
+    card->setObjectName(QStringLiteral("QuickModalCard"));
+    auto* shadow = new QGraphicsDropShadowEffect(card);
+    shadow->setBlurRadius(24);
+    shadow->setOffset(0, 6);
+    shadow->setColor(QColor(0, 0, 0, 60));
+    card->setGraphicsEffect(shadow);
+
+    auto* layout = new QVBoxLayout(card);
+    layout->setContentsMargins(12, 12, 12, 12);
     layout->setSpacing(8);
-    input = new QLineEdit(&dialog);
+    input = new QLineEdit(card);
     input->setObjectName(QStringLiteral("QuickSwitcherInput"));
     input->setPlaceholderText(placeholder);
-    list = new QListWidget(&dialog);
+    list = new QListWidget(card);
     layout->addWidget(input);
     layout->addWidget(list, 1);
     if (extra) { layout->addWidget(extra); }
+    outer->addWidget(card);
+
+    if (QWidget* parent = dialog.parentWidget()) {
+        const QPoint pTop = parent->mapToGlobal(QPoint(0, 0));
+        dialog.move(pTop.x() + qMax(0, (parent->width() - dialog.width()) / 2),
+                    pTop.y() + qRound(parent->height() * 0.14));
+    }
     QObject::connect(input, &QLineEdit::textChanged, &dialog, [populate](const QString&) { populate(); });
     QObject::connect(input, &QLineEdit::returnPressed, &dialog, &QDialog::accept);
     QObject::connect(list, &QListWidget::itemActivated, &dialog, &QDialog::accept);
@@ -782,6 +843,8 @@ bool isUiLayoutPersistEnabled()
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent)
 {
+    setWindowFlags(windowFlags() | Qt::FramelessWindowHint | Qt::WindowMinMaxButtonsHint
+                   | Qt::WindowSystemMenuHint);
     auto& tm = ThemeManager::instance();
     tm.scanThemesDirectory(QCoreApplication::applicationDirPath() + QStringLiteral("/themes"));
     m_colors = tm.themeById(tm.savedThemeId());
@@ -795,9 +858,11 @@ void MainWindow::setupUi()
     setWindowTitle(QStringLiteral("MiniObsidian"));
     resize(1400, 860);
 
-    auto* root = new QWidget(this);
-    auto* rootLayout = new QHBoxLayout(root);
-    rootLayout->setContentsMargins(0, 0, 0, 0);
+    m_windowRoot = new QFrame(this);
+    m_windowRoot->setObjectName(QStringLiteral("WindowRoot"));
+    m_windowRoot->setProperty("maximized", false);
+    auto* rootLayout = new QHBoxLayout(m_windowRoot);
+    rootLayout->setContentsMargins(1, 1, 1, 1);
     rootLayout->setSpacing(0);
 
     rootLayout->addWidget(createRibbon());
@@ -806,7 +871,7 @@ void MainWindow::setupUi()
     QWidget* workspaceWidget = createCenterTabs();
     m_rightPanel = createRightPanel();
 
-    m_mainSplitter = new QSplitter(Qt::Horizontal, root);
+    m_mainSplitter = new QSplitter(Qt::Horizontal, m_windowRoot);
     m_mainSplitter->setHandleWidth(1);
     m_mainSplitter->setChildrenCollapsible(false);
     m_mainSplitter->addWidget(m_leftSidebar);
@@ -818,7 +883,8 @@ void MainWindow::setupUi()
     m_mainSplitter->setSizes({230, 810, 360});
 
     rootLayout->addWidget(m_mainSplitter, 1);
-    setCentralWidget(root);
+    setCentralWidget(m_windowRoot);
+    buildWindowControls();
 
     auto* barrier = statusBar();
     barrier->setFixedHeight(22);
@@ -851,6 +917,84 @@ void MainWindow::setupUi()
     updateStatusBar();
 
     showLeftPanel(0);
+    syncWindowControlsGeometry();
+}
+
+void MainWindow::buildWindowControls()
+{
+    m_windowControls = new QWidget(this);
+    m_windowControls->setObjectName(QStringLiteral("WindowControls"));
+    m_windowControls->setFixedSize(114, 36);
+    auto* lay = new QHBoxLayout(m_windowControls);
+    lay->setContentsMargins(0, 0, 0, 0);
+    lay->setSpacing(0);
+
+    auto addCtrl = [&](const QString& objName, UiIcon icon, const QString& tip) {
+        auto* btn = new QToolButton(m_windowControls);
+        btn->setObjectName(objName);
+        btn->setIcon(makeIcon(icon));
+        btn->setIconSize(QSize(13, 13));
+        btn->setFixedSize(38, 36);
+        btn->setToolTip(tip);
+        btn->setCursor(Qt::ArrowCursor);
+        lay->addWidget(btn);
+        return btn;
+    };
+    m_winMinBtn = addCtrl(QStringLiteral("WinMinBtn"), UiIcon::WinMin, QStringLiteral("最小化"));
+    m_winMaxBtn = addCtrl(QStringLiteral("WinMaxBtn"), UiIcon::WinMax, QStringLiteral("最大化"));
+    m_winCloseBtn = addCtrl(QStringLiteral("WinCloseBtn"), UiIcon::Close, QStringLiteral("关闭"));
+    connect(m_winMinBtn, &QToolButton::clicked, this, &QWidget::showMinimized);
+    connect(m_winMaxBtn, &QToolButton::clicked, this, [this]() {
+        isMaximized() ? showNormal() : showMaximized();
+    });
+    connect(m_winCloseBtn, &QToolButton::clicked, this, &QWidget::close);
+}
+
+void MainWindow::syncWindowControlsGeometry()
+{
+    if (!m_windowControls) { return; }
+    const int b = isMaximized() ? 0 : 1;
+    if (m_windowRoot && m_windowRoot->layout()) {
+        m_windowRoot->layout()->setContentsMargins(b, b, b, b);
+    }
+    m_windowControls->move(width() - b - m_windowControls->width(), b);
+    m_windowControls->raise();
+    const bool rightOpen = m_rightPanel && !m_rightPanel->isHidden();
+    if (m_rightTopBar && m_rightTopBar->layout()) {
+        m_rightTopBar->layout()->setContentsMargins(8, 2, rightOpen ? 118 : 8, 2);
+    }
+    if (m_primaryTabCorner && m_primaryTabCorner->layout()) {
+        m_primaryTabCorner->layout()->setContentsMargins(2, 2, rightOpen ? 6 : 120, 0);
+    }
+}
+
+void MainWindow::updateMaximizeIcon()
+{
+    const bool max = isMaximized();
+    if (m_windowRoot) {
+        m_windowRoot->setProperty("maximized", max);
+        m_windowRoot->style()->unpolish(m_windowRoot);
+        m_windowRoot->style()->polish(m_windowRoot);
+    }
+    if (m_winMaxBtn) {
+        const QColor ic = m_colors.dark ? QColor(0x9a, 0x9a, 0x9f) : QColor(0x5f, 0x5f, 0x66);
+        m_winMaxBtn->setIcon(makeIcon(max ? UiIcon::WinRestore : UiIcon::WinMax, ic));
+        m_winMaxBtn->setToolTip(max ? QStringLiteral("还原") : QStringLiteral("最大化"));
+    }
+    syncWindowControlsGeometry();
+}
+
+void MainWindow::updateTabCloseVisibility(QTabWidget* tabs)
+{
+    if (!tabs || !tabs->tabBar()) { return; }
+    const int cur = tabs->currentIndex();
+    const int hov = (tabs->tabBar() == m_hoveredTabBar) ? m_hoveredTabIndex : -1;
+    for (int i = 0; i < tabs->count(); ++i) {
+        QWidget* btn = tabs->tabBar()->tabButton(i, QTabBar::RightSide);
+        if (btn && btn->objectName() == QLatin1String("TabClose")) {
+            btn->setVisible(i == cur || i == hov);
+        }
+    }
 }
 
 QWidget* MainWindow::createRibbon()
@@ -936,7 +1080,7 @@ QWidget* MainWindow::createLeftSidebar()
     // Top icon tab bar matching Obsidian: Files / Search / Bookmarks / Tags
     auto* topTabBar = new QWidget(panel);
     topTabBar->setObjectName(QStringLiteral("LeftTabBar"));
-    topTabBar->setFixedHeight(34);
+    topTabBar->setFixedHeight(36);
     auto* tabLayout = new QHBoxLayout(topTabBar);
     tabLayout->setContentsMargins(8, 2, 8, 2);
     tabLayout->setSpacing(4);
@@ -1485,12 +1629,19 @@ void MainWindow::configureTabWidget(QTabWidget* tabs)
     tabs->setMovable(true);
     tabs->tabBar()->setExpanding(false);
     tabs->tabBar()->setDrawBase(false);
+    tabs->tabBar()->setElideMode(Qt::ElideRight);
+    tabs->tabBar()->setUsesScrollButtons(true);
+    tabs->tabBar()->setAttribute(Qt::WA_Hover, true);
+    tabs->tabBar()->installEventFilter(this);
     tabs->tabBar()->setContextMenuPolicy(Qt::CustomContextMenu);
 
     auto* cornerWidget = new QWidget(tabs);
     auto* cornerLayout = new QHBoxLayout(cornerWidget);
     cornerLayout->setContentsMargins(2, 2, 6, 0);
     cornerLayout->setSpacing(2);
+    if (tabs == primaryTabs()) {
+        m_primaryTabCorner = cornerWidget;
+    }
 
     auto* plusBtn = makeIconBtn(cornerWidget, QStringLiteral("TabCornerBtn"), UiIcon::Plus, 14, 24,
                                 QStringLiteral("新建笔记 (Ctrl+N)"), &m_iconButtons);
@@ -1521,6 +1672,7 @@ void MainWindow::configureTabWidget(QTabWidget* tabs)
         closeTabInPane(tabs, index);
     });
     connect(tabs, &QTabWidget::currentChanged, this, [this, tabs](int index) {
+        updateTabCloseVisibility(tabs);
         if (m_tabSwitchGuard == 0 && m_workspace) {
             m_workspace->setActivePane(tabs);
         }
@@ -1655,8 +1807,9 @@ QWidget* MainWindow::createRightPanel()
     };
 
     auto* topBar = new QWidget(topPane);
+    m_rightTopBar = topBar;
     topBar->setObjectName(QStringLiteral("RightTopBar"));
-    topBar->setFixedHeight(32);
+    topBar->setFixedHeight(36);
     makeRightTab(topBar, {
         {UiIcon::Backlink, QStringLiteral("反向链接与未链接提及")},
         {UiIcon::OutgoingLink, QStringLiteral("出链")},
@@ -2135,6 +2288,23 @@ QWidget* MainWindow::createAiPage()
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event)
 {
+    if (auto* bar = qobject_cast<QTabBar*>(watched)) {
+        if (event->type() == QEvent::HoverEnter || event->type() == QEvent::HoverMove) {
+            const int idx = bar->tabAt(static_cast<QHoverEvent*>(event)->position().toPoint());
+            if (m_hoveredTabBar != bar || m_hoveredTabIndex != idx) {
+                QTabBar* prevBar = m_hoveredTabBar;
+                m_hoveredTabBar = bar;
+                m_hoveredTabIndex = idx;
+                if (prevBar && prevBar != bar) {
+                    updateTabCloseVisibility(qobject_cast<QTabWidget*>(prevBar->parentWidget()));
+                }
+                updateTabCloseVisibility(qobject_cast<QTabWidget*>(bar->parentWidget()));
+            }
+        } else if (event->type() == QEvent::HoverLeave && m_hoveredTabBar == bar) {
+            m_hoveredTabIndex = -1;
+            updateTabCloseVisibility(qobject_cast<QTabWidget*>(bar->parentWidget()));
+        }
+    }
     if (m_aiScroll && watched == m_aiScroll->viewport() && event && event->type() == QEvent::Resize) {
         resizeAiBubbles();
     }
@@ -2280,6 +2450,73 @@ void MainWindow::closeEvent(QCloseEvent* event)
     emit aboutToClose();
     saveWindowLayout();
     QMainWindow::closeEvent(event);
+}
+
+void MainWindow::resizeEvent(QResizeEvent* event)
+{
+    QMainWindow::resizeEvent(event);
+    syncWindowControlsGeometry();
+}
+
+void MainWindow::changeEvent(QEvent* event)
+{
+    QMainWindow::changeEvent(event);
+    if (event && event->type() == QEvent::WindowStateChange) {
+        updateMaximizeIcon();
+    }
+}
+
+void MainWindow::showEvent(QShowEvent* event)
+{
+    QMainWindow::showEvent(event);
+    syncWindowControlsGeometry();
+}
+
+bool MainWindow::nativeEvent(const QByteArray& eventType, void* message, qintptr* result)
+{
+#ifdef Q_OS_WIN
+    if (eventType == "windows_generic_MSG" || eventType == "windows_dispatcher_MSG") {
+        MSG* msg = static_cast<MSG*>(message);
+        if (msg->message == WM_NCHITTEST && result) {
+            const QPoint local = mapFromGlobal(QCursor::pos());
+            const int x = local.x(), y = local.y(), w = width(), h = height();
+            constexpr int kBorder = 6;
+            if (!isMaximized()) {
+                const bool left = x >= 0 && x < kBorder, right = x >= w - kBorder && x < w;
+                const bool top = y >= 0 && y < kBorder, bottom = y >= h - kBorder && y < h;
+                if (top && left) { *result = HTTOPLEFT; return true; }
+                if (top && right) { *result = HTTOPRIGHT; return true; }
+                if (bottom && left) { *result = HTBOTTOMLEFT; return true; }
+                if (bottom && right) { *result = HTBOTTOMRIGHT; return true; }
+                if (left) { *result = HTLEFT; return true; }
+                if (right) { *result = HTRIGHT; return true; }
+                if (top) { *result = HTTOP; return true; }
+                if (bottom) { *result = HTBOTTOM; return true; }
+            }
+            if (y >= 0 && y < 36 && x >= 0 && x < w) {
+                auto isInteractive = [&](QWidget* wgt) -> bool {
+                    for (QWidget* p = wgt; p && p != this; p = p->parentWidget()) {
+                        if (qobject_cast<QAbstractButton*>(p) || qobject_cast<QLineEdit*>(p)
+                            || qobject_cast<QComboBox*>(p)) {
+                            return true;
+                        }
+                        if (auto* bar = qobject_cast<QTabBar*>(p)) {
+                            return bar->tabAt(bar->mapFrom(this, local)) >= 0;
+                        }
+                    }
+                    return false;
+                };
+                if (!isInteractive(childAt(local))) {
+                    *result = HTCAPTION;
+                    return true;
+                }
+            }
+        }
+    }
+#else
+    Q_UNUSED(eventType); Q_UNUSED(message); Q_UNUSED(result);
+#endif
+    return QMainWindow::nativeEvent(eventType, message, result);
 }
 
 QStringList MainWindow::openNoteRelPaths() const
@@ -2576,6 +2813,12 @@ void MainWindow::refreshRibbonIcons()
         m_themeButton->setIcon(
             makeIcon(m_colors.dark ? UiIcon::Sun : UiIcon::Moon, iconColor));
     }
+    if (m_winMinBtn) { m_winMinBtn->setIcon(makeIcon(UiIcon::WinMin, iconColor)); }
+    if (m_winCloseBtn) { m_winCloseBtn->setIcon(makeIcon(UiIcon::Close, iconColor)); }
+    updateMaximizeIcon();
+    for (QToolButton* pin : findChildren<QToolButton*>(QStringLiteral("TabPin"))) {
+        pin->setIcon(makeIcon(UiIcon::Pin, m_colors.accent));
+    }
 }
 
 void MainWindow::showLeftPanel(int page)
@@ -2625,6 +2868,7 @@ void MainWindow::toggleRightPanel()
         const QSignalBlocker blocker(m_tabRightToggleBtn);
         m_tabRightToggleBtn->setChecked(nextVisible);
     }
+    syncWindowControlsGeometry();
 }
 
 void MainWindow::selectRightTopPage(int index)
@@ -2812,24 +3056,33 @@ void MainWindow::attachTabCloseButton(QTabWidget* tabs, int index)
         }
     });
     tabs->tabBar()->setTabButton(index, QTabBar::RightSide, button);
+    updateTabCloseVisibility(tabs);
 }
 
 void MainWindow::refreshPinBadge(QTabWidget* tabs, int index)
 {
-    if (!tabs || index < 0 || index >= tabs->count()) {
-        return;
-    }
+    if (!tabs || index < 0 || index >= tabs->count()) { return; }
     auto* tab = qobject_cast<NoteTab*>(tabs->widget(index));
-    if (!tab) {
-        return;
-    }
+    if (!tab) { return; }
     const bool pinned = m_pinnedTabs.contains(tab->relPath());
-    tabs->setTabText(index, pinned ? (QStringLiteral("📌 ") + tab->title()) : tab->title());
+    tabs->setTabText(index, tab->title());
+    QWidget* curBtn = tabs->tabBar()->tabButton(index, QTabBar::RightSide);
     if (pinned) {
-        tabs->tabBar()->setTabButton(index, QTabBar::RightSide, nullptr);
-    } else if (tabs->tabBar()->tabButton(index, QTabBar::RightSide) == nullptr) {
+        if (!curBtn || curBtn->objectName() != QLatin1String("TabPin")) {
+            auto* pin = makeIconBtn(tabs->tabBar(), QStringLiteral("TabPin"), UiIcon::Pin,
+                                    11, 16, QStringLiteral("已固定标签（点击取消固定）"));
+            pin->setIcon(makeIcon(UiIcon::Pin, m_colors.accent));
+            QWidget* page = tabs->widget(index);
+            connect(pin, &QToolButton::clicked, this, [this, tabs, page]() {
+                const int cur = tabs->indexOf(page);
+                if (cur >= 0) { togglePinTab(tabs, cur); }
+            });
+            tabs->tabBar()->setTabButton(index, QTabBar::RightSide, pin);
+        }
+    } else if (!curBtn || curBtn->objectName() != QLatin1String("TabClose")) {
         attachTabCloseButton(tabs, index);
     }
+    updateTabCloseVisibility(tabs);
 }
 
 void MainWindow::togglePinTab(QTabWidget* tabs, int index)
@@ -3053,6 +3306,7 @@ bool MainWindow::restoreWorkspaceJson(
         m_rightPanel->setVisible(rightOpen);
         setCheckedBlocked(m_ribbonRightBtn, rightOpen);
         setCheckedBlocked(m_tabRightToggleBtn, rightOpen);
+        syncWindowControlsGeometry();
     }
     if (m_mainSplitter && json.contains(QStringLiteral("mainSplitterSizes"))) {
         const QJsonArray arr = json.value(QStringLiteral("mainSplitterSizes")).toArray();
@@ -4475,10 +4729,24 @@ void MainWindow::openCommandPalette()
         });
         for (const auto& entry : ranked) {
             const auto& cmd = commands.at(entry.second);
-            const QString text = cmd.shortcut.isEmpty()
-                ? cmd.label : QStringLiteral("%1    [%2]").arg(cmd.label, cmd.shortcut);
-            auto* item = new QListWidgetItem(text, list);
+            auto* item = new QListWidgetItem(list);
             item->setData(Qt::UserRole, entry.second);
+            item->setSizeHint(QSize(0, 30));
+            auto* rowW = new QWidget(list);
+            rowW->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+            rowW->setStyleSheet(QStringLiteral("background: transparent;"));
+            auto* rh = new QHBoxLayout(rowW);
+            rh->setContentsMargins(8, 2, 8, 2);
+            rh->setSpacing(8);
+            auto* lbl = new QLabel(cmd.label, rowW);
+            lbl->setStyleSheet(QStringLiteral("background: transparent;"));
+            rh->addWidget(lbl, 1);
+            if (!cmd.shortcut.isEmpty()) {
+                auto* pill = new QLabel(cmd.shortcut, rowW);
+                pill->setObjectName(QStringLiteral("QuickShortcutPill"));
+                rh->addWidget(pill);
+            }
+            list->setItemWidget(item, rowW);
         }
         if (list->count() > 0) { list->setCurrentRow(0); }
     };

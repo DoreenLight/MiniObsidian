@@ -45,7 +45,10 @@ enum class UiIcon {
     Pin,
     Help,
     Command,
-    VaultSwitch
+    VaultSwitch,
+    WinMin,
+    WinMax,
+    WinRestore
 };
 
 QIcon makeIcon(UiIcon icon, const QColor& color = QColor(0x9a, 0x9a, 0x9f));

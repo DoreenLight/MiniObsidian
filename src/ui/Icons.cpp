@@ -295,6 +295,19 @@ void paintGeometry(QPainter& painter, UiIcon icon)
         painter.drawLine(QPointF(8.5, 14.5), QPointF(12.0, 18.0));
         painter.drawLine(QPointF(12.0, 18.0), QPointF(15.5, 14.5));
         break;
+    case UiIcon::WinMin:
+        painter.drawLine(QPointF(5.5, 12.0), QPointF(18.5, 12.0));
+        break;
+    case UiIcon::WinMax:
+        painter.drawRect(QRectF(6.0, 6.0, 12.0, 12.0));
+        break;
+    case UiIcon::WinRestore:
+        painter.drawRect(QRectF(5.5, 8.5, 10.0, 10.0));
+        painter.drawLine(QPointF(8.5, 8.5), QPointF(8.5, 5.5));
+        painter.drawLine(QPointF(8.5, 5.5), QPointF(18.5, 5.5));
+        painter.drawLine(QPointF(18.5, 5.5), QPointF(18.5, 15.5));
+        painter.drawLine(QPointF(18.5, 15.5), QPointF(15.5, 15.5));
+        break;
     }
 }
 

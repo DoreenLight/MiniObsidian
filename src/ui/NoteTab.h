@@ -158,6 +158,8 @@ signals:
                         const QString& anchor);
     void sendSelectionToAiRequested(const QString& relPath, const QString& selectedText);
     void zoomChanged(double scale);
+    void folderBreadcrumbClicked(const QString& folderRelPath);
+    void cursorLineChanged(int lineNumber);
     void navigateBackRequested();
     void navigateForwardRequested();
     void journalDateRequested(const QDate& date);

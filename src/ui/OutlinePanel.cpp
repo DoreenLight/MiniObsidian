@@ -5,6 +5,8 @@
 #include <QBrush>
 #include <QHBoxLayout>
 #include <QLineEdit>
+#include <QPainter>
+#include <QPainterPath>
 #include <QSignalBlocker>
 #include <QToolButton>
 #include <QTreeWidget>
@@ -57,6 +59,50 @@ QTreeWidgetItem* findDeepestItemBeforeLine(QTreeWidgetItem* item,
     return best;
 }
 
+class OutlineTreeWidget final : public QTreeWidget {
+public:
+    explicit OutlineTreeWidget(QWidget* parent = nullptr) : QTreeWidget(parent) {}
+    void setGuideColor(const QColor& color) { m_guideColor = color; viewport()->update(); }
+
+protected:
+    void drawBranches(QPainter* painter, const QRect& rect, const QModelIndex& index) const override
+    {
+        const int step = indentation();
+        if (rect.isEmpty() || step <= 0) { return; }
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing, true);
+        QColor guide = m_guideColor;
+        guide.setAlpha(48);
+        painter->setPen(QPen(guide, 1.0));
+        for (int x = rect.left() + step / 2; x < rect.right() - step; x += step) {
+            painter->drawLine(x, rect.top(), x, rect.bottom());
+        }
+        if (model() && model()->hasChildren(index)) {
+            const QRect ind(qMax(rect.left(), rect.right() - step + 1), rect.top(),
+                            qMin(step, rect.width()), rect.height());
+            const QPointF c = ind.center();
+            QColor chev = m_guideColor;
+            chev.setAlpha(200);
+            painter->setPen(QPen(chev, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            QPainterPath path;
+            if (isExpanded(index)) {
+                path.moveTo(c.x() - 3.2, c.y() - 1.5);
+                path.lineTo(c.x(), c.y() + 2.0);
+                path.lineTo(c.x() + 3.2, c.y() - 1.5);
+            } else {
+                path.moveTo(c.x() - 1.5, c.y() - 3.2);
+                path.lineTo(c.x() + 2.0, c.y());
+                path.lineTo(c.x() - 1.5, c.y() + 3.2);
+            }
+            painter->drawPath(path);
+        }
+        painter->restore();
+    }
+
+private:
+    QColor m_guideColor = QColor(0x88, 0x88, 0x90);
+};
+
 } // namespace
 
 OutlinePanel::OutlinePanel(QWidget* parent)
@@ -106,7 +152,7 @@ OutlinePanel::OutlinePanel(QWidget* parent)
     m_searchEdit->setFixedHeight(26);
     layout->addWidget(m_searchEdit);
 
-    m_tree = new QTreeWidget(this);
+    m_tree = new OutlineTreeWidget(this);
     m_tree->setObjectName(QStringLiteral("OutlineTree"));
     m_tree->setHeaderHidden(true);
     m_tree->setFrameShape(QFrame::NoFrame);
@@ -179,6 +225,9 @@ void OutlinePanel::setActiveLine(int lineNumber)
 void OutlinePanel::setTheme(const ThemeColors& colors)
 {
     m_colors = colors;
+    if (auto* ot = static_cast<OutlineTreeWidget*>(m_tree)) {
+        ot->setGuideColor(colors.muted);
+    }
     refreshIcons();
     rebuildTree();
 }

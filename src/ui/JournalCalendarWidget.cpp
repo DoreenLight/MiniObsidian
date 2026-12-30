@@ -33,7 +33,7 @@ public:
         : QToolButton(parent)
     {
         setCursor(Qt::PointingHandCursor);
-        setFixedHeight(28);
+        setFixedHeight(31);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     }
 
@@ -84,13 +84,13 @@ protected:
             const QColor tileColor = accentColor.lighter(m_colors.dark ? 115 : 122);
             p.setPen(Qt::NoPen);
             p.setBrush(tileColor);
-            p.drawRoundedRect(r, 4.0, 4.0);
+            p.drawRoundedRect(r, 5.0, 5.0);
         } else if (underMouse()) {
             QColor hoverColor = m_colors.text;
             hoverColor.setAlpha(m_colors.dark ? 22 : 16);
             p.setPen(Qt::NoPen);
             p.setBrush(hoverColor);
-            p.drawRoundedRect(r, 4.0, 4.0);
+            p.drawRoundedRect(r, 5.0, 5.0);
         }
 
         QColor textColor;
@@ -119,7 +119,7 @@ protected:
             p.setPen(Qt::NoPen);
             p.setBrush(dotColor);
             const qreal radius = 2.2;
-            p.drawEllipse(QPointF(r.center().x(), r.bottom() - 3.6), radius, radius);
+            p.drawEllipse(QPointF(r.center().x(), r.bottom() - 4.2), radius, radius);
         }
     }
 

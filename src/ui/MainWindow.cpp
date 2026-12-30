@@ -52,6 +52,8 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPair>
+#include <QPainter>
+#include <QPainterPath>
 #include <QPlainTextEdit>
 #include <QRandomGenerator>
 #include <QRegularExpression>
@@ -122,7 +124,47 @@ public:
         m_onMoveFolder = std::move(onMoveFolder);
     }
 
+    void setGuideColor(const QColor& color)
+    {
+        m_guideColor = color;
+        viewport()->update();
+    }
+
 protected:
+    void drawBranches(QPainter* painter, const QRect& rect, const QModelIndex& index) const override
+    {
+        const int step = indentation();
+        if (rect.isEmpty() || step <= 0) { return; }
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing, true);
+        QColor guide = m_guideColor;
+        guide.setAlpha(48);
+        painter->setPen(QPen(guide, 1.0));
+        for (int x = rect.left() + step / 2; x < rect.right() - step; x += step) {
+            painter->drawLine(x, rect.top(), x, rect.bottom());
+        }
+        if (model() && model()->hasChildren(index)) {
+            const QRect ind(qMax(rect.left(), rect.right() - step + 1), rect.top(),
+                            qMin(step, rect.width()), rect.height());
+            const QPointF c = ind.center();
+            QColor chev = m_guideColor;
+            chev.setAlpha(200);
+            painter->setPen(QPen(chev, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            QPainterPath path;
+            if (isExpanded(index)) {
+                path.moveTo(c.x() - 3.2, c.y() - 1.5);
+                path.lineTo(c.x(), c.y() + 2.0);
+                path.lineTo(c.x() + 3.2, c.y() - 1.5);
+            } else {
+                path.moveTo(c.x() - 1.5, c.y() - 3.2);
+                path.lineTo(c.x() + 2.0, c.y());
+                path.lineTo(c.x() - 1.5, c.y() + 3.2);
+            }
+            painter->drawPath(path);
+        }
+        painter->restore();
+    }
+
     void dropEvent(QDropEvent* event) override
     {
         QTreeWidgetItem* dragged = currentItem();
@@ -170,6 +212,7 @@ protected:
 private:
     MoveNoteFn m_onMoveNote;
     MoveFolderFn m_onMoveFolder;
+    QColor m_guideColor = QColor(0x88, 0x88, 0x90);
 };
 
 const char* kStyleTemplatePart1 = R"(
@@ -1215,6 +1258,9 @@ QWidget* MainWindow::createFileTreePage()
     auto* collapseButton = makeTreeActionBtn(page, UiIcon::Collapse, QStringLiteral("全部折叠"), &m_iconButtons);
     connect(collapseButton, &QToolButton::clicked, this, [this]() { m_fileTree->collapseAll(); });
 
+    auto* filterToggleBtn = makeTreeActionBtn(page, UiIcon::Search, QStringLiteral("筛选文件"), &m_iconButtons);
+    filterToggleBtn->setCheckable(true);
+    actions->addWidget(filterToggleBtn);
     actions->addWidget(newNoteButton);
     actions->addWidget(newFolderButton);
     actions->addWidget(templateButton);
@@ -1228,8 +1274,15 @@ QWidget* MainWindow::createFileTreePage()
     m_fileFilterEdit->setPlaceholderText(QStringLiteral("筛选文件…"));
     m_fileFilterEdit->setClearButtonEnabled(true);
     m_fileFilterEdit->setFixedHeight(24);
+    m_fileFilterEdit->hide();
     connect(m_fileFilterEdit, &QLineEdit::textChanged,
             this, [this](const QString&) { applyFileTreeFilter(); });
+    connect(filterToggleBtn, &QToolButton::toggled, this, [this](bool visible) {
+        if (!m_fileFilterEdit) { return; }
+        m_fileFilterEdit->setVisible(visible);
+        if (visible) { m_fileFilterEdit->setFocus(); }
+        else { m_fileFilterEdit->clear(); }
+    });
     layout->addWidget(m_fileFilterEdit);
 
     auto* tree = new VaultFileTree(page);
@@ -1252,7 +1305,7 @@ QWidget* MainWindow::createFileTreePage()
     m_fileTree->setColumnCount(2);
     m_fileTree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     m_fileTree->header()->setSectionResizeMode(1, QHeaderView::Fixed);
-    m_fileTree->setColumnWidth(1, 30);
+    m_fileTree->setColumnWidth(1, 36);
     m_fileTree->setContextMenuPolicy(Qt::CustomContextMenu);
 
     connect(m_fileTree, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* item, int) {
@@ -2161,9 +2214,15 @@ QWidget* MainWindow::createAiPage()
     m_aiInput->setObjectName(QStringLiteral("AiInput"));
     m_aiInput->setPlaceholderText(QStringLiteral("请求修改、@提及文件、运行 /命令"));
     m_aiInput->setFrameShape(QFrame::NoFrame);
-    m_aiInput->setFixedHeight(56);
+    m_aiInput->setMinimumHeight(44);
+    m_aiInput->setMaximumHeight(140);
+    m_aiInput->setFixedHeight(44);
     m_aiInput->installEventFilter(this);
-    connect(m_aiInput, &QTextEdit::textChanged, this, &MainWindow::maybeShowAiInputPopup);
+    connect(m_aiInput, &QTextEdit::textChanged, this, [this]() {
+        const int docH = qCeil(m_aiInput->document()->size().height()) + 10;
+        m_aiInput->setFixedHeight(qBound(44, docH, 140));
+        maybeShowAiInputPopup();
+    });
     compLayout->addWidget(m_aiInput);
 
     auto* sendRow = new QHBoxLayout();
@@ -2671,6 +2730,7 @@ void MainWindow::applyTheme()
         }
     }
     if (m_graphView) { m_graphView->setTheme(m_colors); }
+    if (m_fileTree) { static_cast<VaultFileTree*>(m_fileTree)->setGuideColor(m_colors.muted); }
     if (m_outlinePanel) { m_outlinePanel->setTheme(m_colors); }
     if (m_journalCalendar) { m_journalCalendar->setTheme(m_colors); }
     if (m_aiSessionsPanel) { m_aiSessionsPanel->setTheme(m_colors); }
@@ -5312,6 +5372,35 @@ NoteTab* MainWindow::createNoteTabWidget(const NoteDocument& doc,
     connect(tab, &NoteTab::outlineChanged, this, [this, tab](const QVector<OutlineEntry>&) {
         if (tab == currentNoteTab()) {
             refreshOutline();
+        }
+    });
+    connect(tab, &NoteTab::cursorLineChanged, this, [this, tab](int lineNumber) {
+        if (tab == currentNoteTab() && m_outlinePanel) {
+            m_outlinePanel->setActiveLine(lineNumber);
+        }
+    });
+    connect(tab, &NoteTab::folderBreadcrumbClicked, this, [this](const QString& folderRelPath) {
+        showLeftPanel(0);
+        if (!m_fileTree || folderRelPath.isEmpty()) { return; }
+        std::function<QTreeWidgetItem*(QTreeWidgetItem*)> findDir =
+            [&](QTreeWidgetItem* node) -> QTreeWidgetItem* {
+            if (!node) { return nullptr; }
+            if (node->data(0, Qt::UserRole).toString().isEmpty()
+                && node->data(0, Qt::UserRole + 1).toString() == folderRelPath) {
+                return node;
+            }
+            for (int c = 0; c < node->childCount(); ++c) {
+                if (QTreeWidgetItem* hit = findDir(node->child(c))) { return hit; }
+            }
+            return nullptr;
+        };
+        for (int i = 0; i < m_fileTree->topLevelItemCount(); ++i) {
+            if (QTreeWidgetItem* hit = findDir(m_fileTree->topLevelItem(i))) {
+                m_fileTree->setCurrentItem(hit);
+                m_fileTree->expandItem(hit);
+                m_fileTree->scrollToItem(hit);
+                break;
+            }
         }
     });
     connect(tab, &NoteTab::statusChanged, this, [this, tab](int characters) {

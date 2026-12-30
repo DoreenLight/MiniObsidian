@@ -199,11 +199,18 @@ html, body {
 .mo-copy-btn {
   border: 1px solid var(--border);
   background: var(--surface);
-  color: var(--text-normal);
+  color: var(--text-muted);
   border-radius: 4px;
   padding: 2px 8px;
   font-size: 11px;
   cursor: pointer;
+  transition: color 0.12s ease, border-color 0.12s ease, background-color 0.12s ease;
+}
+
+.mo-copy-btn:hover {
+  color: var(--text-title);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--surface) 70%, var(--accent) 10%);
 }
 
 .mo-code-block pre {
@@ -852,4 +859,14 @@ html, body {
 
 ::-webkit-scrollbar-corner {
   background: transparent;
+}
+
+/* Nested list vertical indent guides (Obsidian-style) */
+#reading-pane ul ul,
+#reading-pane ol ul,
+#reading-pane ul ol,
+#reading-pane ol ol {
+  border-left: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  margin-left: 4px;
+  padding-left: 18px;
 }

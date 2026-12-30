@@ -840,9 +840,11 @@ NoteTab::NoteTab(const NoteDocument& doc, const QString& previewMarkdown, QWidge
         maybeShowCompletion();
     });
     connect(m_editor, &QPlainTextEdit::cursorPositionChanged, this, [this]() {
+        const int block = m_editor->textCursor().blockNumber();
         if (m_highlighter) {
-            m_highlighter->setActiveBlockNumber(m_editor->textCursor().blockNumber());
+            m_highlighter->setActiveBlockNumber(block);
         }
+        emit cursorLineChanged(block);
     });
     connect(m_editor, &QWidget::customContextMenuRequested, this, &NoteTab::showEditorMenu);
     connect(m_preview, &QTextBrowser::anchorClicked, this, &NoteTab::handleAnchor);
@@ -989,6 +991,12 @@ void NoteTab::buildTopBar()
 
     m_breadcrumb = new QLabel(bar);
     m_breadcrumb->setObjectName(QStringLiteral("Breadcrumb"));
+    m_breadcrumb->setTextFormat(Qt::RichText);
+    m_breadcrumb->setTextInteractionFlags(Qt::LinksAccessibleByMouse);
+    m_breadcrumb->setOpenExternalLinks(false);
+    connect(m_breadcrumb, &QLabel::linkActivated, this, [this](const QString& folderRel) {
+        if (!folderRel.isEmpty()) { emit folderBreadcrumbClicked(folderRel); }
+    });
     layout->addWidget(m_breadcrumb);
 
     m_badgeButton = new QToolButton(bar);
@@ -1205,8 +1213,25 @@ void NoteTab::updateBreadcrumb()
     if (path.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive)) {
         path.chop(3);
     }
-    path.replace(QLatin1Char('/'), QStringLiteral(" / "));
-    m_breadcrumb->setText(path);
+    const QStringList parts = path.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    if (parts.isEmpty()) {
+        m_breadcrumb->clear();
+        m_breadcrumb->setToolTip(QString());
+        return;
+    }
+    QStringList htmlParts;
+    QString accFolder;
+    for (int i = 0; i < parts.size() - 1; ++i) {
+        const QString& seg = parts.at(i);
+        accFolder = accFolder.isEmpty() ? seg : (accFolder + QLatin1Char('/') + seg);
+        const QString disp = (parts.size() >= 3 && i > 0 && seg.size() > 14)
+            ? (seg.left(12) + QStringLiteral("…"))
+            : seg;
+        htmlParts.append(QStringLiteral("<a href=\"%1\" style=\"color:inherit; text-decoration:none;\">%2</a>")
+                             .arg(accFolder.toHtmlEscaped(), disp.toHtmlEscaped()));
+    }
+    htmlParts.append(parts.last().toHtmlEscaped());
+    m_breadcrumb->setText(htmlParts.join(QStringLiteral(" / ")));
     m_breadcrumb->setToolTip(m_relPath);
 }
 

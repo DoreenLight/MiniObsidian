@@ -13,8 +13,8 @@
 | **编译器** | MinGW GCC `13.1.0` x64 | MSVC `19.44.35223.0` (VS 2022 Community) |
 | **构建模式** | `Release` (`build-mingw-release`) | `Release` (`build-msvc-release`) |
 | **编辑器引擎** | `Qt Widgets` (`MINIOBSIDIAN_ENABLE_WEBENGINE=OFF`) | `Qt WebEngine (CodeMirror 6)` (`MINIOBSIDIAN_ENABLE_WEBENGINE=ON`) |
-| **交付压缩包** | `dist/MiniObsidian-v3.3.0-win64-mingw.zip` (`23.04 MB`) | `dist/MiniObsidian-v3.3.0-win64-msvc.zip` (`154.37 MB`) |
-| **SHA-256** | `9DB68900DB7939EA44C4BE5C806A0140A5D6BE27085BC6920C175B6810616A68` | `6528CF3B561B5746629ECD76012CD90D005488EB8741A7DA431071029D3C44E0` |
+| **交付压缩包** | `dist/MiniObsidian-v3.3.0-win64-lite.zip` (`22.59 MB`) | `dist/MiniObsidian-v3.3.0-win64-webengine.zip` (`153.92 MB`) |
+| **SHA-256** | `AA2939C310157688E8A5EFBE00220C6BB05643B1413D0F7038485930356EA89B` | `707D141F13B6209E5B8106C306DC458A3388E91032A8E28143C8A65EA365CF5B` |
 
 ---
 
@@ -64,7 +64,7 @@
 
 | 检查项 | 操作与核查方式 | 通过标准与实测结果 | 证据状态 |
 | :--- | :--- | :--- | :--- |
-| **1. Release 构建与安装规则** | 分别执行 `build.ps1 -Toolchain MinGW -BuildType Release -Deploy -Test -Package` 与 `MSVC -EnableWebEngine` 版本，并运行 `cmake --install` 到临时前缀 | 双工具链均 0 错误编过，0 调试库泄漏；`cmake --install` 正确导出 `bin/MiniObsidian.exe`、`README.md`、`LICENSE` | ✅ 已在本机脚本实测通过 |
+| **1. Release 构建与安装规则** | 分别执行 `build.ps1 -Toolchain MinGW -BuildType Release -Deploy -Test -Package` 与 `MSVC -EnableWebEngine` 版本，并运行 `cmake --install` 到临时前缀 | 双工具链均 0 错误编过，0 调试库泄漏，已剔除 `qmltooling/qmldbg_*.dll` 调试工具插件且不含 `.svg` 测试文件；`cmake --install` 正确导出 `bin/MiniObsidian.exe`、`README.md`、`LICENSE` | ✅ 已在本机脚本实测通过 |
 | **2. 干净环境（剥离 PATH）启动** | 设 `PATH=C:\Windows\System32;C:\Windows`、移除 `QT_PLUGIN_PATH`，分别启动 `dist/` 内 MinGW 与 MSVC 版 GUI | 两版均在 4s 内保持存活正常启动并写入 `logs/miniobsidian.log`，`Qt=6.8.2` 与 `SQL=[QSQLITE, ...]` 完整记录 | ✅ 已通过脚本剥离环境实测（注：交接前建议再在无 Qt/VS 的物理机上双击复验一次） |
 | **3. SQLite 驱动与建表读写** | 执行 `MiniObsidian.exe --self-check`；打开任意本地 Vault 验证 `.miniobsidian/index.db` 重建 | 4/4 自检通过；`SqliteNoteRepository::openVault()` 会在缺驱动时显式提示 `drivers()` 列表而非静默失败 | ✅ 实测通过（见第 2 节日志） |
 | **4. 核心功能与离线降级** | 在无 AI / 断网条件下打开知识库、编辑预览 Markdown、点击 `[[双链]]`、查看图谱、检索与导出 | 知识库核心读写、FTS5 搜索、图谱（`QThreadPool` 后台计算）与 `.base` 均纯本地离线可用；AI 请求超时或未配 Key 时给出明确状态提示，不崩溃不阻塞主流程（`StubAiBackend` 已于 `c2e0204` 移除） | ✅ 代码与本地运行时逻辑已确认 |

@@ -62,11 +62,12 @@ Start-Process .\build-msvc-release\src\app\MiniObsidian.exe
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -Toolchain MinGW -BuildType Release -Deploy -Test -Package
 
 # 3. 单独执行 SQLite 驱动与建表/FTS5 四步自检（结果写入 logs/miniobsidian.log）
-.\dist\MiniObsidian-v3.3.0-win64-msvc\MiniObsidian.exe --self-check
+.\dist\MiniObsidian-v3.3.0-win64-webengine\MiniObsidian.exe --self-check
 ```
 
+> **在 Qt Creator 中一键切换两个版本**：仓库根目录已提供 [CMakePresets.json](CMakePresets.json)，在 Qt Creator 的 **Projects** 页即可直接切换 **`轻量版 Lite (MinGW 64-bit · Release)`** 与 **`完整版 WebEngine (MSVC 2022 64-bit · Release)`** 两个预设，分别对应 `build-mingw-release/` 与 `build-msvc-release/`。
 > 若修改了 `editor-web/src/` 前端代码，请先进入 `editor-web` 目录执行 `npm run build` 重新生成 `resources/editor/editor.bundle.js`。
-> 最终交付压缩包及校验码生成在 `dist/` 目录（不纳入 Git 版本库）。
+> 最终交付压缩包（`MiniObsidian-v3.3.0-win64-lite.zip` 与 `MiniObsidian-v3.3.0-win64-webengine.zip`）及校验码生成在 `dist/` 目录（不纳入 Git 版本库）。
 
 ---
 

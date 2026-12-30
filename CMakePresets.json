@@ -1,0 +1,45 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 21,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "lite-release",
+      "displayName": "轻量版 Lite (MinGW 64-bit · Release)",
+      "description": "纯原生 Qt Widgets 轻量版（不启用 WebEngine）",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-mingw-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_PREFIX_PATH": "D:/Qt/6.8.2/mingw_64",
+        "CMAKE_CXX_COMPILER": "D:/Qt/Tools/mingw1310_64/bin/g++.exe",
+        "MINIOBSIDIAN_ENABLE_WEBENGINE": "OFF"
+      }
+    },
+    {
+      "name": "webengine-release",
+      "displayName": "完整版 WebEngine (MSVC 2022 64-bit · Release)",
+      "description": "启用 Qt WebEngine + CodeMirror 6 实时预览完整版",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-msvc-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_PREFIX_PATH": "D:/Qt/6.8.2/msvc2022_64",
+        "MINIOBSIDIAN_ENABLE_WEBENGINE": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "lite-release",
+      "configurePreset": "lite-release"
+    },
+    {
+      "name": "webengine-release",
+      "configurePreset": "webengine-release"
+    }
+  ]
+}

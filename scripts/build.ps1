@@ -345,7 +345,8 @@ if ($Package) {
 
     $DistRoot = Join-Path $RepoRoot "dist"
     New-Item -ItemType Directory -Path $DistRoot -Force | Out-Null
-    $PkgBaseName = "MiniObsidian-v$Version-win64-$($Toolchain.ToLowerInvariant())"
+    $EditionTag = if ($EnableWebEngine) { "webengine" } else { "lite" }
+    $PkgBaseName = "MiniObsidian-v$Version-win64-$EditionTag"
     $StageDir = Join-Path $DistRoot $PkgBaseName
     $ZipPath = Join-Path $DistRoot "$PkgBaseName.zip"
 
@@ -355,7 +356,7 @@ if ($Package) {
     New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
 
     Write-Host "=== Staging Release Package: $StageDir ==="
-    $ExcludeDirs = @("CMakeFiles", "logs")
+    $ExcludeDirs = @("CMakeFiles", "logs", "qmltooling", "qml", ".qt")
     $ExcludeFileRegex = '\.(obj|lib|exp|ilk|pdb|a|rc|res|i)$|^CTestTestfile\.cmake$|^cmake_install\.cmake$'
     Get-ChildItem -Path $AppDir | ForEach-Object {
         if ($_.PSIsContainer) {
@@ -427,6 +428,13 @@ if ($Package) {
     if ($leakedDebugDlls.Count -gt 0) {
         $names = ($leakedDebugDlls | ForEach-Object { $_.FullName }) -join ", "
         throw "Release package contains Qt Debug DLL(s): $names"
+    }
+
+    $leakedSvgOrDbg = Get-ChildItem -Path $StageDir -Recurse -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Extension -eq ".svg" -or $_.Name -like "qmldbg_*.dll" }
+    if ($leakedSvgOrDbg.Count -gt 0) {
+        $names = ($leakedSvgOrDbg | ForEach-Object { $_.FullName }) -join ", "
+        throw "Release package contains unexpected .svg or qmldbg tooling files: $names"
     }
 
     if (Test-Path $ZipPath) {

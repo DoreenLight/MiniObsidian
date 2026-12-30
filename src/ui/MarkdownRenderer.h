@@ -26,4 +26,9 @@ void loadObsidianThemeFonts(const QString& vaultRoot);
 // image natural-size lookups when files are added, moved, or changed on disk.
 void invalidateVaultRenderCache(const QString& vaultRoot = {});
 
+// Resolves a relative/wikilink asset token within the vault using cached indices.
+QString resolveVaultAssetFile(const QString& rawTarget,
+                              const QString& vaultRoot,
+                              const QString& noteRelPath = {});
+
 } // namespace miniobsidian

@@ -514,45 +514,15 @@ struct BaseValue {
     QDate dateVal;
     bool boolVal = false;
 
-    static BaseValue fromString(const QString& s)
-    {
-        BaseValue v;
-        v.type = String;
-        v.strVal = s;
-        return v;
+    static BaseValue fromString(const QString& s) { return {String, s, 0.0, {}, false}; }
+    static BaseValue fromNumber(double d) { return {Number, QString::number(d, 'g', 12), d, {}, false}; }
+    static BaseValue fromDate(const QDate& d) {
+        return {Date, d.isValid() ? d.toString(QStringLiteral("yyyy-MM-dd")) : QString(), 0.0, d, false};
     }
-    static BaseValue fromNumber(double d)
-    {
-        BaseValue v;
-        v.type = Number;
-        v.numVal = d;
-        v.strVal = QString::number(d, 'g', 12);
-        return v;
+    static BaseValue fromDuration(double days) {
+        return {DurationDays, QString::number(days, 'g', 12) + QStringLiteral("d"), days, {}, false};
     }
-    static BaseValue fromDate(const QDate& d)
-    {
-        BaseValue v;
-        v.type = Date;
-        v.dateVal = d;
-        v.strVal = d.isValid() ? d.toString(QStringLiteral("yyyy-MM-dd")) : QString();
-        return v;
-    }
-    static BaseValue fromDuration(double days)
-    {
-        BaseValue v;
-        v.type = DurationDays;
-        v.numVal = days;
-        v.strVal = QString::number(days, 'g', 12) + QStringLiteral("d");
-        return v;
-    }
-    static BaseValue fromBool(bool b)
-    {
-        BaseValue v;
-        v.type = Bool;
-        v.boolVal = b;
-        v.strVal = b ? QStringLiteral("true") : QStringLiteral("false");
-        return v;
-    }
+    static BaseValue fromBool(bool b) { return {Bool, b ? QStringLiteral("true") : QStringLiteral("false"), 0.0, {}, b}; }
 
     QString asString() const
     {

@@ -158,422 +158,118 @@ private:
 };
 
 const char* kStyleTemplatePart1 = R"(
-QMainWindow, QWidget {
-    background-color: @editor@;
-    color: @text@;
-    font-family: "iA Writer Quattro S", "HarmonyOS Sans SC", "Noto Sans SC", "Microsoft YaHei UI", "Segoe UI", sans-serif;
-    font-size: 13px;
-}
+QMainWindow, QWidget { background-color: @editor@; color: @text@; font-family: "iA Writer Quattro S", "HarmonyOS Sans SC", "Noto Sans SC", "Microsoft YaHei UI", "Segoe UI", sans-serif; font-size: 13px; }
 QLabel { background: transparent; }
 #RibbonBar { background-color: @ribbon@; border-right: 1px solid @border@; }
-#RibbonButton, #IconButton, #LeftTabBtn, #RightTabBtn, #TabCornerBtn {
-    background: transparent;
-    border: none;
-    border-radius: 6px;
-}
-#RibbonButton:hover, #IconButton:hover, #LeftTabBtn:hover, #RightTabBtn:hover, #TabCornerBtn:hover {
-    background-color: @hover@;
-}
-#RibbonButton:checked, #LeftTabBtn:checked, #RightTabBtn:checked {
-    background-color: @selected@;
-}
+#RibbonButton, #IconButton, #LeftTabBtn, #RightTabBtn, #TabCornerBtn { background: transparent; border: none; border-radius: 6px; }
+#RibbonButton:hover, #IconButton:hover, #LeftTabBtn:hover, #RightTabBtn:hover, #TabCornerBtn:hover { background-color: @hover@; }
+#RibbonButton:checked, #LeftTabBtn:checked, #RightTabBtn:checked { background-color: @selected@; }
 #SidePanel { background-color: @panel@; border-right: 1px solid @border@; }
 #RightPanel, #RightTopPane, #RightBottomPane { background-color: @panel@; }
 #RightPanel { border-left: 1px solid @border@; }
-#LeftTabBar, #RightTopBar, #RightBottomBar {
-    background-color: @panel@;
-    border-bottom: 1px solid @border@;
-}
-#VaultFooter {
-    background-color: @panel@;
-    border-top: 1px solid @border@;
-}
-QToolButton#VaultButton {
-    background: transparent;
-    border: none;
-    border-radius: 5px;
-    color: @title@;
-    font-size: 12px;
-    font-weight: 600;
-    padding: 4px 8px;
-    text-align: left;
-}
+#LeftTabBar, #RightTopBar, #RightBottomBar { background-color: @panel@; border-bottom: 1px solid @border@; }
+#VaultFooter { background-color: @panel@; border-top: 1px solid @border@; }
+QToolButton#VaultButton { background: transparent; border: none; border-radius: 5px; color: @title@; font-size: 12px; font-weight: 600; padding: 4px 8px; text-align: left; }
 QToolButton#VaultButton:hover { background-color: @hover@; }
 #VaultTitle { color: @title@; font-size: 12px; font-weight: 600; }
 #SectionLabel { color: @muted@; font-size: 11px; letter-spacing: 1px; }
 #EmptyHint { color: @muted@; font-size: 13px; }
-#CalendarPlaceholder {
-    background-color: @surface@;
-    border: 1px solid @border@;
-    border-radius: 8px;
-}
-#CalendarPlaceholderTitle { color: @title@; font-size: 14px; font-weight: 600; }
-QToolButton#CalPillButton {
-    background-color: @surface@;
-    border: 1px solid @border@;
-    border-radius: 6px;
-    color: @text@;
-    font-size: 11.5px;
-    padding: 3px 10px;
-}
+QToolButton#CalPillButton { background-color: @surface@; border: 1px solid @border@; border-radius: 6px; color: @text@; font-size: 11.5px; padding: 3px 10px; }
 QToolButton#CalPillButton:hover { background-color: @hover@; border-color: @link@; }
-QToolButton#CalNavButton {
-    background: transparent;
-    border: none;
-    border-radius: 4px;
-    color: @muted@;
-    font-size: 13px;
-}
+QToolButton#CalNavButton { background: transparent; border: none; border-radius: 4px; color: @muted@; font-size: 13px; }
 QToolButton#CalNavButton:hover { background-color: @hover@; color: @text@; }
 QLabel#CalMonthLabel { color: @title@; font-size: 13px; font-weight: 600; }
 QLabel#CalWeekdayLabel { color: @muted@; font-size: 10.5px; padding: 2px 0; }
-QToolButton#CalWeekButton {
-    background: transparent;
-    border: none;
-    border-radius: 4px;
-    color: @title@;
-    font-size: 11px;
-    font-weight: 600;
-    padding: 0 4px;
-}
+QToolButton#CalWeekButton { background: transparent; border: none; border-radius: 4px; color: @title@; font-size: 11px; font-weight: 600; padding: 0 4px; }
 QToolButton#CalWeekButton:hover { background-color: @hover@; color: @link@; }
 QTreeWidget, QListWidget { background: transparent; border: none; outline: 0; }
 QTreeWidget::item, QListWidget::item { padding: 3px 4px; border-radius: 4px; color: @text@; }
 QTreeWidget::item:hover, QListWidget::item:hover { background-color: @hover@; }
-QTreeWidget::item:selected, QListWidget::item:selected {
-    background-color: @selected@;
-    color: @title@;
-}
-QLineEdit#SearchInput, QLineEdit#QuickSwitcherInput {
-    background-color: @surface@;
-    border: 1px solid @border@;
-    border-radius: 4px;
-    padding: 4px 8px;
-    color: @text@;
-    selection-background-color: @selection@;
-}
-QLineEdit#OutlineSearchInput {
-    background-color: @editor@;
-    border: 1px solid @border@;
-    border-radius: 6px;
-    padding: 3px 9px;
-    color: @text@;
-    font-size: 12px;
-    selection-background-color: @selection@;
-}
-QLineEdit#SearchInput:focus, QLineEdit#QuickSwitcherInput:focus, QLineEdit#OutlineSearchInput:focus {
-    border-color: @link@;
-}
-#WorkspaceArea, QTabWidget#CenterTabs, QTabWidget#SecondaryTabs {
-    background-color: @panel@;
-}
-QTabWidget::pane {
-    border: none;
-    background-color: @editor@;
-}
-QTabWidget::tab-bar {
-    left: 6px;
-}
-QTabBar::tab {
-    background: transparent;
-    color: @muted@;
-    padding: 5px 10px;
-    margin-top: 4px;
-    margin-right: 2px;
-    border: 1px solid transparent;
-    border-bottom: none;
-    border-top-left-radius: 6px;
-    border-top-right-radius: 6px;
-}
-QTabBar::tab:hover {
-    color: @text@;
-    background-color: @hover@;
-}
-QTabBar::tab:selected {
-    background-color: @editor@;
-    color: @title@;
-    border-color: @border@;
-}
-QPlainTextEdit#NoteEditor {
-    background-color: @editor@;
-    border: none;
-    color: @text@;
-    font-size: 15px;
-    padding: 22px 44px;
-    selection-background-color: @selection@;
-}
-QTextBrowser#NotePreview {
-    background-color: @editor@;
-    border: none;
-    color: @text@;
-    selection-background-color: @selection@;
-}
-QToolButton#ModeToggle, QToolButton#SplitToggle {
-    background: transparent;
-    border: none;
-    border-radius: 4px;
-    color: @muted@;
-    font-size: 11px;
-    padding: 0 6px;
-}
-QToolButton#ModeToggle:hover, QToolButton#SplitToggle:hover {
-    background-color: @hover@;
-    color: @text@;
-}
-QToolButton#SplitToggle:checked {
-    background-color: @hover@;
-    color: @link@;
-}
+QTreeWidget::item:selected, QListWidget::item:selected { background-color: @selected@; color: @title@; }
+QLineEdit#SearchInput, QLineEdit#QuickSwitcherInput { background-color: @surface@; border: 1px solid @border@; border-radius: 4px; padding: 4px 8px; color: @text@; selection-background-color: @selection@; }
+QLineEdit#OutlineSearchInput { background-color: @editor@; border: 1px solid @border@; border-radius: 6px; padding: 3px 9px; color: @text@; font-size: 12px; selection-background-color: @selection@; }
+QLineEdit#SearchInput:focus, QLineEdit#QuickSwitcherInput:focus, QLineEdit#OutlineSearchInput:focus { border-color: @link@; }
+#WorkspaceArea, QTabWidget#CenterTabs, QTabWidget#SecondaryTabs { background-color: @panel@; }
+QTabWidget::pane { border: none; background-color: @editor@; }
+QTabWidget::tab-bar { left: 6px; }
+QTabBar::tab { background: transparent; color: @muted@; padding: 5px 10px; margin-top: 4px; margin-right: 2px; border: 1px solid transparent; border-bottom: none; border-top-left-radius: 6px; border-top-right-radius: 6px; }
+QTabBar::tab:hover { color: @text@; background-color: @hover@; }
+QTabBar::tab:selected { background-color: @editor@; color: @title@; border-color: @border@; }
+QPlainTextEdit#NoteEditor { background-color: @editor@; border: none; color: @text@; font-size: 15px; padding: 22px 44px; selection-background-color: @selection@; }
+QTextBrowser#NotePreview { background-color: @editor@; border: none; color: @text@; selection-background-color: @selection@; }
+QToolButton#ModeToggle, QToolButton#SplitToggle { background: transparent; border: none; border-radius: 4px; color: @muted@; font-size: 11px; padding: 0 6px; }
+QToolButton#ModeToggle:hover, QToolButton#SplitToggle:hover { background-color: @hover@; color: @text@; }
+QToolButton#SplitToggle:checked { background-color: @hover@; color: @link@; }
 QToolButton#TabClose { background: transparent; border: none; border-radius: 4px; }
 QToolButton#TabClose:hover { background-color: @hover@; }
 #EditorToolbar { background-color: @editor@; }
 #Breadcrumb { color: @muted@; font-size: 11px; }
-QToolButton#BacklinkBadge {
-    background-color: @badgeBg@;
-    color: @badgeText@;
-    border: none;
-    border-radius: 7px;
-    font-size: 11px;
-    padding: 0 6px;
-}
+QToolButton#BacklinkBadge { background-color: @badgeBg@; color: @badgeText@; border: none; border-radius: 7px; font-size: 11px; padding: 0 6px; }
 QToolButton#BacklinkBadge:hover { background-color: @selection@; }
 #ExternalBanner { background-color: @bannerBg@; border-bottom: 1px solid @bannerBorder@; }
 #ExternalBanner QLabel { color: @bannerText@; font-size: 12px; }
-#ExternalBanner QToolButton {
-    background: transparent;
-    border: none;
-    border-radius: 4px;
-    color: @bannerAction@;
-    font-size: 12px;
-    padding: 2px 8px;
-}
+#ExternalBanner QToolButton { background: transparent; border: none; border-radius: 4px; color: @bannerAction@; font-size: 12px; padding: 2px 8px; }
 #ExternalBanner QToolButton:hover { background-color: @bannerBorder@; color: @title@; }
-#AiStatus, #StatusLabel, #StatusPropsLabel, #StatusSyncLabel {
-    color: @muted@;
-    font-size: 11px;
-    padding: 0 4px;
-}
-QToolButton#StatusBacklinksButton {
-    background: transparent;
-    border: none;
-    border-radius: 4px;
-    color: @muted@;
-    font-size: 11px;
-    padding: 1px 6px;
-}
-QToolButton#StatusBacklinksButton:hover {
-    background-color: @hover@;
-    color: @text@;
-}
+#AiStatus, #StatusLabel, #StatusPropsLabel, #StatusSyncLabel { color: @muted@; font-size: 11px; padding: 0 4px; }
+QToolButton#StatusBacklinksButton { background: transparent; border: none; border-radius: 4px; color: @muted@; font-size: 11px; padding: 1px 6px; }
+QToolButton#StatusBacklinksButton:hover { background-color: @hover@; color: @text@; }
 #AiTopBar { background: transparent; }
-QComboBox#AiModeCombo, QComboBox#AiApprovalCombo {
-    background-color: @surface@;
-    border: 1px solid @border@;
-    border-radius: 5px;
-    padding: 1px 6px;
-    color: @text@;
-    font-size: 11px;
-}
+QComboBox#AiModeCombo, QComboBox#AiApprovalCombo { background-color: @surface@; border: 1px solid @border@; border-radius: 5px; padding: 1px 6px; color: @text@; font-size: 11px; }
 QComboBox#AiModeCombo::drop-down, QComboBox#AiApprovalCombo::drop-down { width: 0px; border: none; }
-QComboBox#AiModeCombo QAbstractItemView, QComboBox#AiApprovalCombo QAbstractItemView {
-    background-color: @menuBg@;
-    border: 1px solid @border@;
-    color: @text@;
-    selection-background-color: @hover@;
-    outline: 0;
-}
+QComboBox#AiModeCombo QAbstractItemView, QComboBox#AiApprovalCombo QAbstractItemView { background-color: @menuBg@; border: 1px solid @border@; color: @text@; selection-background-color: @hover@; outline: 0; }
 )";
 
 const char* kStyleTemplatePart2 = R"(
-#AiSessionsRail {
-    background-color: @panel@;
-    border-left: 1px solid @border@;
-}
-QToolButton#AiRailActionBtn {
-    background: transparent;
-    border: none;
-    border-radius: 5px;
-    color: @text@;
-    font-size: 11.5px;
-    padding: 2px 6px;
-    text-align: left;
-}
+#AiSessionsRail { background-color: @panel@; border-left: 1px solid @border@; }
+QToolButton#AiRailActionBtn { background: transparent; border: none; border-radius: 5px; color: @text@; font-size: 11.5px; padding: 2px 6px; text-align: left; }
 QToolButton#AiRailActionBtn:hover { background-color: @hover@; }
 QToolButton#AiRailActionBtn:checked { background-color: @selected@; color: @title@; }
-QLineEdit#AiSessionSearchInput {
-    background-color: @editor@;
-    border: 1px solid @border@;
-    border-radius: 5px;
-    padding: 2px 6px;
-    color: @text@;
-    font-size: 11px;
-}
-QLabel#AiSessionGroupLabel {
-    color: @muted@;
-    font-size: 10px;
-    font-weight: 600;
-    letter-spacing: 0.8px;
-}
+QLineEdit#AiSessionSearchInput { background-color: @editor@; border: 1px solid @border@; border-radius: 5px; padding: 2px 6px; color: @text@; font-size: 11px; }
+QLabel#AiSessionGroupLabel { color: @muted@; font-size: 10px; font-weight: 600; letter-spacing: 0.8px; }
 QListWidget#AiSessionList { background: transparent; border: none; outline: 0; font-size: 11.5px; }
 QListWidget#AiSessionList::item { padding: 3px 5px; border-radius: 4px; color: @text@; }
 QListWidget#AiSessionList::item:hover { background-color: @hover@; }
 QListWidget#AiSessionList::item:selected { background-color: @selected@; color: @title@; }
 QLabel#AiMetricLabel { color: @muted@; font-size: 10.5px; padding-right: 2px; }
 QCheckBox#AiToggle { color: @muted@; font-size: 11px; spacing: 5px; }
-QCheckBox#AiToggle::indicator {
-    width: 13px;
-    height: 13px;
-    border: 1px solid @aiChipBorder@;
-    border-radius: 4px;
-    background-color: transparent;
-}
+QCheckBox#AiToggle::indicator { width: 13px; height: 13px; border: 1px solid @aiChipBorder@; border-radius: 4px; background-color: transparent; }
 QCheckBox#AiToggle::indicator:hover { border-color: @link@; }
-QCheckBox#AiToggle::indicator:checked {
-    background-color: @accent@;
-    border-color: @accent@;
-}
+QCheckBox#AiToggle::indicator:checked { background-color: @accent@; border-color: @accent@; }
 QScrollArea#AiScroll { background: transparent; border: none; }
 QScrollArea#AiScroll > QWidget#qt_scrollarea_viewport { background: transparent; }
 #AiChatBody { background: transparent; }
 #AiUserBubble { background-color: @aiUserBg@; border-radius: 8px; }
 #AiUserBubble QLabel { color: @aiUserText@; font-size: 12px; }
-#AiAssistantBubble {
-    background-color: @aiAssistantBg@;
-    border: 1px solid @aiAssistantBorder@;
-    border-radius: 8px;
-}
+#AiAssistantBubble { background-color: @aiAssistantBg@; border: 1px solid @aiAssistantBorder@; border-radius: 8px; }
 #AiAssistantBubble QLabel { color: @text@; font-size: 12px; }
-#AiActionCard {
-    background-color: @aiCardBg@;
-    border: 1px solid @border@;
-    border-radius: 7px;
-}
-#AiActionBadge {
-    background-color: @aiBadgeBg@;
-    color: @aiBadgeText@;
-    border-radius: 4px;
-    padding: 1px 5px;
-    font-size: 10px;
-}
+#AiActionCard { background-color: @aiCardBg@; border: 1px solid @border@; border-radius: 7px; }
+#AiActionBadge { background-color: @aiBadgeBg@; color: @aiBadgeText@; border-radius: 4px; padding: 1px 5px; font-size: 10px; }
 #AiActionPath { color: @text@; font-size: 11px; }
 #AiActionDesc { color: @muted@; font-size: 11px; }
-QToolButton#AiActionApply {
-    background-color: @accent@;
-    color: #ffffff;
-    border: none;
-    border-radius: 4px;
-    padding: 2px 10px;
-    font-size: 11px;
-}
+QToolButton#AiActionApply { background-color: @accent@; color: #ffffff; border: none; border-radius: 4px; padding: 2px 10px; font-size: 11px; }
 QToolButton#AiActionApply:hover { background-color: @link@; }
 QToolButton#AiActionApply:disabled { background-color: @aiChipBorder@; color: @muted@; }
-QToolButton#AiActionDiscard {
-    background: transparent;
-    color: @muted@;
-    border: 1px solid @border@;
-    border-radius: 4px;
-    padding: 2px 10px;
-    font-size: 11px;
-}
+QToolButton#AiActionDiscard { background: transparent; color: @muted@; border: 1px solid @border@; border-radius: 4px; padding: 2px 10px; font-size: 11px; }
 QToolButton#AiActionDiscard:hover { color: @text@; background-color: @hover@; }
-QToolButton#AiChip {
-    background-color: @aiChipBg@;
-    color: @muted@;
-    border: 1px solid @aiChipBorder@;
-    border-radius: 9px;
-    padding: 0 7px;
-    font-size: 11px;
-}
-QToolButton#AiChip:hover {
-    color: @text@;
-    background-color: @aiChipHover@;
-    border-color: @link@;
-}
-QTextEdit#AiInput {
-    background-color: transparent;
-    border: none;
-    color: @text@;
-    padding: 3px 4px;
-    font-size: 12.5px;
-    selection-background-color: @selection@;
-}
-#AiComposerFrame {
-    background-color: @surface@;
-    border: 1px solid @border@;
-    border-radius: 9px;
-}
-QToolButton#AiModelBadge {
-    background-color: @aiChipBg@;
-    color: @muted@;
-    border: 1px solid @aiChipBorder@;
-    border-radius: 5px;
-    padding: 1px 7px;
-    font-size: 10.5px;
-}
+QToolButton#AiChip { background-color: @aiChipBg@; color: @muted@; border: 1px solid @aiChipBorder@; border-radius: 9px; padding: 0 7px; font-size: 11px; }
+QToolButton#AiChip:hover { color: @text@; background-color: @aiChipHover@; border-color: @link@; }
+QTextEdit#AiInput { background-color: transparent; border: none; color: @text@; padding: 3px 4px; font-size: 12.5px; selection-background-color: @selection@; }
+#AiComposerFrame { background-color: @surface@; border: 1px solid @border@; border-radius: 9px; }
+QToolButton#AiModelBadge { background-color: @aiChipBg@; color: @muted@; border: 1px solid @aiChipBorder@; border-radius: 5px; padding: 1px 7px; font-size: 10.5px; }
 QToolButton#AiModelBadge:hover { color: @text@; border-color: @link@; }
-QFrame#AiContextPill {
-    background-color: @aiChipBg@;
-    border: 1px solid @aiChipBorder@;
-    border-radius: 6px;
-}
-QFrame#AiContextPill[active="true"] {
-    background-color: @aiBadgeBg@;
-    border-color: @link@;
-}
+QFrame#AiContextPill { background-color: @aiChipBg@; border: 1px solid @aiChipBorder@; border-radius: 6px; }
+QFrame#AiContextPill[active="true"] { background-color: @aiBadgeBg@; border-color: @link@; }
 QLabel#AiContextPillText { color: @text@; font-size: 10.5px; }
-QToolButton#AiContextPillClose {
-    background: transparent;
-    border: none;
-    color: @muted@;
-    font-size: 11px;
-    padding: 0 2px;
-}
+QToolButton#AiContextPillClose { background: transparent; border: none; color: @muted@; font-size: 11px; padding: 0 2px; }
 QToolButton#AiContextPillClose:hover { color: @title@; }
-QToolButton#AiTinyAction {
-    background: transparent;
-    border: none;
-    border-radius: 4px;
-    color: @muted@;
-    font-size: 10.5px;
-    padding: 1px 5px;
-}
+QToolButton#AiTinyAction { background: transparent; border: none; border-radius: 4px; color: @muted@; font-size: 10.5px; padding: 1px 5px; }
 QToolButton#AiTinyAction:hover { background-color: @hover@; color: @text@; }
-QToolButton#AiThinkToggle {
-    background: transparent;
-    border: none;
-    color: @muted@;
-    font-size: 11px;
-    text-align: left;
-    padding: 1px 2px;
-}
+QToolButton#AiThinkToggle { background: transparent; border: none; color: @muted@; font-size: 11px; text-align: left; padding: 1px 2px; }
 QToolButton#AiThinkToggle:hover { color: @text@; }
-QLabel#AiThinkBody {
-    background-color: @panel@;
-    border-left: 2px solid @border@;
-    color: @muted@;
-    font-size: 11px;
-    padding: 4px 7px;
-}
-QTextBrowser#AiBubbleBrowser {
-    background: transparent;
-    border: none;
-    color: @text@;
-    selection-background-color: @selection@;
-}
-QPlainTextEdit#AiDiffView {
-    background-color: @panel@;
-    border: 1px solid @border@;
-    border-radius: 5px;
-    color: @text@;
-    font-family: "Cascadia Mono", Consolas, monospace;
-    font-size: 11px;
-    padding: 4px;
-}
-QFrame#AiPopupCard {
-    background-color: @surface@;
-    border: 1px solid @border@;
-    border-radius: 7px;
-}
+QLabel#AiThinkBody { background-color: @panel@; border-left: 2px solid @border@; color: @muted@; font-size: 11px; padding: 4px 7px; }
+QTextBrowser#AiBubbleBrowser { background: transparent; border: none; color: @text@; selection-background-color: @selection@; }
+QPlainTextEdit#AiDiffView { background-color: @panel@; border: 1px solid @border@; border-radius: 5px; color: @text@; font-family: "Cascadia Mono", Consolas, monospace; font-size: 11px; padding: 4px; }
+QFrame#AiPopupCard { background-color: @surface@; border: 1px solid @border@; border-radius: 7px; }
 QListWidget#AiPopupList { background: transparent; color: @text@; font-size: 12px; outline: 0; }
 QListWidget#AiPopupList::item { padding: 3px 8px; border-radius: 4px; }
 QListWidget#AiPopupList::item:selected { background-color: @selection@; color: @title@; }
@@ -582,125 +278,41 @@ QToolButton#AiSendButton:hover { background-color: @link@; }
 QDialog#AiSettingsDialog { background-color: @panel@; }
 QDialog#AiSettingsDialog QLabel { color: @muted@; font-size: 12px; }
 QDialog#AiSettingsDialog QLabel#AiTestStatus { font-size: 12px; padding: 2px 0; }
-QDialog#AiSettingsDialog QComboBox {
-    background-color: @surface@;
-    border: 1px solid @border@;
-    border-radius: 4px;
-    padding: 4px 7px;
-    color: @text@;
-    font-size: 12px;
-}
-QDialog#AiSettingsDialog QComboBox QAbstractItemView {
-    background-color: @menuBg@;
-    border: 1px solid @border@;
-    color: @text@;
-    selection-background-color: @hover@;
-    outline: 0;
-}
-QDialog#AiSettingsDialog QLineEdit {
-    background-color: @surface@;
-    border: 1px solid @border@;
-    border-radius: 4px;
-    padding: 4px 7px;
-    color: @text@;
-    font-size: 12px;
-    selection-background-color: @selection@;
-}
+QDialog#AiSettingsDialog QComboBox { background-color: @surface@; border: 1px solid @border@; border-radius: 4px; padding: 4px 7px; color: @text@; font-size: 12px; }
+QDialog#AiSettingsDialog QComboBox QAbstractItemView { background-color: @menuBg@; border: 1px solid @border@; color: @text@; selection-background-color: @hover@; outline: 0; }
+QDialog#AiSettingsDialog QLineEdit { background-color: @surface@; border: 1px solid @border@; border-radius: 4px; padding: 4px 7px; color: @text@; font-size: 12px; selection-background-color: @selection@; }
 QDialog#AiSettingsDialog QLineEdit:focus { border-color: @link@; }
 QWidget#FindBar { background-color: @editor@; border-bottom: 1px solid @border@; }
-QLineEdit#FindInput {
-    background-color: @surface@;
-    border: 1px solid @border@;
-    border-radius: 4px;
-    padding: 2px 7px;
-    color: @text@;
-    font-size: 12px;
-    selection-background-color: @selection@;
-}
+QLineEdit#FindInput { background-color: @surface@; border: 1px solid @border@; border-radius: 4px; padding: 2px 7px; color: @text@; font-size: 12px; selection-background-color: @selection@; }
 QLineEdit#FindInput:focus { border-color: @link@; }
 QLabel#FindCount { color: @muted@; font-size: 11px; }
-QToolButton#FindButton {
-    background: transparent;
-    border: none;
-    border-radius: 4px;
-    color: @muted@;
-    font-size: 12px;
-}
+QToolButton#FindButton { background: transparent; border: none; border-radius: 4px; color: @muted@; font-size: 12px; }
 QToolButton#FindButton:hover { background-color: @hover@; color: @text@; }
 QToolButton#FindButton:checked { color: @link@; }
-QToolButton#SectionToggle {
-    background: transparent;
-    border: none;
-    color: @muted@;
-    font-size: 11px;
-    letter-spacing: 1px;
-    text-align: left;
-    padding: 2px;
-}
+QToolButton#SectionToggle { background: transparent; border: none; color: @muted@; font-size: 11px; letter-spacing: 1px; text-align: left; padding: 2px; }
 QToolButton#SectionToggle:hover { color: @text@; }
 #TagChip { background-color: @badgeBg@; border-radius: 8px; }
 QLabel#TagChipLabel { color: @badgeText@; font-size: 11px; }
 QToolButton#TagChipClose { background: transparent; border: none; color: @badgeText@; font-size: 12px; }
 QToolButton#TagChipClose:hover { color: @title@; }
-QToolButton#MentionLink {
-    background-color: @surface@;
-    border: 1px solid @border@;
-    border-radius: 4px;
-    color: @muted@;
-    font-size: 10px;
-    padding: 1px 7px;
-}
+QToolButton#MentionLink { background-color: @surface@; border: 1px solid @border@; border-radius: 4px; color: @muted@; font-size: 10px; padding: 1px 7px; }
 QToolButton#MentionLink:hover { color: @link@; border-color: @link@; }
 QTreeWidget#SearchTree::item, QTreeWidget#BacklinkTree::item { padding: 2px 4px; }
-QWidget#GraphPanel {
-    background-color: @surface@;
-    border: 1px solid @border@;
-    border-radius: 7px;
-}
-QLineEdit#GraphFilterInput {
-    background-color: @editor@;
-    border: 1px solid @border@;
-    border-radius: 4px;
-    padding: 2px 6px;
-    color: @text@;
-    font-size: 11px;
-    selection-background-color: @selection@;
-}
+QWidget#GraphPanel { background-color: @surface@; border: 1px solid @border@; border-radius: 7px; }
+QLineEdit#GraphFilterInput { background-color: @editor@; border: 1px solid @border@; border-radius: 4px; padding: 2px 6px; color: @text@; font-size: 11px; selection-background-color: @selection@; }
 QLineEdit#GraphFilterInput:focus { border-color: @link@; }
 QCheckBox#GraphToggle { color: @muted@; font-size: 11px; spacing: 4px; }
-QCheckBox#GraphToggle::indicator {
-    width: 12px;
-    height: 12px;
-    border: 1px solid @aiChipBorder@;
-    border-radius: 3px;
-    background-color: transparent;
-}
-QCheckBox#GraphToggle::indicator:checked {
-    background-color: @accent@;
-    border-color: @accent@;
-}
+QCheckBox#GraphToggle::indicator { width: 12px; height: 12px; border: 1px solid @aiChipBorder@; border-radius: 3px; background-color: transparent; }
+QCheckBox#GraphToggle::indicator:checked { background-color: @accent@; border-color: @accent@; }
 QLabel#GraphLoading { color: @muted@; font-size: 11px; }
 QStatusBar { background-color: @panel@; border-top: 1px solid @border@; }
 QStatusBar::item { border: none; }
 QTabBar#RightTabBar::tab { padding: 4px 10px; font-size: 11px; }
-#GraphPill {
-    background-color: @surface@;
-    color: @muted@;
-    border: 1px solid @border@;
-    border-radius: 10px;
-    padding: 2px 10px;
-    font-size: 11px;
-}
+#GraphPill { background-color: @surface@; color: @muted@; border: 1px solid @border@; border-radius: 10px; padding: 2px 10px; font-size: 11px; }
 #GraphPill:hover { color: @text@; }
 #GraphPill:checked { color: @link@; border-color: @link@; }
 QSplitter::handle { background-color: @border@; }
-QPushButton {
-    background-color: @hover@;
-    color: @text@;
-    border: 1px solid @border@;
-    border-radius: 4px;
-    padding: 3px 10px;
-}
+QPushButton { background-color: @hover@; color: @text@; border: 1px solid @border@; border-radius: 4px; padding: 3px 10px; }
 QPushButton:hover { background-color: @selected@; }
 QMenu { background-color: @menuBg@; border: 1px solid @border@; padding: 4px; }
 QMenu::item { padding: 5px 18px; color: @text@; }
@@ -1969,6 +1581,22 @@ QVector<QTabWidget*> MainWindow::allPanes() const
     return m_workspace ? m_workspace->panes() : QVector<QTabWidget*>{};
 }
 
+QVector<NoteTab*> MainWindow::allOpenNoteTabs() const
+{
+    QVector<NoteTab*> result;
+    for (QTabWidget* tabs : allPanes()) {
+        if (!tabs) {
+            continue;
+        }
+        for (int i = 0; i < tabs->count(); ++i) {
+            if (auto* tab = qobject_cast<NoteTab*>(tabs->widget(i))) {
+                result.append(tab);
+            }
+        }
+    }
+    return result;
+}
+
 QTabWidget* MainWindow::paneForWidget(QWidget* page) const
 {
     return m_workspace ? m_workspace->paneForWidget(page) : nullptr;
@@ -2727,15 +2355,8 @@ void MainWindow::reloadHotkeysFromVault()
 {
     m_hotkeys.loadFromVault(m_vaultRoot);
     rebuildGlobalShortcuts();
-    for (QTabWidget* tabs : allPanes()) {
-        if (!tabs) {
-            continue;
-        }
-        for (int i = 0; i < tabs->count(); ++i) {
-            if (auto* tab = qobject_cast<NoteTab*>(tabs->widget(i))) {
-                tab->setHotkeys(m_hotkeys);
-            }
-        }
+    for (NoteTab* tab : allOpenNoteTabs()) {
+        tab->setHotkeys(m_hotkeys);
     }
 }
 
@@ -2768,16 +2389,9 @@ void MainWindow::closeEvent(QCloseEvent* event)
 QStringList MainWindow::openNoteRelPaths() const
 {
     QStringList paths;
-    for (QTabWidget* tabs : allPanes()) {
-        if (!tabs) {
-            continue;
-        }
-        for (int i = 0; i < tabs->count(); ++i) {
-            if (auto* tab = qobject_cast<NoteTab*>(tabs->widget(i))) {
-                if (!tab->relPath().isEmpty()) {
-                    paths.push_back(tab->relPath());
-                }
-            }
+    for (NoteTab* tab : allOpenNoteTabs()) {
+        if (!tab->relPath().isEmpty()) {
+            paths.push_back(tab->relPath());
         }
     }
     return paths;
@@ -2868,15 +2482,8 @@ void MainWindow::setEditorZoom(double scale)
 {
     const double clamped = qBound(0.6, scale, 2.2);
     m_editorZoom = clamped;
-    for (QTabWidget* tabs : allPanes()) {
-        if (!tabs) {
-            continue;
-        }
-        for (int i = 0; i < tabs->count(); ++i) {
-            if (auto* tab = qobject_cast<NoteTab*>(tabs->widget(i))) {
-                tab->setZoomScale(clamped);
-            }
-        }
+    for (NoteTab* tab : allOpenNoteTabs()) {
+        tab->setZoomScale(clamped);
     }
     if (qEnvironmentVariableIsSet("MINIOBSIDIAN_FORCE_SESSION_STORE")
         || (!QStandardPaths::isTestModeEnabled()
@@ -4861,30 +4468,14 @@ void MainWindow::closeTabInPane(QTabWidget* tabs, int index)
 
 bool MainWindow::hasNoteTabs() const
 {
-    for (QTabWidget* tabs : allPanes()) {
-        if (!tabs) {
-            continue;
-        }
-        for (int i = 0; i < tabs->count(); ++i) {
-            if (qobject_cast<NoteTab*>(tabs->widget(i))) {
-                return true;
-            }
-        }
-    }
-    return false;
+    return !allOpenNoteTabs().isEmpty();
 }
 
 NoteTab* MainWindow::noteTabAt(const QString& relPath) const
 {
-    for (QTabWidget* tabs : allPanes()) {
-        if (!tabs) {
-            continue;
-        }
-        for (int i = 0; i < tabs->count(); ++i) {
-            auto* tab = qobject_cast<NoteTab*>(tabs->widget(i));
-            if (tab && tab->relPath() == relPath) {
-                return tab;
-            }
+    for (NoteTab* tab : allOpenNoteTabs()) {
+        if (tab->relPath() == relPath) {
+            return tab;
         }
     }
     return nullptr;
@@ -5725,15 +5316,8 @@ void MainWindow::setNoteTree(const QVector<NoteMeta>& notes,
         }
     }
 
-    for (QTabWidget* tabs : allPanes()) {
-        if (!tabs) {
-            continue;
-        }
-        for (int i = 0; i < tabs->count(); ++i) {
-            if (auto* tab = qobject_cast<NoteTab*>(tabs->widget(i))) {
-                syncTabCompletion(tab);
-            }
-        }
+    for (NoteTab* tab : allOpenNoteTabs()) {
+        syncTabCompletion(tab);
     }
     applyFileTreeFilter();
 }
@@ -7427,15 +7011,8 @@ void MainWindow::setLivePreviewMarkdown(const QString& relPath, const QString& p
 
 void MainWindow::setHoverPreviewData(const HoverPreviewData& preview)
 {
-    for (QTabWidget* tabs : allPanes()) {
-        if (!tabs) {
-            continue;
-        }
-        for (int i = 0; i < tabs->count(); ++i) {
-            if (auto* tab = qobject_cast<NoteTab*>(tabs->widget(i))) {
-                tab->setHoverPreviewData(preview);
-            }
-        }
+    for (NoteTab* tab : allOpenNoteTabs()) {
+        tab->setHoverPreviewData(preview);
     }
 }
 
@@ -7451,15 +7028,8 @@ void MainWindow::setUnlinkedMentions(const QString& relPath,
 
 void MainWindow::setNoteHeadings(const QString& targetTitle, const QStringList& headings)
 {
-    for (QTabWidget* tabs : allPanes()) {
-        if (!tabs) {
-            continue;
-        }
-        for (int i = 0; i < tabs->count(); ++i) {
-            if (auto* tab = qobject_cast<NoteTab*>(tabs->widget(i))) {
-                tab->setHeadings(targetTitle, headings);
-            }
-        }
+    for (NoteTab* tab : allOpenNoteTabs()) {
+        tab->setHeadings(targetTitle, headings);
     }
 }
 
@@ -7472,15 +7042,8 @@ void MainWindow::setEmbedContent(const QString& fromRelPath, const QString& key,
 
 void MainWindow::invalidateOpenNoteEmbeds(const QString& suffixFilter)
 {
-    for (QTabWidget* tabs : allPanes()) {
-        if (!tabs) {
-            continue;
-        }
-        for (int i = 0; i < tabs->count(); ++i) {
-            if (auto* tab = qobject_cast<NoteTab*>(tabs->widget(i))) {
-                tab->invalidateEmbeds(suffixFilter);
-            }
-        }
+    for (NoteTab* tab : allOpenNoteTabs()) {
+        tab->invalidateEmbeds(suffixFilter);
     }
 }
 

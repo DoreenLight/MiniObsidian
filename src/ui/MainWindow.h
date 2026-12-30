@@ -268,6 +268,7 @@ private:
     QTabWidget* primaryTabs() const;
     QTabWidget* activeTabs() const;
     QVector<QTabWidget*> allPanes() const;
+    QVector<NoteTab*> allOpenNoteTabs() const;
     QTabWidget* paneForWidget(QWidget* page) const;
     void consumeWelcomePageInPane(QTabWidget* pane);
     void showTabContextMenu(QTabWidget* tabs, const QPoint& pos);

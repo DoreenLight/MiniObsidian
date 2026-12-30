@@ -1,5 +1,6 @@
 #include "ui/BaseViewWidget.h"
 #include "ui/Icons.h"
+#include "ui/MarkdownRenderer.h"
 
 #include <QAbstractItemView>
 #include <QApplication>
@@ -8,7 +9,6 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDir>
-#include <QDirIterator>
 #include <QEvent>
 #include <QFile>
 #include <QFileInfo>
@@ -16,8 +16,6 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMouseEvent>
@@ -338,8 +336,6 @@ void BaseViewWidget::setVaultRoot(const QString& vaultRoot)
         return;
     }
     m_vaultRoot = vaultRoot;
-    m_indexedVaultRoot.clear();
-    m_vaultFileIndex.clear();
     if (!m_result.basePath.isEmpty() && m_cardsMode) {
         rebuildFilteredViews();
     }
@@ -804,65 +800,10 @@ QString BaseViewWidget::resolveLocalImage(const QString& rawToken, const QString
     if (rawToken.isEmpty() || m_vaultRoot.trimmed().isEmpty()) {
         return {};
     }
-    const QDir rootDir(m_vaultRoot);
-    const QDir noteDir = rowPath.isEmpty() ? rootDir : QFileInfo(rootDir.filePath(rowPath)).dir();
-    QString rel = rawToken;
-    rel.replace(QLatin1Char('\\'), QLatin1Char('/'));
-    while (rel.startsWith(QStringLiteral("./"))) {
-        rel.remove(0, 2);
+    if (QFileInfo::exists(rawToken) && QFileInfo(rawToken).isFile()) {
+        return rawToken;
     }
-
-    QStringList candidates;
-    candidates << noteDir.filePath(rel);
-    candidates << QDir(noteDir.filePath(QStringLiteral("assets"))).filePath(rel);
-
-    QFile appJson(rootDir.filePath(QStringLiteral(".obsidian/app.json")));
-    if (appJson.open(QIODevice::ReadOnly)) {
-        const QJsonDocument doc = QJsonDocument::fromJson(appJson.readAll());
-        if (doc.isObject()) {
-            QString attach = doc.object().value(QStringLiteral("attachmentFolderPath")).toString().trimmed();
-            attach.replace(QLatin1Char('\\'), QLatin1Char('/'));
-            if (!attach.isEmpty()) {
-                if (attach.startsWith(QStringLiteral("./"))) {
-                    candidates << QDir(noteDir.filePath(attach.mid(2))).filePath(rel);
-                }
-                candidates << QDir(rootDir.filePath(attach)).filePath(rel);
-            }
-        }
-    }
-    candidates << rootDir.filePath(rel);
-    candidates << QDir(rootDir.filePath(QStringLiteral("assets"))).filePath(rel);
-
-    for (const QString& c : candidates) {
-        if (QFileInfo::exists(c) && QFileInfo(c).isFile()) {
-            return c;
-        }
-    }
-
-    const QString fileNameLower = QFileInfo(rel).fileName().toLower();
-    if (fileNameLower.isEmpty()) {
-        return {};
-    }
-    if (m_indexedVaultRoot != m_vaultRoot) {
-        m_vaultFileIndex.clear();
-        m_indexedVaultRoot = m_vaultRoot;
-        QDirIterator it(m_vaultRoot, QDir::Files, QDirIterator::Subdirectories);
-        while (it.hasNext()) {
-            const QString next = it.next();
-            if (next.contains(QStringLiteral("/.git/")) || next.contains(QStringLiteral("/.obsidian/"))
-                || next.contains(QStringLiteral("/.miniobsidian/"))
-                || next.contains(QStringLiteral("\\.git\\"))
-                || next.contains(QStringLiteral("\\.obsidian\\"))
-                || next.contains(QStringLiteral("\\.miniobsidian\\"))) {
-                continue;
-            }
-            const QString key = QFileInfo(next).fileName().toLower();
-            if (!m_vaultFileIndex.contains(key)) {
-                m_vaultFileIndex.insert(key, next);
-            }
-        }
-    }
-    return m_vaultFileIndex.value(fileNameLower);
+    return resolveVaultAssetFile(rawToken, m_vaultRoot, rowPath);
 }
 
 void BaseViewWidget::resizeEvent(QResizeEvent* event)

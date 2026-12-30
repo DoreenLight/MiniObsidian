@@ -69,8 +69,6 @@ private:
                              const QString& fitMode);
 
     QString m_vaultRoot;
-    mutable QString m_indexedVaultRoot;
-    mutable QHash<QString, QString> m_vaultFileIndex;
     ThemeColors m_colors = ThemeColors::lightTheme();
     BaseTableResult m_result;
     QVector<int> m_lastMatchedIndices;

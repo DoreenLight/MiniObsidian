@@ -2097,4 +2097,11 @@ void invalidateVaultRenderCache(const QString& vaultRoot)
 #endif
 }
 
+QString resolveVaultAssetFile(const QString& rawTarget,
+                              const QString& vaultRoot,
+                              const QString& noteRelPath)
+{
+    return resolveVaultAssetPath(rawTarget, vaultRoot, noteRelPath);
+}
+
 } // namespace miniobsidian

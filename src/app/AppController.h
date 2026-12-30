@@ -53,6 +53,9 @@ public:
 
     QString activeRelPath() const;
     bool isNoteDirty(const QString& relPath) const;
+    QString executeAiToolCall(const QString& toolName,
+                              const QJsonObject& args,
+                              QVector<AiFileAction>* proposedActions) const;
 
     static QString sanitizeRelativeNotePath(const QString& rawPathOrTitle,
                                             const QString& defaultFolder = {});
@@ -158,9 +161,6 @@ private:
 
     void connectWindowSignals();
     void connectAiBackendSignals(IAiBackend* backend);
-    QString executeAiToolCall(const QString& toolName,
-                              const QJsonObject& args,
-                              QVector<AiFileAction>* proposedActions) const;
     QString sessionsStoragePath() const;
     IAiBackend* activeAiBackend() const;
     AiConversation& ensureActiveAiConversation();
@@ -175,6 +175,7 @@ private:
     bool restoreVaultWorkspaceJson();
     QString expandBaseEmbeds(const QString& markdown, const QString& contextRelPath) const;
     void refreshVaultViews(bool structureChanged = true, bool immediateGraph = false);
+    void refreshOpenBaseViews();
     void refreshActiveBacklinks(const QString& relPath);
     void scheduleAsyncGraphRecompute(int delayMs);
     void onAsyncGraphLayoutFinished(quint64 generation, const GraphData& graph);

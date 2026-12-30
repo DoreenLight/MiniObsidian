@@ -17,6 +17,7 @@
 #include "ui/ThemeManager.h"
 
 #include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDate>
@@ -3132,6 +3133,149 @@ private slots:
         filterEdit->setText(QStringLiteral("5"));
         QCoreApplication::processEvents();
         QCOMPARE(baseTable->rowCount(), 0);
+    }
+
+    void testPhaseELiveBaseRefreshAgentToolsAndBookmarks()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString vault = dir.path();
+
+        auto writeVaultFile = [&](const QString& relPath, const QByteArray& bytes) {
+            const QString abs = vault + QLatin1Char('/') + relPath;
+            QVERIFY(QDir().mkpath(QFileInfo(abs).absolutePath()));
+            QFile f(abs);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write(bytes);
+        };
+
+        writeVaultFile(QStringLiteral("A.md"),
+                       QByteArray("---\n状态: 进行中\n评分: 2\n---\n\n# A\n"));
+        writeVaultFile(QStringLiteral("B.md"),
+                       QByteArray("---\n状态: 完成\n评分: 5\n---\n\n# B\n"));
+        writeVaultFile(QStringLiteral("任务.base"),
+                       QByteArray("views:\n"
+                                  "  - type: table\n"
+                                  "    name: 总览\n"
+                                  "    order:\n"
+                                  "      - file.name\n"
+                                  "      - 状态\n"
+                                  "      - 评分\n"
+                                  "    sort:\n"
+                                  "      - property: file.name\n"
+                                  "        direction: ASC\n"));
+        writeVaultFile(QStringLiteral(".obsidian/bookmarks.json"),
+                       QByteArray("{\"items\":[{\"type\":\"file\",\"path\":\"任务.base\"}]}"));
+
+        miniobsidian::MainWindow window;
+        auto repo = std::make_unique<miniobsidian::SqliteNoteRepository>();
+        auto engine = std::make_unique<miniobsidian::DefaultKnowledgeEngine>();
+        miniobsidian::AppController controller(std::move(repo), std::move(engine), &window);
+        controller.setSaveDebounceMs(0);
+        emit window.openVaultRequested(vault);
+        QCoreApplication::processEvents();
+
+        // 1. Claudian data tools: list_properties & query_base
+        const QString keyStatsJson = controller.executeAiToolCall(
+            QStringLiteral("list_properties"), QJsonObject(), nullptr);
+        const QJsonArray keyStatsArr = QJsonDocument::fromJson(keyStatsJson.toUtf8()).array();
+        bool foundRatingKey = false;
+        for (const QJsonValue& v : keyStatsArr) {
+            if (v.toObject().value(QStringLiteral("key")).toString() == QStringLiteral("评分")) {
+                QCOMPARE(v.toObject().value(QStringLiteral("count")).toInt(), 2);
+                foundRatingKey = true;
+            }
+        }
+        QVERIFY(foundRatingKey);
+
+        const QString valsJson = controller.executeAiToolCall(
+            QStringLiteral("list_properties"),
+            QJsonObject{{QStringLiteral("key"), QStringLiteral("状态")}}, nullptr);
+        const QJsonArray valsArr =
+            QJsonDocument::fromJson(valsJson.toUtf8()).object().value(QStringLiteral("values")).toArray();
+        QVERIFY(valsArr.contains(QStringLiteral("进行中")));
+        QVERIFY(valsArr.contains(QStringLiteral("完成")));
+
+        const QString baseJson = controller.executeAiToolCall(
+            QStringLiteral("query_base"),
+            QJsonObject{{QStringLiteral("baseRelPath"), QStringLiteral("任务.base")}}, nullptr);
+        const QJsonObject baseObj = QJsonDocument::fromJson(baseJson.toUtf8()).object();
+        QCOMPARE(baseObj.value(QStringLiteral("totalRows")).toInt(), 2);
+        QVERIFY(baseObj.value(QStringLiteral("columns")).toArray().contains(QStringLiteral("评分")));
+        QCOMPARE(baseObj.value(QStringLiteral("rows")).toArray().first().toObject().value(QStringLiteral("path")).toString(),
+                 QStringLiteral("A.md"));
+
+        const QString badBaseJson = controller.executeAiToolCall(
+            QStringLiteral("query_base"),
+            QJsonObject{{QStringLiteral("baseRelPath"), QStringLiteral("../escape.base")}}, nullptr);
+        QVERIFY(QJsonDocument::fromJson(badBaseJson.toUtf8()).object().contains(QStringLiteral("error")));
+
+        // 2. Bookmark click opens .base view via baseTableRequested
+        QTreeWidget* bookmarkTree = nullptr;
+        QTreeWidgetItem* baseBookmarkItem = nullptr;
+        for (QTreeWidget* tree : window.findChildren<QTreeWidget*>()) {
+            for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+                QTreeWidgetItem* it = tree->topLevelItem(i);
+                if (it && it->data(0, Qt::UserRole).toString() == QStringLiteral("任务.base")
+                    && it->text(0).contains(QStringLiteral("🔖"))) {
+                    bookmarkTree = tree;
+                    baseBookmarkItem = it;
+                    break;
+                }
+            }
+            if (baseBookmarkItem) {
+                break;
+            }
+        }
+        QVERIFY(bookmarkTree != nullptr);
+        QVERIFY(baseBookmarkItem != nullptr);
+        emit bookmarkTree->itemClicked(baseBookmarkItem, 0);
+        QCoreApplication::processEvents();
+
+        auto* baseView = window.findChild<miniobsidian::BaseViewWidget*>(QStringLiteral("BaseTableTab"));
+        QVERIFY(baseView != nullptr);
+        QCOMPARE(baseView->basePath(), QStringLiteral("任务.base"));
+        auto* baseTable = baseView->findChild<QTableWidget*>(QStringLiteral("BaseTableWidget"));
+        QVERIFY(baseTable != nullptr);
+        QCOMPARE(baseTable->rowCount(), 2);
+
+        // 3. Preserve cards mode + focus while live-refreshing .base on note save
+        auto* cardsBtn = baseView->findChild<QToolButton*>(QStringLiteral("BaseCardsModeBtn"));
+        QVERIFY(cardsBtn != nullptr);
+        cardsBtn->click();
+        QCoreApplication::processEvents();
+        QVERIFY(baseView->isCardsMode());
+
+        emit window.noteSelected(QStringLiteral("A.md"));
+        QCoreApplication::processEvents();
+        QCOMPARE(controller.activeRelPath(), QStringLiteral("A.md"));
+
+        emit window.noteSaveRequested(
+            QStringLiteral("A.md"),
+            QStringLiteral("---\n状态: 已完成\n评分: 5\n---\n\n# A\n"));
+        controller.flushPendingSaves();
+        QCoreApplication::processEvents();
+
+        QCOMPARE(controller.activeRelPath(), QStringLiteral("A.md"));
+        QVERIFY(baseView->isCardsMode());
+        QCOMPARE(baseTable->rowCount(), 2);
+        QCOMPARE(baseTable->item(0, 0)->text(), QStringLiteral("A"));
+        QCOMPARE(baseTable->item(0, 1)->text(), QStringLiteral("已完成"));
+        QCOMPARE(baseTable->item(0, 2)->text(), QStringLiteral("5"));
+
+        // 4. Filtered Markdown table copy
+        auto* filterEdit = baseView->findChild<QLineEdit*>(QStringLiteral("BaseFilterEdit"));
+        auto* copyMdBtn = baseView->findChild<QToolButton*>(QStringLiteral("BaseCopyMdBtn"));
+        QVERIFY(filterEdit != nullptr);
+        QVERIFY(copyMdBtn != nullptr);
+        filterEdit->setText(QStringLiteral("已完成"));
+        QCoreApplication::processEvents();
+        copyMdBtn->click();
+        QCoreApplication::processEvents();
+
+        const QString copied = QApplication::clipboard()->text();
+        QVERIFY(copied.contains(QStringLiteral("| A | 已完成 | 5 |")));
+        QVERIFY(!copied.contains(QStringLiteral("| B |")));
     }
 };
 

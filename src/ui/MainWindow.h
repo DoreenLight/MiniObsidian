@@ -119,6 +119,8 @@ public slots:
     void setGraphLoading(bool loading);
     void setAttachments(const QStringList& attachmentRelPaths);
     void openBaseTableTab(const miniobsidian::BaseTableResult& result);
+    QVector<QPair<QString, QString>> openBaseViews() const;
+    void updateOpenBaseTableTab(const miniobsidian::BaseTableResult& result);
     void togglePinCurrentTab();
     void splitCurrentTabRight();
     void splitCurrentTabDown();

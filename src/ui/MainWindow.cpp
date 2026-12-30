@@ -1760,6 +1760,14 @@ QWidget* MainWindow::createBookmarksPage()
     addCurrentBtn->setObjectName(QStringLiteral("SmallPillButton"));
     addCurrentBtn->setText(QStringLiteral("+ 收藏当前笔记"));
     connect(addCurrentBtn, &QToolButton::clicked, this, [this]() {
+        if (QTabWidget* tabs = activeTabs()) {
+            if (auto* bv = qobject_cast<BaseViewWidget*>(tabs->currentWidget())) {
+                if (!bv->basePath().isEmpty()) {
+                    toggleBookmarkForNote(bv->basePath());
+                    return;
+                }
+            }
+        }
         if (!m_activeRelPath.isEmpty()) {
             toggleBookmarkForNote(m_activeRelPath);
         }
@@ -1790,6 +1798,8 @@ QWidget* MainWindow::createBookmarksPage()
         if (!filePath.isEmpty()) {
             if (filePath.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive)) {
                 emit noteSelected(filePath);
+            } else if (filePath.endsWith(QStringLiteral(".base"), Qt::CaseInsensitive)) {
+                emit baseTableRequested(filePath, QString());
             } else {
                 openAttachmentTab(filePath);
             }
@@ -4289,6 +4299,44 @@ void MainWindow::openBaseTableTab(const BaseTableResult& result)
     ++m_tabSwitchGuard;
     targetPane->setCurrentIndex(existingIndex);
     --m_tabSwitchGuard;
+}
+
+QVector<QPair<QString, QString>> MainWindow::openBaseViews() const
+{
+    QVector<QPair<QString, QString>> views;
+    for (QTabWidget* pane : allPanes()) {
+        if (!pane) {
+            continue;
+        }
+        for (int i = 0; i < pane->count(); ++i) {
+            if (auto* bv = qobject_cast<BaseViewWidget*>(pane->widget(i))) {
+                const QString bp = bv->basePath();
+                if (!bp.isEmpty()) {
+                    views.append({bp, bv->viewName()});
+                }
+            }
+        }
+    }
+    return views;
+}
+
+void MainWindow::updateOpenBaseTableTab(const miniobsidian::BaseTableResult& result)
+{
+    if (result.basePath.isEmpty()) {
+        return;
+    }
+    for (QTabWidget* pane : allPanes()) {
+        if (!pane) {
+            continue;
+        }
+        for (int i = 0; i < pane->count(); ++i) {
+            if (auto* bv = qobject_cast<BaseViewWidget*>(pane->widget(i))) {
+                if (bv->basePath() == result.basePath) {
+                    bv->setBaseResult(result);
+                }
+            }
+        }
+    }
 }
 
 void MainWindow::showTagContextMenu(const QPoint& pos)

@@ -39,9 +39,23 @@ QJsonArray vaultToolSchemas()
 
     QJsonArray tools;
     QJsonObject searchProps;
-    searchProps.insert(QStringLiteral("query"), strProp(QStringLiteral("搜索关键词、#tag 或 [属性:值]")));
-    tools.append(makeTool(QStringLiteral("search_notes"), QStringLiteral("全文检索当前知识库笔记"),
+    searchProps.insert(QStringLiteral("query"),
+                       strProp(QStringLiteral("搜索关键词、#tag、path:、[属性:值]、[属性:=精确]、[属性:>=数值或日期]、[属性:empty]、-[属性:排除]")));
+    tools.append(makeTool(QStringLiteral("search_notes"), QStringLiteral("全文与属性检索当前知识库笔记"),
                           searchProps, {QStringLiteral("query")}));
+
+    QJsonObject propListProps;
+    propListProps.insert(QStringLiteral("key"),
+                         strProp(QStringLiteral("可选属性名；留空返回全库高频属性键统计，指定则返回该属性的不重复取值列表")));
+    tools.append(makeTool(QStringLiteral("list_properties"), QStringLiteral("查询全库索引属性键频次或指定属性的取值分布"),
+                          propListProps, {}));
+
+    QJsonObject baseProps;
+    baseProps.insert(QStringLiteral("baseRelPath"), strProp(QStringLiteral(".base 文件相对路径，如 资料库/任务.base")));
+    baseProps.insert(QStringLiteral("viewName"), strProp(QStringLiteral("可选视图名称，留空使用默认视图")));
+    baseProps.insert(QStringLiteral("contextRelPath"), strProp(QStringLiteral("可选上下文笔记路径，供 this.* 表达式求值")));
+    tools.append(makeTool(QStringLiteral("query_base"), QStringLiteral("执行 .base 数据库查询并返回结构化行列结果"),
+                          baseProps, {QStringLiteral("baseRelPath")}));
 
     QJsonObject readProps;
     readProps.insert(QStringLiteral("relPath"), strProp(QStringLiteral("笔记相对路径，如 资料库/目标.md")));

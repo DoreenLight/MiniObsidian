@@ -2124,6 +2124,64 @@ QString AppController::executeAiToolCall(const QString& toolName,
         return QString::fromUtf8(QJsonDocument(backlinks).toJson(QJsonDocument::Compact));
     }
 
+    if (toolName == QLatin1String("list_properties")) {
+        const QString key = args.value(QStringLiteral("key")).toString().trimmed();
+        if (key.isEmpty()) {
+            const QVector<QPair<QString, int>> stats = m_repo->listPropertyKeyStats();
+            QJsonArray arr;
+            const int limit = qMin<int>(40, stats.size());
+            for (int i = 0; i < limit; ++i) {
+                QJsonObject item;
+                item.insert(QStringLiteral("key"), stats.at(i).first);
+                item.insert(QStringLiteral("count"), stats.at(i).second);
+                arr.append(item);
+            }
+            return QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact));
+        }
+        const QStringList vals = m_repo->listPropertyValues(key, 50);
+        QJsonObject out;
+        out.insert(QStringLiteral("key"), key);
+        out.insert(QStringLiteral("values"), QJsonArray::fromStringList(vals));
+        return QString::fromUtf8(QJsonDocument(out).toJson(QJsonDocument::Compact));
+    }
+
+    if (toolName == QLatin1String("query_base")) {
+        QString cleanBase = args.value(QStringLiteral("baseRelPath")).toString().trimmed();
+        cleanBase.replace(u'\\', u'/');
+        while (cleanBase.startsWith(QStringLiteral("./"))) {
+            cleanBase = cleanBase.mid(2);
+        }
+        if (cleanBase.isEmpty() || cleanBase.startsWith(u'/') || cleanBase.contains(u':')
+            || cleanBase.split(u'/').contains(QStringLiteral(".."))
+            || !cleanBase.endsWith(QStringLiteral(".base"), Qt::CaseInsensitive)) {
+            return QStringLiteral("{\"error\":\"无效的 .base 路径\"}");
+        }
+        const QString viewName = args.value(QStringLiteral("viewName")).toString().trimmed();
+        const QString ctxPath = sanitizeRelativeNotePath(args.value(QStringLiteral("contextRelPath")).toString());
+        const BaseTableResult res = BaseQueryEngine::evaluateFile(*m_repo, cleanBase, viewName, ctxPath);
+        if (res.columns.isEmpty() && res.availableViews.isEmpty()) {
+            return QStringLiteral("{\"error\":\"未找到或无法解析数据库文件: %1\"}").arg(cleanBase);
+        }
+        QJsonObject out;
+        out.insert(QStringLiteral("basePath"), res.basePath);
+        out.insert(QStringLiteral("viewName"), res.viewName);
+        out.insert(QStringLiteral("availableViews"), QJsonArray::fromStringList(res.availableViews));
+        out.insert(QStringLiteral("columns"), QJsonArray::fromStringList(res.columns));
+        out.insert(QStringLiteral("totalRows"), res.rows.size());
+        QJsonArray rowsArr;
+        const int rowLimit = qMin<int>(30, res.rows.size());
+        for (int r = 0; r < rowLimit; ++r) {
+            QJsonObject rowObj;
+            if (r < res.rowPaths.size() && !res.rowPaths.at(r).isEmpty()) {
+                rowObj.insert(QStringLiteral("path"), res.rowPaths.at(r));
+            }
+            rowObj.insert(QStringLiteral("cells"), QJsonArray::fromStringList(res.rows.at(r)));
+            rowsArr.append(rowObj);
+        }
+        out.insert(QStringLiteral("rows"), rowsArr);
+        return QString::fromUtf8(QJsonDocument(out).toJson(QJsonDocument::Compact));
+    }
+
     if (toolName == QLatin1String("propose_file_action")) {
         const QString typeStr = args.value(QStringLiteral("type")).toString().trimmed().toLower();
         const QString target = sanitizeRelativeNotePath(args.value(QStringLiteral("targetRelPath")).toString());
@@ -2734,8 +2792,22 @@ void AppController::refreshVaultViews(bool structureChanged, bool immediateGraph
     const QVector<TagStat> tags = m_repo->listTagStats();
     m_window->setTagStats(tags);
     m_window->setPropertyKeyStats(m_repo->listPropertyKeyStats());
+    refreshOpenBaseViews();
 
     scheduleAsyncGraphRecompute(immediateGraph ? 0 : m_graphDebounceMs);
+}
+
+void AppController::refreshOpenBaseViews()
+{
+    if (!m_repo || !m_repo->isOpen() || !m_window) {
+        return;
+    }
+    const QVector<QPair<QString, QString>> openViews = m_window->openBaseViews();
+    for (const auto& entry : openViews) {
+        const BaseTableResult result =
+            BaseQueryEngine::evaluateFile(*m_repo, entry.first, entry.second, m_activeRelPath);
+        m_window->updateOpenBaseTableTab(result);
+    }
 }
 
 void AppController::scheduleAsyncGraphRecompute(int delayMs)

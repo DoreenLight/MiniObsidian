@@ -2,6 +2,8 @@
 #include "ui/Icons.h"
 
 #include <QAbstractItemView>
+#include <QApplication>
+#include <QClipboard>
 #include <QColor>
 #include <QComboBox>
 #include <QCoreApplication>
@@ -33,6 +35,7 @@
 #include <QStandardPaths>
 #include <QTableWidget>
 #include <QTableWidgetItem>
+#include <QTimer>
 #include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -256,6 +259,28 @@ void BaseViewWidget::setupUi()
     });
     header->addWidget(m_refreshBtn);
 
+    m_copyMdBtn = new QToolButton(this);
+    m_copyMdBtn->setObjectName(QStringLiteral("BaseCopyMdBtn"));
+    m_copyMdBtn->setText(QStringLiteral("复制MD"));
+    m_copyMdBtn->setToolTip(QStringLiteral("复制当前筛选结果为 Markdown 表格"));
+    m_copyMdBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_copyMdBtn, &QToolButton::clicked, this, [this]() {
+        const QString md = filteredMarkdownTable();
+        if (QClipboard* cb = QApplication::clipboard()) {
+            cb->setText(md);
+        }
+        if (m_copyMdBtn) {
+            m_copyMdBtn->setText(QStringLiteral("已复制"));
+            QPointer<QToolButton> btn(m_copyMdBtn);
+            QTimer::singleShot(1200, this, [btn]() {
+                if (btn) {
+                    btn->setText(QStringLiteral("复制MD"));
+                }
+            });
+        }
+    });
+    header->addWidget(m_copyMdBtn);
+
     m_countLabel = new QLabel(this);
     m_countLabel->setObjectName(QStringLiteral("BaseCountLabel"));
     header->addWidget(m_countLabel);
@@ -343,11 +368,11 @@ void BaseViewWidget::applyTheme()
                       "QLineEdit#BaseFilterEdit, QComboBox#BaseColumnFilterCombo { background: %3; color: %2; border: 1px solid %4; "
                       "border-radius: 5px; padding: 3px 8px; }"
                       "QLineEdit#BaseFilterEdit:focus, QComboBox#BaseColumnFilterCombo:focus { border-color: %5; }"
-                      "QToolButton#BaseTableModeBtn, QToolButton#BaseCardsModeBtn, QToolButton#BaseRefreshBtn { "
+                      "QToolButton#BaseTableModeBtn, QToolButton#BaseCardsModeBtn, QToolButton#BaseRefreshBtn, QToolButton#BaseCopyMdBtn { "
                       "background: %3; color: %6; border: 1px solid %4; border-radius: 5px; "
                       "padding: 3px 10px; font-size: 12px; }"
                       "QToolButton#BaseRefreshBtn { padding: 3px; }"
-                      "QToolButton#BaseRefreshBtn:hover { border-color: %5; }"
+                      "QToolButton#BaseRefreshBtn:hover, QToolButton#BaseCopyMdBtn:hover { border-color: %5; color: %2; }"
                       "QToolButton#BaseTableModeBtn:checked, QToolButton#BaseCardsModeBtn:checked { "
                       "background: %5; color: #ffffff; border-color: %5; font-weight: 600; }"
                       "QLabel#BaseCountLabel { color: %6; font-size: 12px; }"
@@ -379,6 +404,8 @@ void BaseViewWidget::setCardsMode(bool cards)
 
 void BaseViewWidget::setBaseResult(const BaseTableResult& result)
 {
+    const bool sameView = (!m_result.basePath.isEmpty() && m_result.basePath == result.basePath
+                           && m_result.viewName == result.viewName);
     m_result = result;
     if (m_titleLabel) {
         m_titleLabel->setText(QFileInfo(result.basePath).completeBaseName());
@@ -416,10 +443,50 @@ void BaseViewWidget::setBaseResult(const BaseTableResult& result)
         }
     }
 
-    const bool defaultCards =
-        (result.viewType.compare(QStringLiteral("cards"), Qt::CaseInsensitive) == 0);
-    setCardsMode(defaultCards);
+    if (!sameView) {
+        const bool defaultCards =
+            (result.viewType.compare(QStringLiteral("cards"), Qt::CaseInsensitive) == 0);
+        setCardsMode(defaultCards);
+    }
     rebuildFilteredViews();
+}
+
+QString BaseViewWidget::filteredMarkdownTable() const
+{
+    if (m_result.columns.isEmpty()) {
+        return QString();
+    }
+    auto escapeCell = [](QString cell) {
+        cell = cleanDisplayText(cell);
+        cell.replace(QStringLiteral("|"), QStringLiteral("\\|"));
+        cell.replace(QStringLiteral("\r"), QString());
+        cell.replace(QStringLiteral("\n"), QStringLiteral(" "));
+        return cell.trimmed();
+    };
+
+    QStringList lines;
+    QStringList headers;
+    QStringList seps;
+    for (const QString& col : m_result.columns) {
+        headers << escapeCell(col);
+        seps << QStringLiteral("---");
+    }
+    lines << QStringLiteral("| ") + headers.join(QStringLiteral(" | ")) + QStringLiteral(" |");
+    lines << QStringLiteral("| ") + seps.join(QStringLiteral(" | ")) + QStringLiteral(" |");
+
+    for (int srcRow : m_lastMatchedIndices) {
+        if (srcRow < 0 || srcRow >= m_result.rows.size()) {
+            continue;
+        }
+        const QStringList& rowData = m_result.rows.at(srcRow);
+        QStringList cells;
+        cells.reserve(m_result.columns.size());
+        for (int c = 0; c < m_result.columns.size(); ++c) {
+            cells << escapeCell(rowData.value(c));
+        }
+        lines << QStringLiteral("| ") + cells.join(QStringLiteral(" | ")) + QStringLiteral(" |");
+    }
+    return lines.join(u'\n');
 }
 
 void BaseViewWidget::rebuildFilteredViews()
@@ -464,6 +531,7 @@ void BaseViewWidget::rebuildFilteredViews()
         }
     }
 
+    m_lastMatchedIndices = matchedIndices;
     populateTable(matchedIndices);
     rebuildCards(matchedIndices);
 }

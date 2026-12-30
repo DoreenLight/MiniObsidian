@@ -35,6 +35,7 @@ public:
     void setTheme(const ThemeColors& colors);
     void setBaseResult(const BaseTableResult& result);
 
+    QString filteredMarkdownTable() const;
     QString basePath() const { return m_result.basePath; }
     QString viewName() const { return m_result.viewName; }
     bool isCardsMode() const { return m_cardsMode; }
@@ -72,6 +73,7 @@ private:
     mutable QHash<QString, QString> m_vaultFileIndex;
     ThemeColors m_colors = ThemeColors::lightTheme();
     BaseTableResult m_result;
+    QVector<int> m_lastMatchedIndices;
     bool m_cardsMode = false;
     int m_lastGridCols = 0;
 
@@ -83,6 +85,7 @@ private:
     QToolButton* m_tableModeBtn = nullptr;
     QToolButton* m_cardsModeBtn = nullptr;
     QToolButton* m_refreshBtn = nullptr;
+    QToolButton* m_copyMdBtn = nullptr;
     QLabel* m_countLabel = nullptr;
     QStackedWidget* m_stack = nullptr;
     QTableWidget* m_table = nullptr;

@@ -2524,7 +2524,7 @@ void NoteTab::setTheme(const ThemeColors& colors)
     if (m_hoverCard) {
         m_hoverCard->setStyleSheet(
             QStringLiteral("QFrame#HoverCard { background-color: %1; border: 1px solid %2; "
-                           "border-radius: 8px; }"
+                           "border-radius: 9px; }"
                            "QLabel#HoverTitle { color: %3; font-size: 13px; font-weight: 600; }"
                            "QTextBrowser#HoverBody { background: transparent; border: none; "
                            "color: %4; font-size: 11px; }"
@@ -2535,10 +2535,10 @@ void NoteTab::setTheme(const ThemeColors& colors)
     if (m_completionCard) {
         m_completionCard->setStyleSheet(
             QStringLiteral("QFrame#CompletionCard { background-color: %1; border: 1px solid %2; "
-                           "border-radius: 6px; }"
+                           "border-radius: 8px; }"
                            "QListWidget#CompletionList { background: transparent; color: %3; "
                            "font-size: 12px; outline: 0; }"
-                           "QListWidget#CompletionList::item { padding: 2px 8px; border-radius: 4px; }"
+                           "QListWidget#CompletionList::item { padding: 3px 8px; border-radius: 4px; }"
                            "QListWidget#CompletionList::item:selected { background-color: %4; "
                            "color: %5; }")
                 .arg(colors.surface.name(), colors.border.name(), colors.text.name(),

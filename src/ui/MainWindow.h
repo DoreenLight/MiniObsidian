@@ -214,6 +214,7 @@ private:
     void syncWindowControlsGeometry();
     void updateMaximizeIcon();
     void updateTabCloseVisibility(QTabWidget* tabs);
+    void showWordCountPopover();
     void applyTheme();
     void toggleTheme();
     void openThemeMenu();

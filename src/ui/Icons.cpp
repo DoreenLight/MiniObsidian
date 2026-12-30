@@ -1,5 +1,7 @@
 #include "ui/Icons.h"
 
+#include <QGuiApplication>
+#include <QIconEngine>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
@@ -311,45 +313,63 @@ void paintGeometry(QPainter& painter, UiIcon icon)
     }
 }
 
-QPixmap renderIcon(UiIcon icon, const QColor& color)
-{
-    const int canvas = 64;
-    const qreal grid = 24.0;
-    QPixmap pixmap(canvas, canvas);
-    pixmap.fill(Qt::transparent);
+class VectorIconEngine final : public QIconEngine {
+public:
+    VectorIconEngine(UiIcon icon, const QColor& baseColor)
+        : m_icon(icon), m_base(baseColor)
+    {
+        const qreal lum = 0.299 * baseColor.redF() + 0.587 * baseColor.greenF() + 0.114 * baseColor.blueF();
+        const bool lightBase = lum > 0.55;
+        m_hover = lightBase ? QColor(0x1f, 0x1f, 0x24) : QColor(0xe6, 0xe6, 0xea);
+        m_accent = lightBase ? QColor(0x6d, 0x28, 0xd9) : QColor(0xb7, 0xa6, 0xf5);
+    }
 
-    QPainter painter(&pixmap);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.scale(canvas / grid, canvas / grid);
+    void paint(QPainter* painter, const QRect& rect, QIcon::Mode mode, QIcon::State state) override
+    {
+        const int side = qMin(rect.width(), rect.height());
+        if (side <= 0) { return; }
+        QColor c = m_base;
+        if (mode == QIcon::Disabled) { c.setAlpha(100); }
+        else if (mode == QIcon::Selected && state == QIcon::On) { c = m_accent; }
+        else if (mode == QIcon::Active || state == QIcon::On) { c = m_hover; }
 
-    QPen pen(color);
-    pen.setWidthF(1.6);
-    pen.setCapStyle(Qt::RoundCap);
-    pen.setJoinStyle(Qt::RoundJoin);
-    painter.setPen(pen);
-    painter.setBrush(Qt::NoBrush);
-    paintGeometry(painter, icon);
-    return pixmap;
-}
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing, true);
+        painter->translate(rect.left() + (rect.width() - side) * 0.5,
+                           rect.top() + (rect.height() - side) * 0.5);
+        painter->scale(side / 24.0, side / 24.0);
+        QPen pen(c, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        painter->setPen(pen);
+        painter->setBrush(Qt::NoBrush);
+        paintGeometry(*painter, m_icon);
+        painter->restore();
+    }
+
+    QPixmap pixmap(const QSize& size, QIcon::Mode mode, QIcon::State state) override
+    {
+        const qreal dpr = qGuiApp ? qMax<qreal>(1.0, qGuiApp->devicePixelRatio()) : 2.0;
+        QPixmap pm(qRound(size.width() * dpr), qRound(size.height() * dpr));
+        pm.fill(Qt::transparent);
+        pm.setDevicePixelRatio(dpr);
+        QPainter p(&pm);
+        paint(&p, QRect(QPoint(0, 0), size), mode, state);
+        return pm;
+    }
+
+    QIconEngine* clone() const override { return new VectorIconEngine(*this); }
+
+private:
+    UiIcon m_icon;
+    QColor m_base;
+    QColor m_hover;
+    QColor m_accent;
+};
 
 } // namespace
 
 QIcon makeIcon(UiIcon icon, const QColor& color)
 {
-    // Hover / accent variants follow the base tone so the same call works on
-    // both the dark and the light theme.
-    const qreal luminance =
-        0.299 * color.redF() + 0.587 * color.greenF() + 0.114 * color.blueF();
-    const bool lightBase = luminance > 0.55;
-    const QColor hover = lightBase ? QColor(0x1f, 0x1f, 0x24) : QColor(0xe6, 0xe6, 0xea);
-    const QColor accent = lightBase ? QColor(0x6d, 0x28, 0xd9) : QColor(0xb7, 0xa6, 0xf5);
-
-    QIcon result;
-    result.addPixmap(renderIcon(icon, color), QIcon::Normal, QIcon::Off);
-    result.addPixmap(renderIcon(icon, hover), QIcon::Normal, QIcon::On);
-    result.addPixmap(renderIcon(icon, hover), QIcon::Active, QIcon::Off);
-    result.addPixmap(renderIcon(icon, accent), QIcon::Selected, QIcon::On);
-    return result;
+    return QIcon(new VectorIconEngine(icon, color));
 }
 
 } // namespace miniobsidian

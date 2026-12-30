@@ -378,12 +378,15 @@ QTabBar#RightTabBar::tab { padding: 4px 10px; font-size: 11px; }
 #GraphPill:hover { color: @text@; }
 #GraphPill:checked { color: @link@; border-color: @link@; }
 QSplitter::handle { background-color: @border@; }
+QSplitter::handle:hover, QSplitter::handle:pressed { background-color: @accent@; }
 QPushButton { background-color: @hover@; color: @text@; border: 1px solid @border@; border-radius: 4px; padding: 3px 10px; }
 QPushButton:hover { background-color: @selected@; }
-QMenu { background-color: @menuBg@; border: 1px solid @border@; padding: 4px; }
-QMenu::item { padding: 5px 18px; color: @text@; }
-QMenu::item:selected { background-color: @hover@; }
+QMenu { background-color: @menuBg@; border: 1px solid @border@; border-radius: 8px; padding: 5px; }
+QMenu::item { padding: 5px 18px 5px 14px; border-radius: 5px; color: @text@; }
+QMenu::item:selected { background-color: @hover@; color: @title@; }
 QMenu::separator { height: 1px; background-color: @border@; margin: 4px 8px; }
+QLabel#StatusLabel:hover { background-color: @hover@; color: @text@; border-radius: 4px; }
+#StatusStatsCard { background-color: @menuBg@; border: 1px solid @border@; border-radius: 8px; }
 QScrollBar:vertical { background: transparent; width: 7px; margin: 0; }
 QScrollBar::handle:vertical { background: @scroll@; min-height: 24px; border-radius: 3px; }
 QScrollBar::handle:vertical:hover { background: @muted@; }
@@ -915,7 +918,7 @@ void MainWindow::setupUi()
     m_rightPanel = createRightPanel();
 
     m_mainSplitter = new QSplitter(Qt::Horizontal, m_windowRoot);
-    m_mainSplitter->setHandleWidth(1);
+    m_mainSplitter->setHandleWidth(2);
     m_mainSplitter->setChildrenCollapsible(false);
     m_mainSplitter->addWidget(m_leftSidebar);
     m_mainSplitter->addWidget(workspaceWidget);
@@ -949,6 +952,8 @@ void MainWindow::setupUi()
 
     m_statusLabel = new QLabel(barrier);
     m_statusLabel->setObjectName(QStringLiteral("StatusLabel"));
+    m_statusLabel->setCursor(Qt::PointingHandCursor);
+    m_statusLabel->installEventFilter(this);
 
     m_statusSyncLabel = new QLabel(barrier);
     m_statusSyncLabel->setObjectName(QStringLiteral("StatusSyncLabel"));
@@ -1831,7 +1836,7 @@ QWidget* MainWindow::createRightPanel()
 
     m_rightSplitter = new QSplitter(Qt::Vertical, panel);
     m_rightSplitter->setObjectName(QStringLiteral("RightSplitter"));
-    m_rightSplitter->setHandleWidth(1);
+    m_rightSplitter->setHandleWidth(2);
     m_rightSplitter->setChildrenCollapsible(false);
 
     // Top half: Backlinks / Outgoing / Tags / Outline
@@ -2347,6 +2352,10 @@ QWidget* MainWindow::createAiPage()
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event)
 {
+    if (watched == m_statusLabel && event && event->type() == QEvent::MouseButtonRelease) {
+        showWordCountPopover();
+        return true;
+    }
     if (auto* bar = qobject_cast<QTabBar*>(watched)) {
         if (event->type() == QEvent::HoverEnter || event->type() == QEvent::HoverMove) {
             const int idx = bar->tabAt(static_cast<QHoverEvent*>(event)->position().toPoint());
@@ -4564,6 +4573,51 @@ void MainWindow::updateStatusBar()
                                        : (m_vaultSyncStatus.isEmpty() ? QStringLiteral("已同步")
                                                                       : m_vaultSyncStatus));
     }
+}
+
+void MainWindow::showWordCountPopover()
+{
+    if (!m_statusLabel) { return; }
+    int nonEmptyLines = 0, paragraphs = 0;
+    bool inPara = false;
+    if (NoteTab* tab = currentNoteTab()) {
+        for (const QString& line : tab->content().split(QLatin1Char('\n'))) {
+            if (line.trimmed().isEmpty()) {
+                inPara = false;
+            } else {
+                ++nonEmptyLines;
+                if (!inPara) { ++paragraphs; inPara = true; }
+            }
+        }
+    }
+    const int mins = m_wordCount > 0 ? qMax(1, (m_wordCount + 219) / 220) : 0;
+    auto* pop = new QFrame(this, Qt::Popup | Qt::FramelessWindowHint);
+    pop->setObjectName(QStringLiteral("StatusStatsCard"));
+    pop->setAttribute(Qt::WA_DeleteOnClose, true);
+    auto* form = new QFormLayout(pop);
+    form->setContentsMargins(12, 10, 14, 10);
+    form->setSpacing(5);
+    form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    auto addStat = [&](const QString& k, const QString& v) {
+        auto* kl = new QLabel(k, pop);
+        kl->setStyleSheet(QStringLiteral("color: %1; font-size: 11px;").arg(m_colors.muted.name()));
+        auto* vl = new QLabel(v, pop);
+        vl->setStyleSheet(QStringLiteral("color: %1; font-size: 11.5px; font-weight: 600;").arg(m_colors.titleColor().name()));
+        form->addRow(kl, vl);
+    };
+    addStat(QStringLiteral("词数"), QString::number(m_wordCount));
+    addStat(QStringLiteral("字符数"), QString::number(m_charCount));
+    addStat(QStringLiteral("非空行数"), QString::number(nonEmptyLines));
+    addStat(QStringLiteral("段落数"), QString::number(paragraphs));
+    addStat(QStringLiteral("预计阅读"), mins > 0 ? QStringLiteral("%1 分钟").arg(mins) : QStringLiteral("< 1 分钟"));
+    addStat(QStringLiteral("出链 / 反链"), QStringLiteral("%1 / %2").arg(m_outgoingCount).arg(m_incomingCount));
+    pop->adjustSize();
+    const QPoint anchor = m_statusLabel->mapToGlobal(QPoint(0, 0));
+    const int popX = qBound(8, anchor.x() + m_statusLabel->width() - pop->width(),
+                            this->x() + width() - pop->width() - 8);
+    const int popY = qMax(8, anchor.y() - pop->height() - 6);
+    pop->move(popX, popY);
+    pop->show();
 }
 
 void MainWindow::openQuickSwitcher()

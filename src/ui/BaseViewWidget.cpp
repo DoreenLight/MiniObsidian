@@ -1,4 +1,5 @@
 #include "ui/BaseViewWidget.h"
+#include "ui/Icons.h"
 
 #include <QAbstractItemView>
 #include <QColor>
@@ -209,6 +210,17 @@ void BaseViewWidget::setupUi()
     });
     header->addWidget(m_filterEdit);
 
+    m_colFilterCombo = new QComboBox(this);
+    m_colFilterCombo->setObjectName(QStringLiteral("BaseColumnFilterCombo"));
+    m_colFilterCombo->setMinimumWidth(88);
+    m_colFilterCombo->setMaximumWidth(140);
+    m_colFilterCombo->setToolTip(QStringLiteral("限定关键词筛选的作用列"));
+    m_colFilterCombo->addItem(QStringLiteral("全部列"), -1);
+    connect(m_colFilterCombo, &QComboBox::currentIndexChanged, this, [this](int) {
+        rebuildFilteredViews();
+    });
+    header->addWidget(m_colFilterCombo);
+
     header->addStretch(1);
 
     m_tableModeBtn = new QToolButton(this);
@@ -226,6 +238,23 @@ void BaseViewWidget::setupUi()
     m_cardsModeBtn->setCursor(Qt::PointingHandCursor);
     connect(m_cardsModeBtn, &QToolButton::clicked, this, [this]() { setCardsMode(true); });
     header->addWidget(m_cardsModeBtn);
+
+    m_refreshBtn = new QToolButton(this);
+    m_refreshBtn->setObjectName(QStringLiteral("BaseRefreshBtn"));
+    m_refreshBtn->setIcon(makeIcon(UiIcon::Reload, m_colors.muted));
+    m_refreshBtn->setIconSize(QSize(14, 14));
+    m_refreshBtn->setFixedSize(26, 26);
+    m_refreshBtn->setToolTip(QStringLiteral("重新查询当前视图"));
+    m_refreshBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_refreshBtn, &QToolButton::clicked, this, [this]() {
+        if (!m_result.basePath.isEmpty()) {
+            const QString viewName = m_viewCombo && !m_viewCombo->currentText().isEmpty()
+                ? m_viewCombo->currentText()
+                : m_result.viewName;
+            emit viewRequested(m_result.basePath, viewName);
+        }
+    });
+    header->addWidget(m_refreshBtn);
 
     m_countLabel = new QLabel(this);
     m_countLabel->setObjectName(QStringLiteral("BaseCountLabel"));
@@ -311,12 +340,14 @@ void BaseViewWidget::applyTheme()
 
     setStyleSheet(QStringLiteral(
                       "QWidget#BaseTableTab { background: %1; color: %2; }"
-                      "QLineEdit#BaseFilterEdit { background: %3; color: %2; border: 1px solid %4; "
+                      "QLineEdit#BaseFilterEdit, QComboBox#BaseColumnFilterCombo { background: %3; color: %2; border: 1px solid %4; "
                       "border-radius: 5px; padding: 3px 8px; }"
-                      "QLineEdit#BaseFilterEdit:focus { border-color: %5; }"
-                      "QToolButton#BaseTableModeBtn, QToolButton#BaseCardsModeBtn { "
+                      "QLineEdit#BaseFilterEdit:focus, QComboBox#BaseColumnFilterCombo:focus { border-color: %5; }"
+                      "QToolButton#BaseTableModeBtn, QToolButton#BaseCardsModeBtn, QToolButton#BaseRefreshBtn { "
                       "background: %3; color: %6; border: 1px solid %4; border-radius: 5px; "
                       "padding: 3px 10px; font-size: 12px; }"
+                      "QToolButton#BaseRefreshBtn { padding: 3px; }"
+                      "QToolButton#BaseRefreshBtn:hover { border-color: %5; }"
                       "QToolButton#BaseTableModeBtn:checked, QToolButton#BaseCardsModeBtn:checked { "
                       "background: %5; color: #ffffff; border-color: %5; font-weight: 600; }"
                       "QLabel#BaseCountLabel { color: %6; font-size: 12px; }"
@@ -324,6 +355,9 @@ void BaseViewWidget::applyTheme()
                       "QFrame#BaseCardFrame:hover { border-color: %5; }"
                       "QScrollArea#BaseCardsScroll { background: transparent; }")
                       .arg(editorHex, textHex, surfaceHex, borderHex, accentHex, mutedHex));
+    if (m_refreshBtn) {
+        m_refreshBtn->setIcon(makeIcon(UiIcon::Reload, m_colors.muted));
+    }
 }
 
 void BaseViewWidget::setCardsMode(bool cards)
@@ -364,6 +398,24 @@ void BaseViewWidget::setBaseResult(const BaseTableResult& result)
         }
     }
 
+    if (m_colFilterCombo) {
+        const QString prevColText = m_colFilterCombo->currentIndex() > 0
+            ? m_colFilterCombo->currentText()
+            : QString();
+        const QSignalBlocker blocker(m_colFilterCombo);
+        m_colFilterCombo->clear();
+        m_colFilterCombo->addItem(QStringLiteral("全部列"), -1);
+        for (int c = 0; c < result.columns.size(); ++c) {
+            m_colFilterCombo->addItem(result.columns.at(c), c);
+        }
+        if (!prevColText.isEmpty()) {
+            const int prevIdx = m_colFilterCombo->findText(prevColText);
+            if (prevIdx > 0) {
+                m_colFilterCombo->setCurrentIndex(prevIdx);
+            }
+        }
+    }
+
     const bool defaultCards =
         (result.viewType.compare(QStringLiteral("cards"), Qt::CaseInsensitive) == 0);
     setCardsMode(defaultCards);
@@ -373,6 +425,7 @@ void BaseViewWidget::setBaseResult(const BaseTableResult& result)
 void BaseViewWidget::rebuildFilteredViews()
 {
     const QString needle = m_filterEdit ? m_filterEdit->text().trimmed() : QString();
+    const int filterCol = m_colFilterCombo ? m_colFilterCombo->currentData().toInt() : -1;
     QVector<int> matchedIndices;
     matchedIndices.reserve(m_result.rows.size());
     for (int r = 0; r < m_result.rows.size(); ++r) {
@@ -381,15 +434,20 @@ void BaseViewWidget::rebuildFilteredViews()
             continue;
         }
         bool hit = false;
-        for (const QString& cell : m_result.rows.at(r)) {
-            if (cell.contains(needle, Qt::CaseInsensitive)) {
-                hit = true;
-                break;
+        const QStringList& row = m_result.rows.at(r);
+        if (filterCol >= 0 && filterCol < m_result.columns.size()) {
+            hit = row.value(filterCol).contains(needle, Qt::CaseInsensitive);
+        } else {
+            for (const QString& cell : row) {
+                if (cell.contains(needle, Qt::CaseInsensitive)) {
+                    hit = true;
+                    break;
+                }
             }
-        }
-        if (!hit && r < m_result.rowPaths.size()
-            && m_result.rowPaths.at(r).contains(needle, Qt::CaseInsensitive)) {
-            hit = true;
+            if (!hit && r < m_result.rowPaths.size()
+                && m_result.rowPaths.at(r).contains(needle, Qt::CaseInsensitive)) {
+                hit = true;
+            }
         }
         if (hit) {
             matchedIndices.append(r);
@@ -419,6 +477,19 @@ void BaseViewWidget::populateTable(const QVector<int>& rowIndices)
     m_table->clear();
     m_table->setColumnCount(m_result.columns.size());
     m_table->setHorizontalHeaderLabels(m_result.columns);
+
+    const QString rh = m_result.rowHeight.trimmed().toLower();
+    int targetRowHeight = 0;
+    if (rh == QLatin1String("tall")) {
+        targetRowHeight = 56;
+    } else if (rh == QLatin1String("medium")) {
+        targetRowHeight = 38;
+    } else if (rh == QLatin1String("short")) {
+        targetRowHeight = 28;
+    }
+    m_table->setWordWrap(targetRowHeight > 0);
+    m_table->verticalHeader()->setDefaultSectionSize(targetRowHeight > 0 ? targetRowHeight : 30);
+
     m_table->setRowCount(rowIndices.size());
 
     for (int outRow = 0; outRow < rowIndices.size(); ++outRow) {
@@ -434,8 +505,17 @@ void BaseViewWidget::populateTable(const QVector<int>& rowIndices)
             }
             m_table->setItem(outRow, c, item);
         }
+        if (targetRowHeight > 0) {
+            m_table->setRowHeight(outRow, targetRowHeight);
+        }
     }
     m_table->resizeColumnsToContents();
+    for (int c = 0; c < m_result.columns.size() && c < m_result.columnWidths.size(); ++c) {
+        const int hintWidth = m_result.columnWidths.at(c);
+        if (hintWidth > 0) {
+            m_table->setColumnWidth(c, qBound(48, hintWidth, 640));
+        }
+    }
     m_table->setSortingEnabled(true);
 }
 

@@ -916,6 +916,21 @@ private slots:
         QVERIFY(hasMultiTagNote);
         QVERIFY(hasQtTagNode);
     }
+
+    void testPhaseDPropertySearchOperators()
+    {
+        DefaultKnowledgeEngine engine;
+        const QString q = QStringLiteral(
+            "[评分:>=4] [状态：未整理] -[状态:已整理] -[journal] 关键词");
+        const SearchQuerySpec spec = engine.parseSearchQuery(q);
+        QCOMPARE(spec.includeTerms, QStringList({QStringLiteral("关键词")}));
+        QCOMPARE(spec.propertyFilters.size(), 2);
+        QCOMPARE(spec.propertyFilters.at(0), qMakePair(QStringLiteral("评分"), QStringLiteral(">=4")));
+        QCOMPARE(spec.propertyFilters.at(1), qMakePair(QStringLiteral("状态"), QStringLiteral("未整理")));
+        QCOMPARE(spec.excludedPropertyFilters.size(), 2);
+        QCOMPARE(spec.excludedPropertyFilters.at(0), qMakePair(QStringLiteral("状态"), QStringLiteral("已整理")));
+        QCOMPARE(spec.excludedPropertyFilters.at(1), qMakePair(QStringLiteral("journal"), QString()));
+    }
 };
 
 QTEST_GUILESS_MAIN(TestCore)

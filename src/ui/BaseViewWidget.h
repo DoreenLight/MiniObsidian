@@ -79,8 +79,10 @@ private:
     QWidget* m_viewComboWrap = nullptr;
     QComboBox* m_viewCombo = nullptr;
     QLineEdit* m_filterEdit = nullptr;
+    QComboBox* m_colFilterCombo = nullptr;
     QToolButton* m_tableModeBtn = nullptr;
     QToolButton* m_cardsModeBtn = nullptr;
+    QToolButton* m_refreshBtn = nullptr;
     QLabel* m_countLabel = nullptr;
     QStackedWidget* m_stack = nullptr;
     QTableWidget* m_table = nullptr;

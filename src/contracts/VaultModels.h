@@ -101,6 +101,7 @@ struct SearchQuerySpec {
     QString titleFilter = {};      // title:keyword
     bool caseSensitive = false;
     QVector<QPair<QString, QString>> propertyFilters = {}; // [key:value] or [key]
+    QVector<QPair<QString, QString>> excludedPropertyFilters = {}; // -[key:value] or -[key]
     bool useRegex = false;
 };
 
@@ -117,6 +118,8 @@ struct BaseTableResult {
     double imageAspectRatio = 0.75;             // height / width ratio
     int cardSize = 200;                         // card width px
     QStringList rowImages = {};                 // per-row image/color value
+    QVector<int> columnWidths = {};             // per-column width hints from .base columnSize
+    QString rowHeight = {};                     // "short", "medium", "tall"
 };
 
 struct UnlinkedMention {

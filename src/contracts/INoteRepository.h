@@ -133,6 +133,15 @@ public:
     }
 
     virtual QHash<QString, QMap<QString, QString>> listAllNoteProperties() const { return {}; }
+
+    virtual QVector<QPair<QString, int>> listPropertyKeyStats() const { return {}; }
+
+    virtual QStringList listPropertyValues(const QString& key, int limit = 50) const
+    {
+        Q_UNUSED(key);
+        Q_UNUSED(limit);
+        return {};
+    }
 };
 
 } // namespace miniobsidian

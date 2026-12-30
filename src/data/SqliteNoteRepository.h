@@ -75,6 +75,8 @@ public:
 
     QMap<QString, QString> getNoteProperties(const QString& relPath) const override;
     QHash<QString, QMap<QString, QString>> listAllNoteProperties() const override;
+    QVector<QPair<QString, int>> listPropertyKeyStats() const override;
+    QStringList listPropertyValues(const QString& key, int limit = 50) const override;
 
     bool beginBulkIndex(QString* errorMsg = nullptr);
     bool endBulkIndex(QString* errorMsg = nullptr);

@@ -17,18 +17,34 @@ QString escaped(QString text)
 SearchQuerySpec normalized(SearchQuerySpec spec)
 {
     if (spec.includeTerms.isEmpty() && spec.excludeTerms.isEmpty() && spec.pathPrefix.isEmpty()
-        && spec.titleFilter.isEmpty() && spec.tagFilters.isEmpty() && spec.propertyFilters.isEmpty()) {
-        static const QRegularExpression token(R"rx((?:[^"\[\s]+|"[^"]*"|\[[^\]]*\])+)rx");
+        && spec.titleFilter.isEmpty() && spec.tagFilters.isEmpty() && spec.propertyFilters.isEmpty()
+        && spec.excludedPropertyFilters.isEmpty()) {
+        static const QRegularExpression token(R"rx((?:-?\[[^\]]*\]|[^"\[\s]+|"[^"]*")+)rx");
         auto tokens = token.globalMatch(spec.rawQuery);
         while (tokens.hasNext()) {
             const auto part = tokens.next().captured();
-            if (part.startsWith('[') && part.endsWith(']') && part.size() >= 3) {
-                const auto inner = part.mid(1, part.size() - 2).trimmed();
-                const int colon = inner.indexOf(':');
+            const bool negBracket = part.startsWith(QStringLiteral("-[")) && part.endsWith(']');
+            if ((part.startsWith('[') && part.endsWith(']') && part.size() >= 3) || negBracket) {
+                const int offset = negBracket ? 2 : 1;
+                const auto inner = part.mid(offset, part.size() - offset - 1).trimmed();
+                const int asciiColon = inner.indexOf(':');
+                const int fullColon = inner.indexOf(QChar(0xFF1A));
+                const int colon = (asciiColon > 0 && (fullColon <= 0 || asciiColon < fullColon))
+                    ? asciiColon
+                    : fullColon;
                 const auto key = (colon > 0 ? inner.left(colon) : inner).trimmed();
-                const auto val = (colon > 0 ? inner.mid(colon + 1) : QString()).trimmed().remove('"');
-                if (!key.isEmpty())
-                    spec.propertyFilters.append(qMakePair(key, val));
+                auto val = (colon > 0 ? inner.mid(colon + 1) : QString()).trimmed();
+                if (val.size() >= 2 && ((val.startsWith('"') && val.endsWith('"'))
+                                        || (val.startsWith('\'') && val.endsWith('\'')))) {
+                    val = val.mid(1, val.size() - 2);
+                }
+                if (!key.isEmpty()) {
+                    if (negBracket) {
+                        spec.excludedPropertyFilters.append(qMakePair(key, val));
+                    } else {
+                        spec.propertyFilters.append(qMakePair(key, val));
+                    }
+                }
                 continue;
             }
             if (!part.startsWith('-') && part.startsWith('/') && part.endsWith('/') && part.size() >= 3) {
@@ -57,6 +73,79 @@ SearchQuerySpec normalized(SearchQuerySpec spec)
         list->removeDuplicates();
     }
     return spec;
+}
+
+void appendPropertyCondition(QStringList& where,
+                             QVariantList& args,
+                             const QPair<QString, QString>& prop,
+                             bool caseSensitive,
+                             bool negate)
+{
+    const QString keyClause = caseSensitive ? QStringLiteral("key=?")
+                                            : QStringLiteral("key=? COLLATE NOCASE");
+    const QString val = prop.second.trimmed();
+    QString valClause;
+    QVariantList valArgs;
+
+    if (val.isEmpty()) {
+        // Presence check only
+    } else if (val.compare(QStringLiteral("empty"), Qt::CaseInsensitive) == 0) {
+        // Absent key OR blank value counts as empty; -[key:empty] requires non-empty value.
+        const QString nonEmptySql = keyClause + QStringLiteral(" AND trim(value)<>''");
+        where << (negate
+                      ? QStringLiteral("EXISTS (SELECT 1 FROM note_properties WHERE path=n.path AND %1)").arg(nonEmptySql)
+                      : QStringLiteral("NOT EXISTS (SELECT 1 FROM note_properties WHERE path=n.path AND %1)").arg(nonEmptySql));
+        args << prop.first;
+        return;
+    } else if (val.startsWith('=')) {
+        const QString exact = val.mid(1).trimmed();
+        valClause = caseSensitive ? QStringLiteral("value=?")
+                                  : QStringLiteral("value=? COLLATE NOCASE");
+        valArgs << exact;
+    } else {
+        QString op;
+        QString rhs;
+        for (const QString& candidateOp : {QStringLiteral(">="), QStringLiteral("<="),
+                                          QStringLiteral(">"), QStringLiteral("<")}) {
+            if (val.startsWith(candidateOp)) {
+                op = candidateOp;
+                rhs = val.mid(candidateOp.size()).trimmed();
+                break;
+            }
+        }
+        if (!op.isEmpty() && !rhs.isEmpty()) {
+            bool isNum = false;
+            const double numVal = rhs.toDouble(&isNum);
+            if (isNum) {
+                valClause = QStringLiteral(
+                    "(trim(value)<>'' AND (value GLOB '[0-9]*' OR value GLOB '-[0-9]*' OR value GLOB '+[0-9]*' OR value GLOB '.[0-9]*') "
+                    "AND CAST(value AS REAL) %1 ?)").arg(op);
+                valArgs << numVal;
+            } else {
+                valClause = caseSensitive
+                    ? QStringLiteral("(trim(value)<>'' AND value %1 ?)").arg(op)
+                    : QStringLiteral("(trim(value)<>'' AND value %1 ? COLLATE NOCASE)").arg(op);
+                valArgs << rhs;
+            }
+        } else if (caseSensitive) {
+            valClause = QStringLiteral("instr(value,?)>0");
+            valArgs << val;
+        } else {
+            valClause = QStringLiteral("value LIKE ? ESCAPE '!'");
+            valArgs << (QStringLiteral("%") + escaped(val) + QStringLiteral("%"));
+        }
+    }
+
+    const QString innerSql = valClause.isEmpty()
+        ? keyClause
+        : (keyClause + QStringLiteral(" AND ") + valClause);
+    where << (negate
+                  ? QStringLiteral("NOT EXISTS (SELECT 1 FROM note_properties WHERE path=n.path AND %1)").arg(innerSql)
+                  : QStringLiteral("EXISTS (SELECT 1 FROM note_properties WHERE path=n.path AND %1)").arg(innerSql));
+    args << prop.first;
+    for (const QVariant& va : valArgs) {
+        args << va;
+    }
 }
 
 void collectMatches(SearchHit& hit, const QString& body, const QStringList& terms,
@@ -196,16 +285,10 @@ QVector<SearchHit> SqliteNoteRepository::searchNotesAdvanced(const SearchQuerySp
         args << tag;
     }
     for (const auto& prop : spec.propertyFilters) {
-        if (prop.second.isEmpty()) {
-            where << "EXISTS (SELECT 1 FROM note_properties WHERE path=n.path AND key=?)";
-            args << prop.first;
-        } else if (spec.caseSensitive) {
-            where << "EXISTS (SELECT 1 FROM note_properties WHERE path=n.path AND key=? AND instr(value,?)>0)";
-            args << prop.first << prop.second;
-        } else {
-            where << "EXISTS (SELECT 1 FROM note_properties WHERE path=n.path AND key=? AND value LIKE ? ESCAPE '!')";
-            args << prop.first << ("%" + escaped(prop.second) + "%");
-        }
+        appendPropertyCondition(where, args, prop, spec.caseSensitive, false);
+    }
+    for (const auto& prop : spec.excludedPropertyFilters) {
+        appendPropertyCondition(where, args, prop, spec.caseSensitive, true);
     }
     if (!spec.pathPrefix.isEmpty()) {
         where << (spec.caseSensitive ? "instr(n.path,?)=1" : "n.path LIKE ? ESCAPE '!'");

@@ -1000,6 +1000,40 @@ QHash<QString, QMap<QString, QString>> SqliteNoteRepository::listAllNoteProperti
     return result;
 }
 
+QVector<QPair<QString, int>> SqliteNoteRepository::listPropertyKeyStats() const
+{
+    QVector<QPair<QString, int>> result;
+    if (isOpen()) {
+        auto q = query(m_db,
+                       "SELECT key, COUNT(DISTINCT path) AS cnt "
+                       "FROM note_properties "
+                       "GROUP BY key "
+                       "ORDER BY cnt DESC, key ASC");
+        while (q.next()) {
+            result.append(qMakePair(q.value(0).toString(), q.value(1).toInt()));
+        }
+    }
+    return result;
+}
+
+QStringList SqliteNoteRepository::listPropertyValues(const QString& key, int limit) const
+{
+    QStringList result;
+    const QString cleanKey = key.trimmed();
+    if (!isOpen() || cleanKey.isEmpty() || limit <= 0) {
+        return result;
+    }
+    auto q = query(m_db,
+                   "SELECT DISTINCT value FROM note_properties "
+                   "WHERE key=? COLLATE NOCASE AND trim(value)<>'' "
+                   "ORDER BY value ASC LIMIT ?",
+                   {cleanKey, limit});
+    while (q.next()) {
+        result.append(q.value(0).toString());
+    }
+    return result;
+}
+
 bool SqliteNoteRepository::createFolder(const QString& relFolder, QString* error)
 {
     if (!isOpen())

@@ -36,6 +36,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
 #include <QPlainTextEdit>
 #include <QRegularExpression>
 #include <QSettings>
@@ -3024,6 +3025,113 @@ private slots:
         } else {
             qputenv("MINIOBSIDIAN_FORCE_SESSION_STORE", prevEnv);
         }
+    }
+
+    void testPhaseDPropertySearchAndBaseView()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString vault = dir.path();
+
+        auto writeVaultFile = [&](const QString& relPath, const QByteArray& bytes) {
+            const QString abs = vault + QLatin1Char('/') + relPath;
+            QVERIFY(QDir().mkpath(QFileInfo(abs).absolutePath()));
+            QFile f(abs);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write(bytes);
+        };
+
+        writeVaultFile(QStringLiteral("高分笔记.md"),
+                       QByteArray("---\n状态: 进行中\n评分: 5\n---\n\n# 高分笔记\n内容正文\n"));
+        writeVaultFile(QStringLiteral("低分笔记.md"),
+                       QByteArray("---\n状态: 进行中\n评分: 2\n---\n\n# 低分笔记\n内容正文\n"));
+        writeVaultFile(QStringLiteral("归档笔记.md"),
+                       QByteArray("---\n状态: 归档\n评分: 5\n---\n\n# 归档笔记\n内容正文\n"));
+        writeVaultFile(QStringLiteral("汇总.base"),
+                       QByteArray("views:\n"
+                                  "  - type: table\n"
+                                  "    name: 全部\n"
+                                  "    rowHeight: medium\n"
+                                  "    columnSize:\n"
+                                  "      file.name: 175\n"
+                                  "      状态: 110\n"
+                                  "    order:\n"
+                                  "      - file.name\n"
+                                  "      - 状态\n"
+                                  "      - 评分\n"
+                                  "    sort:\n"
+                                  "      - property: file.name\n"
+                                  "        direction: ASC\n"));
+
+        miniobsidian::MainWindow window;
+        auto repo = std::make_unique<miniobsidian::SqliteNoteRepository>();
+        auto engine = std::make_unique<miniobsidian::DefaultKnowledgeEngine>();
+        miniobsidian::AppController controller(std::move(repo), std::move(engine), &window);
+        emit window.openVaultRequested(vault);
+        QCoreApplication::processEvents();
+
+        // 1. SearchPropButton menu exposes indexed property keys and syntax templates
+        auto* propBtn = window.findChild<QToolButton*>(QStringLiteral("SearchPropButton"));
+        auto* searchEdit = window.findChild<QLineEdit*>(QStringLiteral("SearchInput"));
+        auto* searchTree = window.findChild<QTreeWidget*>(QStringLiteral("SearchTree"));
+        QVERIFY(propBtn != nullptr);
+        QVERIFY(searchEdit != nullptr);
+        QVERIFY(searchTree != nullptr);
+        QVERIFY(propBtn->menu() != nullptr);
+
+        QStringList menuLabels;
+        QAction* ratingAction = nullptr;
+        for (QAction* act : propBtn->menu()->actions()) {
+            menuLabels << act->text();
+            if (act->text().startsWith(QStringLiteral("[评分:]"))) {
+                ratingAction = act;
+            }
+        }
+        QVERIFY(ratingAction != nullptr);
+        QVERIFY(menuLabels.contains(QStringLiteral("排除条件 -[属性:排除值]")));
+
+        ratingAction->trigger();
+        QCoreApplication::processEvents();
+        QCOMPARE(searchEdit->text(), QStringLiteral("[评分:]"));
+
+        // 2. End-to-end property comparison & exclusion search via AppController
+        emit window.searchRequested(QStringLiteral("[评分:>=4] -[状态:归档]"), QString());
+        QCoreApplication::processEvents();
+        QCOMPARE(searchTree->topLevelItemCount(), 1);
+        QCOMPARE(searchTree->topLevelItem(0)->data(0, Qt::UserRole).toString(),
+                 QStringLiteral("高分笔记.md"));
+
+        // 3. BaseViewWidget applies columnWidths, rowHeight (medium=38) and column filter
+        emit window.baseTableRequested(QStringLiteral("汇总.base"), QStringLiteral("全部"));
+        QCoreApplication::processEvents();
+
+        auto* baseView = window.findChild<miniobsidian::BaseViewWidget*>(QStringLiteral("BaseTableTab"));
+        QVERIFY(baseView != nullptr);
+        auto* baseTable = baseView->findChild<QTableWidget*>(QStringLiteral("BaseTableWidget"));
+        auto* colCombo = baseView->findChild<QComboBox*>(QStringLiteral("BaseColumnFilterCombo"));
+        auto* filterEdit = baseView->findChild<QLineEdit*>(QStringLiteral("BaseFilterEdit"));
+        QVERIFY(baseTable != nullptr);
+        QVERIFY(colCombo != nullptr);
+        QVERIFY(filterEdit != nullptr);
+
+        QCOMPARE(baseTable->rowCount(), 3);
+        QCOMPARE(baseTable->columnWidth(0), 175);
+        QCOMPARE(baseTable->columnWidth(1), 110);
+        QCOMPARE(baseTable->rowHeight(0), 38);
+
+        // Selecting column "状态" and typing "归档" narrows table to only 归档笔记
+        const int stateColIdx = colCombo->findText(QStringLiteral("状态"));
+        QVERIFY(stateColIdx > 0);
+        colCombo->setCurrentIndex(stateColIdx);
+        filterEdit->setText(QStringLiteral("归档"));
+        QCoreApplication::processEvents();
+        QCOMPARE(baseTable->rowCount(), 1);
+        QCOMPARE(baseTable->item(0, 0)->text(), QStringLiteral("归档笔记"));
+
+        // Typing "5" while locked to "状态" matches 0 rows (评分=5 is not in 状态)
+        filterEdit->setText(QStringLiteral("5"));
+        QCoreApplication::processEvents();
+        QCOMPARE(baseTable->rowCount(), 0);
     }
 };
 

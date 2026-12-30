@@ -898,6 +898,166 @@ private slots:
         QCOMPARE(cardRes.rowImages.size(), 1);
         QCOMPARE(cardRes.rowImages.first(), QStringLiteral("#91D6FF"));
     }
+
+    void testPhaseDPropertySearchAndBaseQuery()
+    {
+        ParsedNote target;
+        target.title = QStringLiteral("参考母本");
+        QVERIFY(repo.createNote(QStringLiteral("参考母本.md"), QStringLiteral("# 参考母本\n"), target));
+
+        ParsedNote n1;
+        n1.title = QStringLiteral("精选高分");
+        n1.tags = {QStringLiteral("笔记")};
+        n1.frontmatter.insert(QStringLiteral("状态"), QStringLiteral("进行中"));
+        n1.frontmatter.insert(QStringLiteral("评分"), QStringLiteral("4.8"));
+        n1.frontmatter.insert(QStringLiteral("日期"), QStringLiteral("2026-12-20"));
+        NoteLink linkToTarget;
+        linkToTarget.sourcePath = QStringLiteral("notes/精选高分.md");
+        linkToTarget.targetTitle = QStringLiteral("参考母本");
+        n1.outgoingLinks = {linkToTarget};
+        QVERIFY(repo.createNote(QStringLiteral("notes/精选高分.md"), QStringLiteral("# 精选高分\n[[参考母本]]\n"), n1));
+
+        ParsedNote n2;
+        n2.title = QStringLiteral("子状态低分");
+        n2.frontmatter.insert(QStringLiteral("状态"), QStringLiteral("进行中_子项"));
+        n2.frontmatter.insert(QStringLiteral("评分"), QStringLiteral("3"));
+        n2.frontmatter.insert(QStringLiteral("日期"), QStringLiteral("2026-11-10"));
+        n2.frontmatter.insert(QStringLiteral("备注"), QStringLiteral("已有备注"));
+        n2.frontmatter.insert(QStringLiteral("归档备注"), QStringLiteral("旧"));
+        QVERIFY(repo.createNote(QStringLiteral("notes/子状态低分.md"), QStringLiteral("# 子状态低分\n"), n2));
+
+        ParsedNote n3;
+        n3.title = QStringLiteral("归档高分");
+        n3.frontmatter.insert(QStringLiteral("状态"), QStringLiteral("归档"));
+        n3.frontmatter.insert(QStringLiteral("评分"), QStringLiteral("5"));
+        n3.frontmatter.insert(QStringLiteral("备注"), QString());
+        QVERIFY(repo.createNote(QStringLiteral("notes/归档高分.md"), QStringLiteral("# 归档高分\n"), n3));
+
+        ParsedNote n4;
+        n4.title = QStringLiteral("非数字评分");
+        n4.frontmatter.insert(QStringLiteral("状态"), QStringLiteral("废弃"));
+        n4.frontmatter.insert(QStringLiteral("评分"), QStringLiteral("暂无"));
+        QVERIFY(repo.createNote(QStringLiteral("notes/非数字评分.md"), QStringLiteral("# 非数字评分\n"), n4));
+
+        // Property stats & value listing
+        const auto keyStats = repo.listPropertyKeyStats();
+        QVERIFY(!keyStats.isEmpty());
+        bool hasRatingStat = false;
+        for (const auto& kv : keyStats) {
+            if (kv.first == QStringLiteral("评分")) {
+                QCOMPARE(kv.second, 4);
+                hasRatingStat = true;
+            }
+        }
+        QVERIFY(hasRatingStat);
+        const QStringList stateVals = repo.listPropertyValues(QStringLiteral("状态"));
+        QVERIFY(stateVals.contains(QStringLiteral("进行中")));
+        QVERIFY(stateVals.contains(QStringLiteral("归档")));
+
+        // Excluded [状态:归档] + numeric [评分:>=4]
+        SearchQuerySpec s1;
+        s1.propertyFilters = {{QStringLiteral("评分"), QStringLiteral(">=4")}};
+        s1.excludedPropertyFilters = {{QStringLiteral("状态"), QStringLiteral("归档")}};
+        const auto h1 = repo.searchNotesAdvanced(s1);
+        QCOMPARE(h1.size(), 1);
+        QCOMPARE(h1.first().relPath, QStringLiteral("notes/精选高分.md"));
+
+        // Non-numeric "暂无" must NOT falsely match <4
+        SearchQuerySpec sNumLt;
+        sNumLt.propertyFilters = {{QStringLiteral("评分"), QStringLiteral("<4")}};
+        const auto hNumLt = repo.searchNotesAdvanced(sNumLt);
+        QCOMPARE(hNumLt.size(), 1);
+        QCOMPARE(hNumLt.first().relPath, QStringLiteral("notes/子状态低分.md"));
+
+        // Exact match := and date comparison >=
+        SearchQuerySpec sExact;
+        sExact.propertyFilters = {
+            {QStringLiteral("状态"), QStringLiteral("=进行中")},
+            {QStringLiteral("日期"), QStringLiteral(">=2026-12-01")}
+        };
+        const auto hExact = repo.searchNotesAdvanced(sExact);
+        QCOMPARE(hExact.size(), 1);
+        QCOMPARE(hExact.first().relPath, QStringLiteral("notes/精选高分.md"));
+
+        // Excluded key existence -[归档备注] + empty check [备注:empty]
+        SearchQuerySpec sEmpty;
+        sEmpty.propertyFilters = {{QStringLiteral("备注"), QStringLiteral("empty")}};
+        sEmpty.excludedPropertyFilters = {{QStringLiteral("归档备注"), QString()}};
+        const auto hEmpty = repo.searchNotesAdvanced(sEmpty);
+        QStringList emptyPaths;
+        for (const auto& h : hEmpty) {
+            emptyPaths << h.relPath;
+        }
+        QVERIFY(emptyPaths.contains(QStringLiteral("notes/精选高分.md")));
+        QVERIFY(emptyPaths.contains(QStringLiteral("notes/归档高分.md")));
+        QVERIFY(!emptyPaths.contains(QStringLiteral("notes/子状态低分.md")));
+
+        // Recursive BaseQueryEngine AST + formulas + columnSize + rowHeight + file.hasLink + duration + format("E")
+        ParsedNote d21;
+        d21.title = QStringLiteral("2026-12-21");
+        QVERIFY(repo.createNote(QStringLiteral("04. 日记周记/01. 日记/2026-12-21.md"),
+                                QStringLiteral("# 2026-12-21\n"), d21));
+        ParsedNote m12;
+        m12.title = QStringLiteral("2026-12");
+        QVERIFY(repo.createNote(QStringLiteral("04. 日记周记/03. 月记/2026-12.md"),
+                                QStringLiteral("# 2026-12\n"), m12));
+
+        const QString advBase = QStringLiteral(
+            "formulas:\n"
+            "  level: if(number(评分) >= 4, \"推荐\", \"一般\")\n"
+            "  weekday: date(日期).format(\"E\")\n"
+            "views:\n"
+            "  - type: table\n"
+            "    name: 高级筛选\n"
+            "    rowHeight: tall\n"
+            "    columnSize:\n"
+            "      file.name: 180\n"
+            "      formula.level: 95\n"
+            "      formula.weekday: 70\n"
+            "    filters:\n"
+            "      and:\n"
+            "        - or:\n"
+            "            - file.hasLink(\"参考母本\")\n"
+            "            - note.状态 == \"进行中_子项\"\n"
+            "        - not:\n"
+            "            - note.状态 == \"废弃\"\n"
+            "    order:\n"
+            "      - file.name\n"
+            "      - formula.level\n"
+            "      - formula.weekday\n"
+            "    sort:\n"
+            "      - property: file.name\n"
+            "        direction: ASC\n"
+            "  - type: table\n"
+            "    name: 跨月边界周记\n"
+            "    filters:\n"
+            "      and:\n"
+            "        - /^\\d{4}-\\d{2}-\\d{2}$/.matches(file.name)\n"
+            "        - |\n"
+            "          date(file.name).format(\"E\") == \"1\" &&\n"
+            "          (date(file.name) + duration(\"6d\")).format(\"YYYY-MM\") == this.file.name\n"
+            "    order:\n"
+            "      - file.name\n");
+        write("高级测试.base", advBase.toUtf8());
+
+        const BaseTableResult advRes = BaseQueryEngine::evaluateFile(
+            repo, QStringLiteral("高级测试.base"), QStringLiteral("高级筛选"));
+        QCOMPARE(advRes.rowHeight, QStringLiteral("tall"));
+        QCOMPARE(advRes.columnWidths, QVector<int>({180, 95, 70}));
+        QCOMPARE(advRes.rows.size(), 2);
+        QCOMPARE(advRes.rows.at(0).at(0), QStringLiteral("子状态低分"));
+        QCOMPARE(advRes.rows.at(0).at(1), QStringLiteral("一般"));
+        QCOMPARE(advRes.rows.at(0).at(2), QStringLiteral("2")); // 2026-11-10 is Tuesday (E=2)
+        QCOMPARE(advRes.rows.at(1).at(0), QStringLiteral("精选高分"));
+        QCOMPARE(advRes.rows.at(1).at(1), QStringLiteral("推荐"));
+        QCOMPARE(advRes.rows.at(1).at(2), QStringLiteral("7")); // 2026-12-20 is Sunday (E=7)
+
+        const BaseTableResult monthWeeks = BaseQueryEngine::evaluateFile(
+            repo, QStringLiteral("高级测试.base"), QStringLiteral("跨月边界周记"),
+            QStringLiteral("04. 日记周记/03. 月记/2026-12.md"));
+        QCOMPARE(monthWeeks.rows.size(), 1);
+        QCOMPARE(monthWeeks.rows.first().first(), QStringLiteral("2026-12-21"));
+    }
 };
 
 QTEST_GUILESS_MAIN(TestData)

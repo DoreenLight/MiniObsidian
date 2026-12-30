@@ -87,6 +87,7 @@ public slots:
     void setGraphData(const GraphData& graphData);
     void setSearchHits(const QVector<SearchHit>& hits);
     void setTagStats(const QVector<TagStat>& tags);
+    void setPropertyKeyStats(const QVector<QPair<QString, int>>& stats);
     void showExternalChangedBanner(const QString& relPath);
     void hideExternalChangedBanner(const QString& relPath);
     void appendAiChunk(const QString& delta);
@@ -344,6 +345,8 @@ private:
     QToolButton* m_searchCaseBtn = nullptr;
     QToolButton* m_searchRegexBtn = nullptr;
     QComboBox* m_searchSortCombo = nullptr;
+    QToolButton* m_searchPropBtn = nullptr;
+    QMenu* m_searchPropMenu = nullptr;
     QWidget* m_searchReplaceRow = nullptr;
     QLineEdit* m_searchReplaceEdit = nullptr;
     QWidget* m_tagChipRow = nullptr;
@@ -433,6 +436,7 @@ private:
     bool m_fileTreeInitialized = false;
     QVector<SearchHit> m_lastHits;
     QVector<TagStat> m_lastTags;
+    QVector<QPair<QString, int>> m_propertyKeyStats;
     QVector<NoteLink> m_lastIncoming;
     QVector<NoteLink> m_lastOutgoing;
     QVector<UnlinkedMention> m_unlinkedMentions;

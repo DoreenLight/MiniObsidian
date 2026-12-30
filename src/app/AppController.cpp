@@ -2733,6 +2733,7 @@ void AppController::refreshVaultViews(bool structureChanged, bool immediateGraph
 
     const QVector<TagStat> tags = m_repo->listTagStats();
     m_window->setTagStats(tags);
+    m_window->setPropertyKeyStats(m_repo->listPropertyKeyStats());
 
     scheduleAsyncGraphRecompute(immediateGraph ? 0 : m_graphDebounceMs);
 }

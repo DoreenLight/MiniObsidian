@@ -1592,6 +1592,80 @@ QWidget* MainWindow::createSearchPage()
     collapseAllBtn->setToolTip(QStringLiteral("全部折叠"));
     m_iconButtons.append({collapseAllBtn, static_cast<int>(UiIcon::CollapseAll)});
     controlsRow->addWidget(m_searchSortCombo, 1);
+
+    m_searchPropBtn = new QToolButton(page);
+    m_searchPropBtn->setObjectName(QStringLiteral("SearchPropButton"));
+    m_searchPropBtn->setText(QStringLiteral("[属性]"));
+    m_searchPropBtn->setToolTip(QStringLiteral("插入已索引属性或比较过滤语法"));
+    m_searchPropBtn->setFixedHeight(22);
+    m_searchPropBtn->setCursor(Qt::PointingHandCursor);
+    m_searchPropBtn->setPopupMode(QToolButton::InstantPopup);
+    m_searchPropBtn->setStyleSheet(QStringLiteral(
+        "QToolButton#SearchPropButton { border: 1px solid rgba(128,128,128,0.35); "
+        "border-radius: 4px; padding: 1px 6px; font-size: 11px; }"
+        "QToolButton#SearchPropButton::menu-indicator { image: none; width: 0px; }"));
+    m_searchPropMenu = new QMenu(m_searchPropBtn);
+    m_searchPropMenu->setObjectName(QStringLiteral("SearchPropMenu"));
+    m_searchPropBtn->setMenu(m_searchPropMenu);
+    auto populateSearchPropMenu = [this]() {
+        if (!m_searchPropMenu) {
+            return;
+        }
+        m_searchPropMenu->clear();
+        auto insertSnippet = [this](const QString& snippet, int selectOffset, int selectLen) {
+            if (!m_searchEdit) {
+                return;
+            }
+            QString cur = m_searchEdit->text();
+            if (!cur.isEmpty() && !cur.endsWith(u' ')) {
+                cur.append(u' ');
+            }
+            const int basePos = cur.size();
+            cur.append(snippet);
+            m_searchEdit->setText(cur);
+            m_searchEdit->setFocus();
+            if (selectLen > 0) {
+                m_searchEdit->setSelection(basePos + selectOffset, selectLen);
+            } else if (selectOffset >= 0) {
+                m_searchEdit->setCursorPosition(basePos + selectOffset);
+            }
+        };
+
+        const int maxKeys = qMin<int>(12, m_propertyKeyStats.size());
+        if (maxKeys > 0) {
+            for (int i = 0; i < maxKeys; ++i) {
+                const auto& entry = m_propertyKeyStats.at(i);
+                QAction* act = m_searchPropMenu->addAction(
+                    QStringLiteral("[%1:] (%2)").arg(entry.first).arg(entry.second));
+                const QString key = entry.first;
+                connect(act, &QAction::triggered, this, [insertSnippet, key]() {
+                    const QString snip = QStringLiteral("[%1:]").arg(key);
+                    insertSnippet(snip, snip.size() - 1, 0);
+                });
+            }
+            m_searchPropMenu->addSeparator();
+        }
+        QAction* exactAct = m_searchPropMenu->addAction(QStringLiteral("精确匹配 [属性:=精确值]"));
+        connect(exactAct, &QAction::triggered, this, [insertSnippet]() {
+            insertSnippet(QStringLiteral("[属性:=精确值]"), 1, 2);
+        });
+        QAction* cmpAct = m_searchPropMenu->addAction(QStringLiteral("范围比较 [属性:>=数值或日期]"));
+        connect(cmpAct, &QAction::triggered, this, [insertSnippet]() {
+            insertSnippet(QStringLiteral("[属性:>=数值或日期]"), 1, 2);
+        });
+        QAction* emptyAct = m_searchPropMenu->addAction(QStringLiteral("空值筛选 [属性:empty]"));
+        connect(emptyAct, &QAction::triggered, this, [insertSnippet]() {
+            insertSnippet(QStringLiteral("[属性:empty]"), 1, 2);
+        });
+        QAction* negAct = m_searchPropMenu->addAction(QStringLiteral("排除条件 -[属性:排除值]"));
+        connect(negAct, &QAction::triggered, this, [insertSnippet]() {
+            insertSnippet(QStringLiteral("-[属性:排除值]"), 2, 2);
+        });
+    };
+    connect(m_searchPropMenu, &QMenu::aboutToShow, this, populateSearchPropMenu);
+    populateSearchPropMenu();
+
+    controlsRow->addWidget(m_searchPropBtn);
     controlsRow->addWidget(expandAllBtn);
     controlsRow->addWidget(collapseAllBtn);
 
@@ -6024,6 +6098,14 @@ void MainWindow::setTagStats(const QVector<TagStat>& tags)
     };
     populateList(m_tagList);
     populateList(m_rightTagList);
+}
+
+void MainWindow::setPropertyKeyStats(const QVector<QPair<QString, int>>& stats)
+{
+    m_propertyKeyStats = stats;
+    if (m_searchPropMenu) {
+        emit m_searchPropMenu->aboutToShow();
+    }
 }
 
 void MainWindow::showExternalChangedBanner(const QString& relPath)

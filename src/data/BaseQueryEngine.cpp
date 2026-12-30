@@ -6,14 +6,23 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
+#include <QtMath>
 #include <algorithm>
+#include <cmath>
 
 namespace miniobsidian {
 namespace {
 
-struct BaseFilterGroup {
-    bool isOr = false;
-    QStringList expressions;
+struct BaseFilterNode {
+    enum class Kind { Expr, And, Or, Not };
+    Kind kind = Kind::And;
+    QString expr;
+    QVector<BaseFilterNode> children;
+
+    bool isEmpty() const
+    {
+        return kind != Kind::Expr && children.isEmpty();
+    }
 };
 
 struct BaseSortRule {
@@ -24,9 +33,11 @@ struct BaseSortRule {
 struct BaseViewDef {
     QString type;
     QString name;
-    BaseFilterGroup filters;
+    BaseFilterNode filters{BaseFilterNode::Kind::And, {}, {}};
     QStringList order;
     QVector<BaseSortRule> sort;
+    QMap<QString, int> columnSizes;
+    QString rowHeight;
     QString imageProperty;
     QString imageFit = QStringLiteral("cover");
     double imageAspectRatio = 0.75;
@@ -34,7 +45,8 @@ struct BaseViewDef {
 };
 
 struct BaseFileDef {
-    BaseFilterGroup globalFilters;
+    BaseFilterNode globalFilters{BaseFilterNode::Kind::And, {}, {}};
+    QMap<QString, QString> formulas;
     QVector<BaseViewDef> views;
 };
 
@@ -77,24 +89,43 @@ QString stripInlineComment(const QString& line)
     return line.trimmed();
 }
 
+bool isBlockScalarMarker(const QString& s)
+{
+    return s == QStringLiteral("|") || s == QStringLiteral("|-")
+        || s == QStringLiteral(">") || s == QStringLiteral(">-");
+}
+
+QString stripNotePrefix(const QString& key)
+{
+    if (key.startsWith(QStringLiteral("note."))) {
+        return key.mid(5);
+    }
+    return key;
+}
+
 BaseFileDef parseBaseYaml(const QString& yamlText)
 {
     BaseFileDef def;
     const QStringList rawLines = yamlText.split(u'\n');
 
-    enum class TopSection { None, Filters, Views };
-    enum class ViewSub { None, Filters, Order, Sort };
+    enum class TopSection { None, Filters, Formulas, Views };
+    enum class ViewSub { None, Filters, Order, Sort, ColumnSize };
 
     TopSection top = TopSection::None;
     ViewSub sub = ViewSub::None;
-    bool globalOr = false;
-    bool viewOr = false;
-    int filterListIndent = -1;
+    BaseViewDef* currentView = nullptr;
+
+    struct FilterScope {
+        int indent = 0;
+        BaseFilterNode* node = nullptr;
+    };
+    QVector<FilterScope> filterStack;
+
     bool inMultilineBlock = false;
     int multilineBaseIndent = -1;
-    bool multilineTargetGlobal = false;
+    BaseFilterNode* multilineFilterParent = nullptr;
+    QString multilineFormulaKey;
     QStringList multilineBuf;
-    BaseViewDef* currentView = nullptr;
 
     auto flushMultiline = [&]() {
         if (!inMultilineBlock) {
@@ -102,16 +133,83 @@ BaseFileDef parseBaseYaml(const QString& yamlText)
         }
         const QString joined = multilineBuf.join(u' ').simplified();
         if (!joined.isEmpty()) {
-            if (multilineTargetGlobal) {
-                def.globalFilters.expressions << joined;
-            } else if (currentView) {
-                currentView->filters.expressions << joined;
+            if (!multilineFormulaKey.isEmpty()) {
+                def.formulas.insert(multilineFormulaKey, joined);
+            } else if (multilineFilterParent) {
+                BaseFilterNode leaf;
+                leaf.kind = BaseFilterNode::Kind::Expr;
+                leaf.expr = joined;
+                multilineFilterParent->children.append(std::move(leaf));
             }
         }
         inMultilineBlock = false;
         multilineBaseIndent = -1;
+        multilineFilterParent = nullptr;
+        multilineFormulaKey.clear();
         multilineBuf.clear();
     };
+
+    auto popFiltersToIndent = [&](int indent) {
+        while (filterStack.size() > 1 && indent <= filterStack.last().indent) {
+            filterStack.pop_back();
+        }
+    };
+
+    auto handleFilterLine = [&](int indent, const QString& line) {
+        popFiltersToIndent(indent);
+        if (filterStack.isEmpty()) {
+            return;
+        }
+        BaseFilterNode* parentNode = filterStack.last().node;
+
+        if (line.startsWith(QStringLiteral("- "))) {
+            const QString rest = line.mid(2).trimmed();
+            if (rest == QStringLiteral("and:") || rest == QStringLiteral("or:")
+                || rest == QStringLiteral("not:")) {
+                BaseFilterNode child;
+                child.kind = (rest == QStringLiteral("or:"))
+                    ? BaseFilterNode::Kind::Or
+                    : (rest == QStringLiteral("not:") ? BaseFilterNode::Kind::Not
+                                                      : BaseFilterNode::Kind::And);
+                parentNode->children.append(std::move(child));
+                filterStack.append({indent, &parentNode->children.last()});
+                return;
+            }
+            if (isBlockScalarMarker(rest)) {
+                inMultilineBlock = true;
+                multilineBaseIndent = indent;
+                multilineFilterParent = parentNode;
+                multilineBuf.clear();
+                return;
+            }
+            BaseFilterNode leaf;
+            leaf.kind = BaseFilterNode::Kind::Expr;
+            leaf.expr = unquote(rest);
+            parentNode->children.append(std::move(leaf));
+            return;
+        }
+
+        if (line == QStringLiteral("and:") || line == QStringLiteral("or:")
+            || line == QStringLiteral("not:")) {
+            const BaseFilterNode::Kind kind = (line == QStringLiteral("or:"))
+                ? BaseFilterNode::Kind::Or
+                : (line == QStringLiteral("not:") ? BaseFilterNode::Kind::Not
+                                                  : BaseFilterNode::Kind::And);
+            if (parentNode->children.isEmpty() && filterStack.size() == 1) {
+                parentNode->kind = kind;
+                filterStack.last().indent = qMin(filterStack.last().indent, indent);
+            } else {
+                BaseFilterNode child;
+                child.kind = kind;
+                parentNode->children.append(std::move(child));
+                filterStack.append({indent, &parentNode->children.last()});
+            }
+            return;
+        }
+    };
+
+    int viewBaseIndent = -1;
+    int viewSubIndent = -1;
 
     for (const QString& rawLine : rawLines) {
         if (rawLine.trimmed().isEmpty() || rawLine.trimmed().startsWith(u'#')) {
@@ -134,9 +232,22 @@ BaseFileDef parseBaseYaml(const QString& yamlText)
         if (indent == 0) {
             sub = ViewSub::None;
             currentView = nullptr;
+            filterStack.clear();
+            viewBaseIndent = -1;
+            viewSubIndent = -1;
             if (line.startsWith(QStringLiteral("filters:"))) {
                 top = TopSection::Filters;
-                filterListIndent = -1;
+                const QString rest = line.mid(8).trimmed();
+                if (!rest.isEmpty() && !isBlockScalarMarker(rest)) {
+                    BaseFilterNode leaf;
+                    leaf.kind = BaseFilterNode::Kind::Expr;
+                    leaf.expr = unquote(rest);
+                    def.globalFilters.children.append(std::move(leaf));
+                } else {
+                    filterStack.append({0, &def.globalFilters});
+                }
+            } else if (line.startsWith(QStringLiteral("formulas:"))) {
+                top = TopSection::Formulas;
             } else if (line.startsWith(QStringLiteral("views:"))) {
                 top = TopSection::Views;
             } else {
@@ -146,36 +257,36 @@ BaseFileDef parseBaseYaml(const QString& yamlText)
         }
 
         if (top == TopSection::Filters) {
-            if (line == QStringLiteral("and:")) {
-                globalOr = false;
-                def.globalFilters.isOr = false;
-                filterListIndent = indent;
-            } else if (line == QStringLiteral("or:")) {
-                globalOr = true;
-                def.globalFilters.isOr = true;
-                filterListIndent = indent;
-            } else if (line.startsWith(QStringLiteral("- ")) && indent >= filterListIndent) {
-                Q_UNUSED(globalOr);
-                const QString rest = line.mid(2).trimmed();
-                if (rest == QStringLiteral("|") || rest == QStringLiteral("|-")
-                    || rest == QStringLiteral(">") || rest == QStringLiteral(">-")) {
+            handleFilterLine(indent, line);
+            continue;
+        }
+
+        if (top == TopSection::Formulas) {
+            const int colon = line.indexOf(u':');
+            if (colon > 0) {
+                const QString k = line.left(colon).trimmed();
+                const QString v = line.mid(colon + 1).trimmed();
+                if (isBlockScalarMarker(v)) {
                     inMultilineBlock = true;
                     multilineBaseIndent = indent;
-                    multilineTargetGlobal = true;
+                    multilineFormulaKey = k;
                     multilineBuf.clear();
-                } else {
-                    def.globalFilters.expressions << unquote(rest);
+                } else if (!k.isEmpty()) {
+                    def.formulas.insert(k, unquote(v));
                 }
             }
             continue;
         }
 
         if (top == TopSection::Views) {
-            if (indent == 2 && line.startsWith(QStringLiteral("- "))) {
+            if (line.startsWith(QStringLiteral("- "))
+                && (viewBaseIndent < 0 || indent == viewBaseIndent)) {
+                viewBaseIndent = indent;
+                viewSubIndent = -1;
                 def.views.append(BaseViewDef{});
                 currentView = &def.views.last();
                 sub = ViewSub::None;
-                viewOr = false;
+                filterStack.clear();
                 const QString rest = line.mid(2).trimmed();
                 const int colon = rest.indexOf(u':');
                 if (colon > 0) {
@@ -192,14 +303,30 @@ BaseFileDef parseBaseYaml(const QString& yamlText)
             if (!currentView) {
                 continue;
             }
-            if (indent == 4) {
+
+            if (viewSubIndent < 0 || indent == viewSubIndent) {
+                if (viewSubIndent < 0) {
+                    viewSubIndent = indent;
+                }
                 sub = ViewSub::None;
+                filterStack.clear();
                 if (line.startsWith(QStringLiteral("filters:"))) {
                     sub = ViewSub::Filters;
+                    const QString rest = line.mid(8).trimmed();
+                    if (!rest.isEmpty() && !isBlockScalarMarker(rest)) {
+                        BaseFilterNode leaf;
+                        leaf.kind = BaseFilterNode::Kind::Expr;
+                        leaf.expr = unquote(rest);
+                        currentView->filters.children.append(std::move(leaf));
+                    } else {
+                        filterStack.append({indent, &currentView->filters});
+                    }
                 } else if (line.startsWith(QStringLiteral("order:"))) {
                     sub = ViewSub::Order;
                 } else if (line.startsWith(QStringLiteral("sort:"))) {
                     sub = ViewSub::Sort;
+                } else if (line.startsWith(QStringLiteral("columnSize:"))) {
+                    sub = ViewSub::ColumnSize;
                 } else {
                     const int colon = line.indexOf(u':');
                     if (colon > 0) {
@@ -209,6 +336,8 @@ BaseFileDef parseBaseYaml(const QString& yamlText)
                             currentView->type = v;
                         } else if (k == QStringLiteral("name")) {
                             currentView->name = v;
+                        } else if (k == QStringLiteral("rowHeight")) {
+                            currentView->rowHeight = v.toLower();
                         } else if (k == QStringLiteral("image")) {
                             currentView->imageProperty = v;
                         } else if (k == QStringLiteral("imageFit")) {
@@ -233,29 +362,22 @@ BaseFileDef parseBaseYaml(const QString& yamlText)
                 }
                 continue;
             }
-            if (indent >= 6) {
+
+            if (indent > viewSubIndent) {
                 if (sub == ViewSub::Filters) {
-                    if (line == QStringLiteral("and:")) {
-                        viewOr = false;
-                        currentView->filters.isOr = false;
-                    } else if (line == QStringLiteral("or:")) {
-                        viewOr = true;
-                        currentView->filters.isOr = true;
-                    } else if (line.startsWith(QStringLiteral("- "))) {
-                        Q_UNUSED(viewOr);
-                        const QString rest = line.mid(2).trimmed();
-                        if (rest == QStringLiteral("|") || rest == QStringLiteral("|-")
-                            || rest == QStringLiteral(">") || rest == QStringLiteral(">-")) {
-                            inMultilineBlock = true;
-                            multilineBaseIndent = indent;
-                            multilineTargetGlobal = false;
-                            multilineBuf.clear();
-                        } else {
-                            currentView->filters.expressions << unquote(rest);
-                        }
-                    }
+                    handleFilterLine(indent, line);
                 } else if (sub == ViewSub::Order && line.startsWith(QStringLiteral("- "))) {
                     currentView->order << unquote(line.mid(2));
+                } else if (sub == ViewSub::ColumnSize) {
+                    const int colon = line.indexOf(u':');
+                    if (colon > 0) {
+                        const QString k = stripNotePrefix(unquote(line.left(colon)));
+                        bool ok = false;
+                        const int w = unquote(line.mid(colon + 1)).toInt(&ok);
+                        if (!k.isEmpty() && ok && w >= 40 && w <= 1200) {
+                            currentView->columnSizes.insert(k, w);
+                        }
+                    }
                 } else if (sub == ViewSub::Sort) {
                     if (line.startsWith(QStringLiteral("- "))) {
                         currentView->sort.append(BaseSortRule{});
@@ -285,23 +407,230 @@ BaseFileDef parseBaseYaml(const QString& yamlText)
     return def;
 }
 
-QString stripNotePrefix(const QString& key)
+QDate parseFlexibleDate(const QString& raw)
 {
-    if (key.startsWith(QStringLiteral("note."))) {
-        return key.mid(5);
+    const QString clean = raw.trimmed();
+    static const QRegularExpression dateExtractRe(
+        QStringLiteral(R"((\d{4})[-/](\d{1,2})(?:[-/](\d{1,2}))?)"));
+    const auto m = dateExtractRe.match(clean);
+    if (!m.hasMatch()) {
+        return {};
     }
-    return key;
+    const int y = m.captured(1).toInt();
+    const int mo = m.captured(2).toInt();
+    const int d = m.captured(3).isEmpty() ? 1 : m.captured(3).toInt();
+    return QDate(y, mo, d);
 }
 
+QString formatObsidianDate(const QDate& date, const QString& fmt)
+{
+    if (!date.isValid()) {
+        return {};
+    }
+    int isoYear = date.year();
+    const int isoWeek = date.weekNumber(&isoYear);
+    const QString weekStr = QStringLiteral("%1").arg(isoWeek, 2, 10, QLatin1Char('0'));
+    const int displayYear = fmt.contains(QStringLiteral("ww")) ? isoYear : date.year();
+
+    QString out;
+    out.reserve(fmt.size() + 4);
+    for (int i = 0; i < fmt.size();) {
+        if (fmt.at(i) == u'[') {
+            const int end = fmt.indexOf(u']', i + 1);
+            if (end > i) {
+                out += fmt.mid(i + 1, end - i - 1);
+                i = end + 1;
+                continue;
+            }
+        }
+        if (fmt.mid(i, 4) == QStringLiteral("YYYY")) {
+            out += QStringLiteral("%1").arg(displayYear, 4, 10, QLatin1Char('0'));
+            i += 4;
+        } else if (fmt.mid(i, 2) == QStringLiteral("YY")) {
+            out += QStringLiteral("%1").arg(displayYear % 100, 2, 10, QLatin1Char('0'));
+            i += 2;
+        } else if (fmt.mid(i, 2) == QStringLiteral("MM")) {
+            out += QStringLiteral("%1").arg(date.month(), 2, 10, QLatin1Char('0'));
+            i += 2;
+        } else if (fmt.mid(i, 2) == QStringLiteral("DD")) {
+            out += QStringLiteral("%1").arg(date.day(), 2, 10, QLatin1Char('0'));
+            i += 2;
+        } else if (fmt.mid(i, 2) == QStringLiteral("ww")) {
+            out += weekStr;
+            i += 2;
+        } else if (fmt.at(i) == u'E') {
+            out += QString::number(date.dayOfWeek());
+            ++i;
+        } else if (fmt.at(i) == u'M') {
+            out += QString::number(date.month());
+            ++i;
+        } else if (fmt.at(i) == u'D') {
+            out += QString::number(date.day());
+            ++i;
+        } else {
+            out += fmt.at(i);
+            ++i;
+        }
+    }
+    return out;
+}
+
+double parseDurationDays(const QString& raw)
+{
+    static const QRegularExpression re(
+        QStringLiteral(R"(^\s*([+-]?\d+(?:\.\d+)?)\s*(ms|s|m|h|d|w|M|y)?\s*$)"));
+    const auto m = re.match(raw);
+    if (!m.hasMatch()) {
+        return 0.0;
+    }
+    const double amount = m.captured(1).toDouble();
+    const QString unit = m.captured(2);
+    if (unit == QStringLiteral("w")) {
+        return amount * 7.0;
+    }
+    if (unit == QStringLiteral("M")) {
+        return amount * 30.0;
+    }
+    if (unit == QStringLiteral("y")) {
+        return amount * 365.0;
+    }
+    if (unit == QStringLiteral("h")) {
+        return amount / 24.0;
+    }
+    if (unit == QStringLiteral("m")) {
+        return amount / 1440.0;
+    }
+    if (unit == QStringLiteral("s")) {
+        return amount / 86400.0;
+    }
+    return amount;
+}
+
+struct BaseValue {
+    enum Type { Null, String, Number, Date, DurationDays, Bool };
+    Type type = Null;
+    QString strVal;
+    double numVal = 0.0;
+    QDate dateVal;
+    bool boolVal = false;
+
+    static BaseValue fromString(const QString& s)
+    {
+        BaseValue v;
+        v.type = String;
+        v.strVal = s;
+        return v;
+    }
+    static BaseValue fromNumber(double d)
+    {
+        BaseValue v;
+        v.type = Number;
+        v.numVal = d;
+        v.strVal = QString::number(d, 'g', 12);
+        return v;
+    }
+    static BaseValue fromDate(const QDate& d)
+    {
+        BaseValue v;
+        v.type = Date;
+        v.dateVal = d;
+        v.strVal = d.isValid() ? d.toString(QStringLiteral("yyyy-MM-dd")) : QString();
+        return v;
+    }
+    static BaseValue fromDuration(double days)
+    {
+        BaseValue v;
+        v.type = DurationDays;
+        v.numVal = days;
+        v.strVal = QString::number(days, 'g', 12) + QStringLiteral("d");
+        return v;
+    }
+    static BaseValue fromBool(bool b)
+    {
+        BaseValue v;
+        v.type = Bool;
+        v.boolVal = b;
+        v.strVal = b ? QStringLiteral("true") : QStringLiteral("false");
+        return v;
+    }
+
+    QString asString() const
+    {
+        switch (type) {
+        case Null:
+            return {};
+        case Date:
+            return dateVal.isValid() ? dateVal.toString(QStringLiteral("yyyy-MM-dd")) : strVal;
+        case Number:
+            return QString::number(numVal, 'g', 12);
+        case Bool:
+            return boolVal ? QStringLiteral("true") : QStringLiteral("false");
+        case DurationDays:
+        case String:
+            return strVal;
+        }
+        return strVal;
+    }
+
+    double asNumber(bool* ok = nullptr) const
+    {
+        if (type == Number || type == DurationDays) {
+            if (ok) {
+                *ok = true;
+            }
+            return numVal;
+        }
+        if (type == Bool) {
+            if (ok) {
+                *ok = true;
+            }
+            return boolVal ? 1.0 : 0.0;
+        }
+        bool parsed = false;
+        const double v = asString().trimmed().toDouble(&parsed);
+        if (ok) {
+            *ok = parsed;
+        }
+        return parsed ? v : 0.0;
+    }
+
+    QDate asDate() const
+    {
+        if (type == Date) {
+            return dateVal;
+        }
+        return parseFlexibleDate(asString());
+    }
+
+    bool asBool() const
+    {
+        if (type == Bool) {
+            return boolVal;
+        }
+        if (type == Number || type == DurationDays) {
+            return !qFuzzyIsNull(numVal);
+        }
+        if (type == Date) {
+            return dateVal.isValid();
+        }
+        const QString s = asString().trimmed();
+        return !s.isEmpty() && s.compare(QStringLiteral("false"), Qt::CaseInsensitive) != 0;
+    }
+};
+
 struct EvalNoteContext {
+    const INoteRepository* repo = nullptr;
     NoteMeta meta;
     QMap<QString, QString> props;
+    QMap<QString, QString> formulas;
     QString vaultRoot;
     QString contextTitle;
     QString contextRelPath;
     QString contextFolder;
     mutable QString cachedCtimeDate;
     mutable bool ctimeChecked = false;
+    mutable bool linksLoaded = false;
+    mutable QSet<QString> outgoingTargetKeys;
 
     QString ctimeDateStr() const
     {
@@ -325,11 +654,48 @@ struct EvalNoteContext {
         return cachedCtimeDate;
     }
 
-    QString propValue(const QString& key) const
+    bool hasOutgoingLink(const QString& rawTarget) const
+    {
+        if (!linksLoaded && repo) {
+            linksLoaded = true;
+            for (const NoteLink& lnk : repo->getOutgoingLinks(meta.relPath)) {
+                const QString t = lnk.targetTitle.trimmed().toLower();
+                if (!t.isEmpty()) {
+                    outgoingTargetKeys.insert(t);
+                    const QString base = QFileInfo(t).completeBaseName();
+                    if (!base.isEmpty()) {
+                        outgoingTargetKeys.insert(base);
+                    }
+                }
+                if (!lnk.targetPath.isEmpty()) {
+                    QString p = lnk.targetPath.trimmed().toLower();
+                    if (p.endsWith(QStringLiteral(".md"))) {
+                        p.chop(3);
+                    }
+                    outgoingTargetKeys.insert(p);
+                    outgoingTargetKeys.insert(QFileInfo(p).completeBaseName());
+                }
+            }
+        }
+        QString needle = rawTarget.trimmed();
+        if (needle.startsWith(QStringLiteral("[[")) && needle.endsWith(QStringLiteral("]]"))) {
+            needle = needle.mid(2, needle.size() - 4).trimmed();
+        }
+        needle = needle.section(u'|', 0, 0).section(u'#', 0, 0).trimmed().toLower();
+        if (needle.endsWith(QStringLiteral(".md"))) {
+            needle.chop(3);
+        }
+        return !needle.isEmpty() && outgoingTargetKeys.contains(needle);
+    }
+
+    QString propValueRaw(const QString& key) const
     {
         const QString clean = stripNotePrefix(key.trimmed());
         if (clean == QStringLiteral("file.name") || clean == QStringLiteral("file.basename")) {
             return meta.title;
+        }
+        if (clean == QStringLiteral("file.ext")) {
+            return QStringLiteral("md");
         }
         if (clean == QStringLiteral("file.folder")) {
             return meta.folderPath;
@@ -395,117 +761,213 @@ QString stripOuterParens(QString expr)
     return expr;
 }
 
-QString formatObsidianDate(const QDate& date, const QString& fmt)
+QStringList splitTopLevelArgs(const QString& argsRaw)
 {
-    if (!date.isValid()) {
-        return {};
-    }
-    int isoYear = date.year();
-    const int isoWeek = date.weekNumber(&isoYear);
-    const QString weekStr = QStringLiteral("%1").arg(isoWeek, 2, 10, QLatin1Char('0'));
-    const int displayYear = fmt.contains(QStringLiteral("ww")) ? isoYear : date.year();
-
-    QString out;
-    out.reserve(fmt.size() + 4);
-    for (int i = 0; i < fmt.size();) {
-        if (fmt.at(i) == u'[') {
-            const int end = fmt.indexOf(u']', i + 1);
-            if (end > i) {
-                out += fmt.mid(i + 1, end - i - 1);
-                i = end + 1;
-                continue;
+    QStringList out;
+    bool inSingle = false;
+    bool inDouble = false;
+    int depth = 0;
+    int start = 0;
+    for (int i = 0; i < argsRaw.size(); ++i) {
+        const QChar ch = argsRaw.at(i);
+        if (ch == u'\'' && !inDouble) {
+            inSingle = !inSingle;
+        } else if (ch == u'"' && !inSingle) {
+            inDouble = !inDouble;
+        } else if (!inSingle && !inDouble) {
+            if (ch == u'(') {
+                ++depth;
+            } else if (ch == u')') {
+                --depth;
+            } else if (ch == u',' && depth == 0) {
+                out << argsRaw.mid(start, i - start).trimmed();
+                start = i + 1;
             }
         }
-        if (fmt.mid(i, 4) == QStringLiteral("YYYY")) {
-            out += QStringLiteral("%1").arg(displayYear, 4, 10, QLatin1Char('0'));
-            i += 4;
-        } else if (fmt.mid(i, 2) == QStringLiteral("YY")) {
-            out += QStringLiteral("%1").arg(displayYear % 100, 2, 10, QLatin1Char('0'));
-            i += 2;
-        } else if (fmt.mid(i, 2) == QStringLiteral("MM")) {
-            out += QStringLiteral("%1").arg(date.month(), 2, 10, QLatin1Char('0'));
-            i += 2;
-        } else if (fmt.mid(i, 2) == QStringLiteral("DD")) {
-            out += QStringLiteral("%1").arg(date.day(), 2, 10, QLatin1Char('0'));
-            i += 2;
-        } else if (fmt.mid(i, 2) == QStringLiteral("ww")) {
-            out += weekStr;
-            i += 2;
-        } else {
-            out += fmt.at(i);
-            ++i;
-        }
+    }
+    const QString tail = argsRaw.mid(start).trimmed();
+    if (!tail.isEmpty() || !out.isEmpty()) {
+        out << tail;
     }
     return out;
 }
 
-QDate parseFlexibleDate(const QString& raw)
+bool evalSingleExpr(const QString& rawExpr, const EvalNoteContext& ctx, int depth);
+
+// Finds the rightmost top-level binary operator in `ops` (for left-associativity).
+int findRightmostTopLevelOp(const QString& expr, const QString& ops, QChar* foundOp)
 {
-    const QString clean = raw.trimmed();
-    static const QRegularExpression dateExtractRe(
-        QStringLiteral(R"((\d{4})-(\d{1,2})(?:-(\d{1,2}))?)"));
-    const auto m = dateExtractRe.match(clean);
-    if (!m.hasMatch()) {
-        return {};
+    bool inSingle = false;
+    bool inDouble = false;
+    bool inRegex = false;
+    int depth = 0;
+    int bestPos = -1;
+    QChar bestOp;
+
+    for (int i = 0; i < expr.size(); ++i) {
+        const QChar ch = expr.at(i);
+        if (inRegex) {
+            if (ch == u'\\' && i + 1 < expr.size()) {
+                ++i;
+            } else if (ch == u'/') {
+                inRegex = false;
+            }
+            continue;
+        }
+        if (ch == u'\'' && !inDouble) {
+            inSingle = !inSingle;
+        } else if (ch == u'"' && !inSingle) {
+            inDouble = !inDouble;
+        } else if (!inSingle && !inDouble) {
+            if (ch == u'/'
+                && (i == 0 || expr.at(i - 1).isSpace() || expr.at(i - 1) == u'('
+                    || expr.at(i - 1) == u'!' || expr.at(i - 1) == u'&'
+                    || expr.at(i - 1) == u'|')) {
+                inRegex = true;
+            } else if (ch == u'(') {
+                ++depth;
+            } else if (ch == u')') {
+                --depth;
+            } else if (depth == 0 && ops.contains(ch)) {
+                if (ch == u'-') {
+                    // Distinguish binary subtraction from unary '-' and hyphenated identifiers (e.g. journal-date)
+                    if (i == 0) {
+                        continue;
+                    }
+                    int prevIdx = i - 1;
+                    while (prevIdx >= 0 && expr.at(prevIdx).isSpace()) {
+                        --prevIdx;
+                    }
+                    if (prevIdx < 0) {
+                        continue;
+                    }
+                    const QChar prev = expr.at(prevIdx);
+                    const bool prevEndsValue = (prev == u')' || prev == u'"' || prev == u'\''
+                                                || prev.isDigit() || prev.isLetter() || prev == u'_');
+                    const bool hasSpaceBefore = expr.at(i - 1).isSpace();
+                    const bool hasSpaceAfter = (i + 1 < expr.size() && expr.at(i + 1).isSpace());
+                    if (!prevEndsValue) {
+                        continue;
+                    }
+                    // If inside an identifier with no whitespace on either side (like journal-date), do not split
+                    if ((prev.isLetter() || prev == u'_') && !hasSpaceBefore && !hasSpaceAfter) {
+                        continue;
+                    }
+                }
+                bestPos = i;
+                bestOp = ch;
+            }
+        }
     }
-    const int y = m.captured(1).toInt();
-    const int mo = m.captured(2).toInt();
-    const int d = m.captured(3).isEmpty() ? 1 : m.captured(3).toInt();
-    return QDate(y, mo, d);
+    if (bestPos > 0 && foundOp) {
+        *foundOp = bestOp;
+    }
+    return bestPos;
 }
 
-QString evalValueExpr(const QString& rawExpr, const EvalNoteContext& ctx)
+BaseValue evalTypedExpr(const QString& rawExpr, const EvalNoteContext& ctx, int depth = 0)
 {
+    if (depth > 8) {
+        return {};
+    }
     const QString expr = stripOuterParens(rawExpr);
     if (expr.isEmpty()) {
         return {};
     }
 
-    // 1. Top-level string concatenation with '+'
-    {
-        QStringList parts;
-        bool inSingle = false;
-        bool inDouble = false;
-        int parenDepth = 0;
-        int start = 0;
-        for (int i = 0; i < expr.size(); ++i) {
-            const QChar ch = expr.at(i);
-            if (ch == u'\'' && !inDouble) {
-                inSingle = !inSingle;
-            } else if (ch == u'"' && !inSingle) {
-                inDouble = !inDouble;
-            } else if (!inSingle && !inDouble) {
-                if (ch == u'(') {
-                    ++parenDepth;
-                } else if (ch == u')') {
-                    --parenDepth;
-                } else if (ch == u'+' && parenDepth == 0) {
-                    parts << expr.mid(start, i - start).trimmed();
-                    start = i + 1;
-                }
+    // 1. Binary '+' / '-' (lowest arithmetic/concat precedence)
+    QChar addOp;
+    const int addPos = findRightmostTopLevelOp(expr, QStringLiteral("+-"), &addOp);
+    if (addPos > 0) {
+        const BaseValue lhs = evalTypedExpr(expr.left(addPos), ctx, depth + 1);
+        const BaseValue rhs = evalTypedExpr(expr.mid(addPos + 1), ctx, depth + 1);
+        if (addOp == u'+') {
+            if (lhs.type == BaseValue::Date && rhs.type == BaseValue::DurationDays) {
+                return BaseValue::fromDate(lhs.dateVal.addDays(qRound(rhs.numVal)));
             }
-        }
-        if (!parts.isEmpty()) {
-            parts << expr.mid(start).trimmed();
-            QString joined;
-            for (const QString& p : parts) {
-                joined += evalValueExpr(p, ctx);
+            if (lhs.type == BaseValue::DurationDays && rhs.type == BaseValue::Date) {
+                return BaseValue::fromDate(rhs.dateVal.addDays(qRound(lhs.numVal)));
             }
-            return joined;
+            if (lhs.type == BaseValue::Number && rhs.type == BaseValue::Number) {
+                return BaseValue::fromNumber(lhs.numVal + rhs.numVal);
+            }
+            if (lhs.type == BaseValue::DurationDays && rhs.type == BaseValue::DurationDays) {
+                return BaseValue::fromDuration(lhs.numVal + rhs.numVal);
+            }
+            return BaseValue::fromString(lhs.asString() + rhs.asString());
         }
+        // '-'
+        if (lhs.type == BaseValue::Date && rhs.type == BaseValue::DurationDays) {
+            return BaseValue::fromDate(lhs.dateVal.addDays(-qRound(rhs.numVal)));
+        }
+        if (lhs.type == BaseValue::Date && rhs.type == BaseValue::Date) {
+            return BaseValue::fromDuration(static_cast<double>(rhs.dateVal.daysTo(lhs.dateVal)));
+        }
+        if (lhs.type == BaseValue::DurationDays && rhs.type == BaseValue::DurationDays) {
+            return BaseValue::fromDuration(lhs.numVal - rhs.numVal);
+        }
+        bool okA = false;
+        bool okB = false;
+        const double a = lhs.asNumber(&okA);
+        const double b = rhs.asNumber(&okB);
+        if (okA && okB) {
+            return BaseValue::fromNumber(a - b);
+        }
+        return {};
     }
 
-    // 2. Quoted literal
+    // 2. Binary '*' / '/'
+    QChar mulOp;
+    const int mulPos = findRightmostTopLevelOp(expr, QStringLiteral("*/"), &mulOp);
+    if (mulPos > 0) {
+        const BaseValue lhs = evalTypedExpr(expr.left(mulPos), ctx, depth + 1);
+        const BaseValue rhs = evalTypedExpr(expr.mid(mulPos + 1), ctx, depth + 1);
+        if (mulOp == u'*') {
+            if (lhs.type == BaseValue::DurationDays) {
+                return BaseValue::fromDuration(lhs.numVal * rhs.asNumber());
+            }
+            if (rhs.type == BaseValue::DurationDays) {
+                return BaseValue::fromDuration(lhs.asNumber() * rhs.numVal);
+            }
+            return BaseValue::fromNumber(lhs.asNumber() * rhs.asNumber());
+        }
+        const double denom = rhs.asNumber();
+        if (qFuzzyIsNull(denom)) {
+            return BaseValue::fromNumber(0.0);
+        }
+        if (lhs.type == BaseValue::DurationDays) {
+            return BaseValue::fromDuration(lhs.numVal / denom);
+        }
+        return BaseValue::fromNumber(lhs.asNumber() / denom);
+    }
+
+    // 3. Quoted literal
     if (expr.size() >= 2
         && ((expr.front() == u'\'' && expr.back() == u'\'')
             || (expr.front() == u'"' && expr.back() == u'"'))) {
-        return expr.mid(1, expr.size() - 2);
+        return BaseValue::fromString(expr.mid(1, expr.size() - 2));
     }
 
-    // 3. Chained method call at the tail: <recv>.slice(...) or <recv>.format(...)
+    // 4. Numeric literal
+    {
+        bool okNum = false;
+        const double d = expr.toDouble(&okNum);
+        if (okNum) {
+            return BaseValue::fromNumber(d);
+        }
+    }
+
+    // 5. Boolean literals
+    if (expr == QStringLiteral("true")) {
+        return BaseValue::fromBool(true);
+    }
+    if (expr == QStringLiteral("false")) {
+        return BaseValue::fromBool(false);
+    }
+
+    // 6. Function or trailing method call: fn(...) or <recv>.method(...)
     if (expr.endsWith(u')')) {
-        // Find matching '(' for the trailing ')'
-        int depth = 0;
+        int parenDepth = 0;
         bool inSingle = false;
         bool inDouble = false;
         int openParen = -1;
@@ -517,10 +979,10 @@ QString evalValueExpr(const QString& rawExpr, const EvalNoteContext& ctx)
                 inDouble = !inDouble;
             } else if (!inSingle && !inDouble) {
                 if (ch == u')') {
-                    ++depth;
+                    ++parenDepth;
                 } else if (ch == u'(') {
-                    --depth;
-                    if (depth == 0) {
+                    --parenDepth;
+                    if (parenDepth == 0) {
                         openParen = i;
                         break;
                     }
@@ -530,80 +992,130 @@ QString evalValueExpr(const QString& rawExpr, const EvalNoteContext& ctx)
         if (openParen > 0) {
             const QString prefix = expr.left(openParen).trimmed();
             const QString argsRaw = expr.mid(openParen + 1, expr.size() - openParen - 2).trimmed();
+
+            if (prefix == QStringLiteral("now") || prefix == QStringLiteral("today")) {
+                return BaseValue::fromDate(QDate::currentDate());
+            }
+            if (prefix == QStringLiteral("number")) {
+                const BaseValue v = evalTypedExpr(argsRaw, ctx, depth + 1);
+                return BaseValue::fromNumber(v.asNumber());
+            }
+            if (prefix == QStringLiteral("duration")) {
+                const BaseValue v = evalTypedExpr(argsRaw, ctx, depth + 1);
+                return BaseValue::fromDuration(parseDurationDays(v.asString()));
+            }
+            if (prefix == QStringLiteral("if")) {
+                const QStringList args = splitTopLevelArgs(argsRaw);
+                if (args.size() >= 2) {
+                    const bool cond = evalSingleExpr(args.at(0), ctx, depth + 1);
+                    if (cond) {
+                        return evalTypedExpr(args.at(1), ctx, depth + 1);
+                    }
+                    return args.size() >= 3 ? evalTypedExpr(args.at(2), ctx, depth + 1) : BaseValue{};
+                }
+            }
             if (prefix == QStringLiteral("date")) {
                 if (argsRaw == QStringLiteral("file.ctime")) {
-                    return ctx.ctimeDateStr();
+                    return BaseValue::fromDate(
+                        QDate::fromString(ctx.ctimeDateStr(), QStringLiteral("yyyy-MM-dd")));
                 }
                 if (argsRaw == QStringLiteral("file.mtime")) {
-                    return ctx.meta.mtimeMs > 0
-                        ? QDateTime::fromMSecsSinceEpoch(ctx.meta.mtimeMs)
-                              .date()
-                              .toString(QStringLiteral("yyyy-MM-dd"))
-                        : QString();
+                    const QDate md = ctx.meta.mtimeMs > 0
+                        ? QDateTime::fromMSecsSinceEpoch(ctx.meta.mtimeMs).date()
+                        : QDate();
+                    return BaseValue::fromDate(md);
                 }
-                const QString inner = evalValueExpr(argsRaw, ctx);
-                const QDate d = parseFlexibleDate(inner);
-                return d.isValid() ? d.toString(QStringLiteral("yyyy-MM-dd")) : inner;
+                const BaseValue inner = evalTypedExpr(argsRaw, ctx, depth + 1);
+                const QDate d = inner.asDate();
+                return d.isValid() ? BaseValue::fromDate(d) : inner;
             }
 
-            // Look for '.method' right before '('
             const int dot = prefix.lastIndexOf(u'.');
             if (dot > 0) {
                 const QString recvExpr = prefix.left(dot).trimmed();
                 const QString method = prefix.mid(dot + 1).trimmed();
 
                 if (method == QStringLiteral("format")) {
-                    const QString fmt = evalValueExpr(argsRaw, ctx);
-                    QDate d;
-                    if (recvExpr.startsWith(QStringLiteral("date(")) && recvExpr.endsWith(u')')) {
-                        const QString dateInner = recvExpr.mid(5, recvExpr.size() - 6).trimmed();
-                        if (dateInner == QStringLiteral("file.ctime")) {
-                            d = QDate::fromString(ctx.ctimeDateStr(), QStringLiteral("yyyy-MM-dd"));
-                        } else if (dateInner == QStringLiteral("file.mtime") && ctx.meta.mtimeMs > 0) {
-                            d = QDateTime::fromMSecsSinceEpoch(ctx.meta.mtimeMs).date();
-                        } else {
-                            d = parseFlexibleDate(evalValueExpr(dateInner, ctx));
-                        }
-                    } else {
-                        d = parseFlexibleDate(evalValueExpr(recvExpr, ctx));
-                    }
-                    return formatObsidianDate(d, fmt);
+                    const QString fmt = evalTypedExpr(argsRaw, ctx, depth + 1).asString();
+                    const QDate d = evalTypedExpr(recvExpr, ctx, depth + 1).asDate();
+                    return BaseValue::fromString(formatObsidianDate(d, fmt));
                 }
-
                 if (method == QStringLiteral("slice")) {
-                    const QString base = evalValueExpr(recvExpr, ctx);
-                    const QStringList sliceArgs = argsRaw.split(u',');
+                    const QString base = evalTypedExpr(recvExpr, ctx, depth + 1).asString();
+                    const QStringList sliceArgs = splitTopLevelArgs(argsRaw);
                     if (sliceArgs.isEmpty()) {
-                        return base;
+                        return BaseValue::fromString(base);
                     }
                     const int len = base.size();
-                    int s = sliceArgs.at(0).trimmed().toInt();
+                    int s = static_cast<int>(evalTypedExpr(sliceArgs.at(0), ctx, depth + 1).asNumber());
                     if (s < 0) {
                         s = qMax(0, len + s);
                     }
                     s = qBound(0, s, len);
                     int e = len;
                     if (sliceArgs.size() >= 2) {
-                        e = sliceArgs.at(1).trimmed().toInt();
+                        e = static_cast<int>(evalTypedExpr(sliceArgs.at(1), ctx, depth + 1).asNumber());
                         if (e < 0) {
                             e = qMax(0, len + e);
                         }
                         e = qBound(0, e, len);
                     }
-                    if (e <= s) {
-                        return {};
+                    return BaseValue::fromString(e <= s ? QString() : base.mid(s, e - s));
+                }
+                if (method == QStringLiteral("lower") || method == QStringLiteral("toLowerCase")) {
+                    return BaseValue::fromString(
+                        evalTypedExpr(recvExpr, ctx, depth + 1).asString().toLower());
+                }
+                if (method == QStringLiteral("upper") || method == QStringLiteral("toUpperCase")) {
+                    return BaseValue::fromString(
+                        evalTypedExpr(recvExpr, ctx, depth + 1).asString().toUpper());
+                }
+                if (method == QStringLiteral("trim")) {
+                    return BaseValue::fromString(
+                        evalTypedExpr(recvExpr, ctx, depth + 1).asString().trimmed());
+                }
+                if (method == QStringLiteral("replace")) {
+                    const QStringList args = splitTopLevelArgs(argsRaw);
+                    QString s = evalTypedExpr(recvExpr, ctx, depth + 1).asString();
+                    if (args.size() >= 2) {
+                        const QString from = evalTypedExpr(args.at(0), ctx, depth + 1).asString();
+                        const QString to = evalTypedExpr(args.at(1), ctx, depth + 1).asString();
+                        if (!from.isEmpty()) {
+                            s.replace(from, to);
+                        }
                     }
-                    return base.mid(s, e - s);
+                    return BaseValue::fromString(s);
+                }
+                if (method == QStringLiteral("startsWith") || method == QStringLiteral("endsWith")
+                    || method == QStringLiteral("contains") || method == QStringLiteral("isEmpty")
+                    || method == QStringLiteral("containsAny") || method == QStringLiteral("containsAll")
+                    || method == QStringLiteral("hasTag") || method == QStringLiteral("hasLink")
+                    || method == QStringLiteral("matches")) {
+                    return BaseValue::fromBool(evalSingleExpr(expr, ctx, depth + 1));
                 }
             }
         }
     }
 
-    return ctx.propValue(expr);
+    // 7. Formula property: formula.<name>
+    const QString clean = stripNotePrefix(expr);
+    if (clean.startsWith(QStringLiteral("formula."))) {
+        const QString fName = clean.mid(8).trimmed();
+        if (ctx.formulas.contains(fName)) {
+            return evalTypedExpr(ctx.formulas.value(fName), ctx, depth + 1);
+        }
+        return {};
+    }
+
+    // 8. Note / File property lookup
+    return BaseValue::fromString(ctx.propValueRaw(expr));
 }
 
-bool evalSingleExpr(const QString& rawExpr, const EvalNoteContext& ctx)
+bool evalSingleExpr(const QString& rawExpr, const EvalNoteContext& ctx, int depth)
 {
+    if (depth > 12) {
+        return false;
+    }
     QString expr = stripOuterParens(rawExpr);
     if (expr.isEmpty()) {
         return true;
@@ -657,7 +1169,7 @@ bool evalSingleExpr(const QString& rawExpr, const EvalNoteContext& ctx)
     const QStringList orParts = splitTopLevelLogical(QStringLiteral("||"));
     if (!orParts.isEmpty()) {
         for (const QString& p : orParts) {
-            if (evalSingleExpr(p, ctx)) {
+            if (evalSingleExpr(p, ctx, depth + 1)) {
                 return true;
             }
         }
@@ -667,7 +1179,7 @@ bool evalSingleExpr(const QString& rawExpr, const EvalNoteContext& ctx)
     const QStringList andParts = splitTopLevelLogical(QStringLiteral("&&"));
     if (!andParts.isEmpty()) {
         for (const QString& p : andParts) {
-            if (!evalSingleExpr(p, ctx)) {
+            if (!evalSingleExpr(p, ctx, depth + 1)) {
                 return false;
             }
         }
@@ -676,7 +1188,6 @@ bool evalSingleExpr(const QString& rawExpr, const EvalNoteContext& ctx)
 
     bool negate = false;
     while (expr.startsWith(u'!')) {
-        // Guard against '!=' (cannot happen at index 0, so leading '!' is always unary negation)
         negate = !negate;
         expr = stripOuterParens(expr.mid(1));
     }
@@ -731,10 +1242,10 @@ bool evalSingleExpr(const QString& rawExpr, const EvalNoteContext& ctx)
             }
         }
         if (opPos > 0) {
-            const QString lhs = expr.left(opPos).trimmed();
-            const QString rhs = expr.mid(opPos + opTok.size()).trimmed();
-            const QString lhsVal = evalValueExpr(lhs, ctx).trimmed();
-            const QString rhsVal = evalValueExpr(rhs, ctx).trimmed();
+            const BaseValue lhsV = evalTypedExpr(expr.left(opPos), ctx, depth + 1);
+            const BaseValue rhsV = evalTypedExpr(expr.mid(opPos + opTok.size()), ctx, depth + 1);
+            const QString lhsVal = lhsV.asString().trimmed();
+            const QString rhsVal = rhsV.asString().trimmed();
 
             if (opTok == QStringLiteral("==")) {
                 return finish(lhsVal.compare(rhsVal, Qt::CaseInsensitive) == 0);
@@ -744,8 +1255,8 @@ bool evalSingleExpr(const QString& rawExpr, const EvalNoteContext& ctx)
             }
             bool okA = false;
             bool okB = false;
-            const double numA = lhsVal.toDouble(&okA);
-            const double numB = rhsVal.toDouble(&okB);
+            const double numA = lhsV.asNumber(&okA);
+            const double numB = rhsV.asNumber(&okB);
             const int cmp = (okA && okB)
                 ? (numA < numB ? -1 : (numA > numB ? 1 : 0))
                 : QString::compare(lhsVal, rhsVal, Qt::CaseInsensitive);
@@ -782,16 +1293,16 @@ bool evalSingleExpr(const QString& rawExpr, const EvalNoteContext& ctx)
             if (rest.startsWith(QStringLiteral(".matches(")) && rest.endsWith(u')')) {
                 const QString pattern = expr.mid(1, endSlash - 1);
                 const QString argExpr = rest.mid(9, rest.size() - 10).trimmed();
-                const QString target = evalValueExpr(argExpr, ctx);
+                const QString target = evalTypedExpr(argExpr, ctx, depth + 1).asString();
                 const QRegularExpression re(pattern);
                 return finish(re.isValid() && re.match(target).hasMatch());
             }
         }
     }
 
-    // 3. Method calls: receiver.method(arg)
+    // 3. Method calls: receiver.method(arg1, ...)
     if (expr.endsWith(u')')) {
-        int depth = 0;
+        int parenDepth = 0;
         bool inSingle = false;
         bool inDouble = false;
         int openParen = -1;
@@ -803,10 +1314,10 @@ bool evalSingleExpr(const QString& rawExpr, const EvalNoteContext& ctx)
                 inDouble = !inDouble;
             } else if (!inSingle && !inDouble) {
                 if (ch == u')') {
-                    ++depth;
+                    ++parenDepth;
                 } else if (ch == u'(') {
-                    --depth;
-                    if (depth == 0) {
+                    --parenDepth;
+                    if (parenDepth == 0) {
                         openParen = i;
                         break;
                     }
@@ -820,32 +1331,71 @@ bool evalSingleExpr(const QString& rawExpr, const EvalNoteContext& ctx)
             if (dot > 0) {
                 const QString recv = prefix.left(dot).trimmed();
                 const QString method = prefix.mid(dot + 1).trimmed();
-                const QString arg = evalValueExpr(argRaw, ctx);
+                const QStringList args = splitTopLevelArgs(argRaw);
+                const QString arg0 = args.isEmpty()
+                    ? QString()
+                    : evalTypedExpr(args.first(), ctx, depth + 1).asString();
 
                 if (recv == QStringLiteral("file") && method == QStringLiteral("hasTag")) {
-                    QString cleanTag = arg.trimmed();
-                    if (cleanTag.startsWith(u'#')) {
-                        cleanTag.remove(0, 1);
+                    for (const QString& rawA : args) {
+                        QString cleanTag = evalTypedExpr(rawA, ctx, depth + 1).asString().trimmed();
+                        if (cleanTag.startsWith(u'#')) {
+                            cleanTag.remove(0, 1);
+                        }
+                        for (const QString& t : ctx.meta.tags) {
+                            if (t.compare(cleanTag, Qt::CaseInsensitive) == 0) {
+                                return finish(true);
+                            }
+                        }
                     }
-                    for (const QString& t : ctx.meta.tags) {
-                        if (t.compare(cleanTag, Qt::CaseInsensitive) == 0) {
+                    return finish(false);
+                }
+
+                if (recv == QStringLiteral("file") && method == QStringLiteral("hasLink")) {
+                    for (const QString& rawA : args) {
+                        const QString target = evalTypedExpr(rawA, ctx, depth + 1).asString();
+                        if (ctx.hasOutgoingLink(target)) {
                             return finish(true);
                         }
                     }
                     return finish(false);
                 }
 
-                const QString val = evalValueExpr(recv, ctx);
+                const QString val = evalTypedExpr(recv, ctx, depth + 1).asString();
                 if (method == QStringLiteral("startsWith")) {
-                    QString prefixStr = arg;
+                    QString prefixStr = arg0;
                     if (prefixStr.endsWith(u'/')) {
                         prefixStr.chop(1);
                     }
                     return finish(!prefixStr.isEmpty()
                                   && (val == prefixStr || val.startsWith(prefixStr + u'/')));
                 }
+                if (method == QStringLiteral("endsWith")) {
+                    return finish(!arg0.isEmpty() && val.endsWith(arg0, Qt::CaseInsensitive));
+                }
                 if (method == QStringLiteral("contains")) {
-                    return finish(!arg.isEmpty() && val.contains(arg, Qt::CaseInsensitive));
+                    return finish(!arg0.isEmpty() && val.contains(arg0, Qt::CaseInsensitive));
+                }
+                if (method == QStringLiteral("containsAny")) {
+                    for (const QString& rawA : args) {
+                        const QString needle = evalTypedExpr(rawA, ctx, depth + 1).asString();
+                        if (!needle.isEmpty() && val.contains(needle, Qt::CaseInsensitive)) {
+                            return finish(true);
+                        }
+                    }
+                    return finish(false);
+                }
+                if (method == QStringLiteral("containsAll")) {
+                    if (args.isEmpty()) {
+                        return finish(false);
+                    }
+                    for (const QString& rawA : args) {
+                        const QString needle = evalTypedExpr(rawA, ctx, depth + 1).asString();
+                        if (needle.isEmpty() || !val.contains(needle, Qt::CaseInsensitive)) {
+                            return finish(false);
+                        }
+                    }
+                    return finish(true);
                 }
                 if (method == QStringLiteral("isEmpty")) {
                     return finish(val.trimmed().isEmpty());
@@ -854,26 +1404,40 @@ bool evalSingleExpr(const QString& rawExpr, const EvalNoteContext& ctx)
         }
     }
 
-    return finish(false);
+    // 4. Bare truthy value / boolean property (e.g. `完成` or `formula.done`)
+    const BaseValue val = evalTypedExpr(expr, ctx, depth + 1);
+    return finish(val.asBool());
 }
 
-bool evalFilterGroup(const BaseFilterGroup& group, const EvalNoteContext& ctx)
+bool evalFilterNode(const BaseFilterNode& node, const EvalNoteContext& ctx)
 {
-    if (group.expressions.isEmpty()) {
+    switch (node.kind) {
+    case BaseFilterNode::Kind::Expr:
+        return evalSingleExpr(node.expr, ctx, 0);
+    case BaseFilterNode::Kind::And:
+        for (const BaseFilterNode& child : node.children) {
+            if (!evalFilterNode(child, ctx)) {
+                return false;
+            }
+        }
         return true;
-    }
-    if (group.isOr) {
-        for (const QString& e : group.expressions) {
-            if (evalSingleExpr(e, ctx)) {
+    case BaseFilterNode::Kind::Or:
+        if (node.children.isEmpty()) {
+            return true;
+        }
+        for (const BaseFilterNode& child : node.children) {
+            if (evalFilterNode(child, ctx)) {
                 return true;
             }
         }
         return false;
-    }
-    for (const QString& e : group.expressions) {
-        if (!evalSingleExpr(e, ctx)) {
-            return false;
+    case BaseFilterNode::Kind::Not:
+        for (const BaseFilterNode& child : node.children) {
+            if (evalFilterNode(child, ctx)) {
+                return false;
+            }
         }
+        return true;
     }
     return true;
 }
@@ -896,7 +1460,22 @@ QString columnHeaderLabel(const QString& col)
     if (clean == QStringLiteral("file.mtime")) {
         return QStringLiteral("修改时间");
     }
+    if (clean == QStringLiteral("file.ctime")) {
+        return QStringLiteral("创建时间");
+    }
+    if (clean.startsWith(QStringLiteral("formula."))) {
+        return clean.mid(8);
+    }
     return clean;
+}
+
+QString cellDisplayValue(const QString& col, const EvalNoteContext& ctx)
+{
+    const QString clean = stripNotePrefix(col.trimmed());
+    if (clean.startsWith(QStringLiteral("formula."))) {
+        return evalTypedExpr(clean, ctx, 0).asString();
+    }
+    return ctx.propValueRaw(clean);
 }
 
 int compareValues(const QString& a, const QString& b)
@@ -980,6 +1559,7 @@ BaseTableResult BaseQueryEngine::evaluateYaml(const INoteRepository& repo,
     result.imageFit = activeView.imageFit;
     result.imageAspectRatio = activeView.imageAspectRatio;
     result.cardSize = activeView.cardSize;
+    result.rowHeight = activeView.rowHeight;
 
     QStringList orderCols = activeView.order;
     if (orderCols.isEmpty()) {
@@ -987,6 +1567,8 @@ BaseTableResult BaseQueryEngine::evaluateYaml(const INoteRepository& repo,
     }
     for (const QString& col : orderCols) {
         result.columns << columnHeaderLabel(col);
+        const QString cleanCol = stripNotePrefix(col.trimmed());
+        result.columnWidths << activeView.columnSizes.value(cleanCol, 0);
     }
 
     const QString contextTitle = contextNoteRelPath.isEmpty()
@@ -1007,13 +1589,15 @@ BaseTableResult BaseQueryEngine::evaluateYaml(const INoteRepository& repo,
     matched.reserve(notes.size() / 4 + 8);
     for (const NoteMeta& meta : notes) {
         EvalNoteContext ctx;
+        ctx.repo = &repo;
         ctx.meta = meta;
         ctx.props = allProps.value(meta.relPath);
+        ctx.formulas = def.formulas;
         ctx.vaultRoot = vaultRoot;
         ctx.contextTitle = contextTitle;
         ctx.contextRelPath = contextNoteRelPath;
         ctx.contextFolder = contextFolder;
-        if (evalFilterGroup(def.globalFilters, ctx) && evalFilterGroup(activeView.filters, ctx)) {
+        if (evalFilterNode(def.globalFilters, ctx) && evalFilterNode(activeView.filters, ctx)) {
             matched.append(std::move(ctx));
         }
     }
@@ -1022,8 +1606,8 @@ BaseTableResult BaseQueryEngine::evaluateYaml(const INoteRepository& repo,
         std::sort(matched.begin(), matched.end(),
                   [&activeView](const EvalNoteContext& a, const EvalNoteContext& b) {
                       for (const BaseSortRule& rule : activeView.sort) {
-                          const int cmp = compareValues(a.propValue(rule.property),
-                                                        b.propValue(rule.property));
+                          const int cmp = compareValues(cellDisplayValue(rule.property, a),
+                                                        cellDisplayValue(rule.property, b));
                           if (cmp != 0) {
                               return rule.descending ? (cmp > 0) : (cmp < 0);
                           }
@@ -1039,13 +1623,13 @@ BaseTableResult BaseQueryEngine::evaluateYaml(const INoteRepository& repo,
         QStringList row;
         row.reserve(orderCols.size());
         for (const QString& col : orderCols) {
-            row << ctx.propValue(col);
+            row << cellDisplayValue(col, ctx);
         }
         result.rows.append(std::move(row));
         result.rowPaths.append(ctx.meta.relPath);
         result.rowImages.append(activeView.imageProperty.isEmpty()
                                     ? QString()
-                                    : ctx.propValue(activeView.imageProperty).trimmed());
+                                    : cellDisplayValue(activeView.imageProperty, ctx).trimmed());
     }
     return result;
 }

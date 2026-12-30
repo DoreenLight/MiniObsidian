@@ -1695,8 +1695,12 @@ SearchQuerySpec DefaultKnowledgeEngine::parseSearchQuery(const QString& rawQuery
             if (ch == QChar(u'[')) {
                 const QString inner = text.mid(i + 1, end - i - 1).trimmed();
                 i = close == -1 ? n : close + 1;
-                if (!negated && !inner.isEmpty()) {
-                    const int colon = inner.indexOf(QChar(u':'));
+                if (!inner.isEmpty()) {
+                    const int asciiColon = inner.indexOf(QChar(u':'));
+                    const int fullColon = inner.indexOf(QChar(0xFF1A));
+                    const int colon = (asciiColon > 0 && (fullColon <= 0 || asciiColon < fullColon))
+                        ? asciiColon
+                        : fullColon;
                     const QString key = (colon > 0 ? inner.left(colon) : inner).trimmed();
                     QString val = (colon > 0 ? inner.mid(colon + 1) : QString()).trimmed();
                     if (val.size() >= 2 && ((val.startsWith('"') && val.endsWith('"'))
@@ -1704,7 +1708,11 @@ SearchQuerySpec DefaultKnowledgeEngine::parseSearchQuery(const QString& rawQuery
                         val = val.mid(1, val.size() - 2);
                     }
                     if (!key.isEmpty()) {
-                        spec.propertyFilters.push_back(qMakePair(key, val));
+                        if (negated) {
+                            spec.excludedPropertyFilters.push_back(qMakePair(key, val));
+                        } else {
+                            spec.propertyFilters.push_back(qMakePair(key, val));
+                        }
                         continue;
                     }
                 }
